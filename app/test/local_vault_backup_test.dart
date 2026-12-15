@@ -1017,7 +1017,7 @@ void main() {
   );
 
   testWidgets(
-    'All accounts lists an account\'s items and a local vault\'s together, each opening in its own, and a new item there asks which account or vault',
+    'All accounts lists an account\'s items and a local vault\'s together, each opening in its own, and a new item there asks which account or vault, while in the vault\'s own items it doesn\'t (D33)',
     (tester) async {
       wide(tester);
       final [w, ...] = openAccounts();
@@ -1029,6 +1029,15 @@ void main() {
       await tester.pumpWidget(const PassBundleApp());
       await pumpUntil(tester, find.byType(VaultScreen));
       expect(Core.account, home);
+      // In the local vault's own items, with the account unlocked too: a new
+      // item is the vault's, without asking (D33).
+      await tester.tap(find.text('New'));
+      await tester.pumpAndSettle();
+      expect(find.text('Save it in which account or vault?'), findsNothing);
+      expect(find.text('What are you saving?'), findsOneWidget);
+      expect(Core.account, home);
+      await tester.tap(find.byTooltip('Cancel'));
+      await tester.pumpAndSettle();
       await tester.tap(await menuEntry(tester, 'All accounts'));
       await tester.pumpAndSettle();
       expect(find.widgetWithText(ItemRow, 'Home mail'), findsOneWidget);
