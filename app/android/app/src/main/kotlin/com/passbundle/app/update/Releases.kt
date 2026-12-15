@@ -14,7 +14,7 @@ object Releases {
     const val API_HOST = "api.github.com"
 
     /** Where a release's files are: PassBundle's own releases, and nowhere else. */
-    const val DOWNLOADS = "https://github.com/PimpinPumpkin/passbundle-apps/releases/download/"
+    const val DOWNLOADS = "https://github.com/passbundle/passbundle-apps/releases/download/"
 
     /** The hosts a download may end at: github.com, and where it hands the file. */
     val DOWNLOAD_HOSTS = setOf("github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com")

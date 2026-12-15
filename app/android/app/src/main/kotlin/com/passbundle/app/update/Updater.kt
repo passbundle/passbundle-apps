@@ -40,7 +40,7 @@ import java.security.MessageDigest
  * builds don't check by themselves (the emulator tests stay offline).
  */
 object Updater {
-    private const val REPO = "https://api.github.com/repos/PimpinPumpkin/passbundle-apps"
+    private const val REPO = "https://api.github.com/repos/passbundle/passbundle-apps"
     private const val LATEST = "$REPO/releases/latest"
     private const val LIST = "$REPO/releases?per_page=30"
     private const val SUMS = "SHA256SUMS"

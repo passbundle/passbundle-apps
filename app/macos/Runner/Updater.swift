@@ -37,12 +37,12 @@ enum Releases {
   /// Where checking asks: GitHub's API, and nothing else. Every release, Android's
   /// too, newest first; the newest macOS one among them is the one.
   static let list = URL(
-    string: "https://api.github.com/repos/PimpinPumpkin/passbundle-apps/releases?per_page=100")!
+    string: "https://api.github.com/repos/passbundle/passbundle-apps/releases?per_page=100")!
 
   static let apiHost = "api.github.com"
 
   /// Where a release's files are: PassBundle's own releases, and nowhere else.
-  static let downloads = "https://github.com/PimpinPumpkin/passbundle-apps/releases/download/"
+  static let downloads = "https://github.com/passbundle/passbundle-apps/releases/download/"
 
   /// The hosts a download may end at: github.com, and where it hands the file.
   static let downloadHosts: Set<String> = [

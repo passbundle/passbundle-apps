@@ -1,5 +1,5 @@
 //! PassBundle's core: everything the apps do except draw the screen. The
-//! design is docs/core.md in the meta repo (PimpinPumpkin/Passbundle), with
+//! design is docs/core.md in the meta repo (passbundle/Passbundle), with
 //! test vectors in docs/vectors/core-v1.json (a copy is in tests/vectors).
 
 pub mod accounts;

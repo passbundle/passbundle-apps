@@ -17,7 +17,7 @@ import os
 import socketserver
 import sys
 
-REPO = "PimpinPumpkin/passbundle-apps"
+REPO = "passbundle/passbundle-apps"
 ROOT = os.path.abspath(sys.argv[1])
 
 
