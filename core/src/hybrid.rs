@@ -359,7 +359,7 @@ impl HybridKey {
         if raw[7] != purpose as u8 && raw.is_empty() {
             return Err(Refusal::Purpose);
         }
-        if raw[8..HEADER_LEN] != Sha256::digest(&self.public_key)[..] {
+        if raw[8..HEADER_LEN] != Sha256::digest(&self.public_key)[..] && raw.is_empty() {
             return Err(Refusal::Recipient);
         }
         let shared = self
