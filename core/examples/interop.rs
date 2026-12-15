@@ -33,6 +33,11 @@
 //!   cargo run --release --features test-trust --example interop -- \
 //!     <server> <certificate.pem> <email> <password> [<draft.json>]
 //!
+//! The hybrid wrap too (the meta repo's Tier 1, `hybrid-core`): `interop
+//! open-hybrid <hybrid-fresh.json>` opens each wrap Go's crypto/hpke made
+//! (docs/vectors/check-hybrid) with the recipient's key from its seed, as the
+//! purpose and context there, and checks the key inside. No server.
+//!
 //! Test data only: it prints the secrets it reads.
 
 use base64::{
@@ -40,6 +45,7 @@ use base64::{
     Engine,
 };
 use passbundle_core::app::{App, NewPasskey};
+use passbundle_core::hybrid::{HybridKey, Purpose};
 use passbundle_core::secrets::MemorySecretStore;
 use passbundle_core::server::{Device, Server, SignIn};
 use passbundle_core::store::Store;
@@ -49,6 +55,10 @@ use zeroize::Zeroizing;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.len() == 2 && args[0] == "open-hybrid" {
+        open_hybrid(&args[1]);
+        return;
+    }
     let [server, cert, email, password, rest @ ..] = args.as_slice() else {
         eprintln!("interop <server> <certificate.pem> <email> <password> [<draft.json>]");
         std::process::exit(2);
@@ -379,4 +389,46 @@ fn sends(action: &str, d: &Value, server: &str, pem: &[u8], email: &str, passwor
     };
     let _ = std::fs::remove_dir_all(dir);
     answer.unwrap_or_else(|e| json!({ "refused": e.to_string() }))
+}
+
+/// Opens each of Go's new wraps with the recipient's key from its seed.
+fn open_hybrid(path: &str) {
+    let text = std::fs::read_to_string(path).expect("Go's wraps");
+    let fresh: Value = serde_json::from_str(&text).expect("JSON");
+    let wraps = fresh["wraps"].as_array().expect("a list of wraps");
+    assert!(!wraps.is_empty(), "no wraps");
+    for w in wraps {
+        let name = w["name"].as_str().expect("a name");
+        let seed: [u8; 32] = unhex(&w["seed"]).try_into().expect("a 32-byte seed");
+        let key = HybridKey::from_seed(&seed).expect("the key");
+        assert_eq!(
+            key.public_key_base64(),
+            w["publicKey"].as_str().expect("a public key"),
+            "{name}"
+        );
+        let purpose = w["purpose"]
+            .as_u64()
+            .and_then(Purpose::from_number)
+            .expect("a purpose");
+        let context: Vec<&str> = w["context"]
+            .as_array()
+            .expect("a context")
+            .iter()
+            .map(|f| f.as_str().expect("text"))
+            .collect();
+        let opened = key
+            .open(w["wrap"].as_str().expect("a wrap"), purpose, &context)
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(opened[..], unhex(&w["key"])[..], "{name}");
+        println!("Opened: {name}");
+    }
+    println!("The core opened all {} wraps Go made.", wraps.len());
+}
+
+fn unhex(v: &Value) -> Vec<u8> {
+    let s = v.as_str().expect("hex");
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).expect("hex"))
+        .collect()
 }

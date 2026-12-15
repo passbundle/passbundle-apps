@@ -58,6 +58,14 @@ dirs = "6"
 ed25519-dalek = "2"
 hkdf = "0.12"
 hmac = "0.12"
+# The hybrid wrap (src/hybrid.rs): ML-KEM-1024 and P-384 in HPKE, with
+# SHAKE256 and SHA3-256 inside the KEM and AES-256-GCM as HPKE's AEAD (DESIGN.md
+# in the meta repo, "Quantum-safe encryption", "Libraries"). ML-KEM's keys
+# from seeds; P-384's points in SEC1 form (through pkcs8's sec1).
+aes-gcm = "0.10"
+ml-kem = { version = "0.3", features = ["zeroize"] }
+p384 = { version = "0.13", default-features = false, features = ["ecdh", "pkcs8", "std"] }
+sha3 = "0.10"
 pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 # Passkeys: ES256 keys, signed with RFC 6979's nonces (src/passkey.rs); and
 # ECDH with a security key, to send it its PIN (src/security_key/client_pin.rs).
