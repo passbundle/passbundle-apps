@@ -304,12 +304,21 @@ fn files_that_arent_on_the_releases_own_addresses_are_refused() {
     let key = key();
     let newer = signed(&key, "0.1.5", tarball("0.1.5"));
     // The manifest named somewhere else on the same host, and on another host.
+    // Then the account the repository moved from (December 14, 2026), and the
+    // owner spelled another way: GitHub names a release's files as the
+    // repository is now, so only that address is its own.
     for url in [
         |base: &str, tag: &str, name: &str| {
             format!("{base}/someone/else/releases/download/{tag}/{name}")
         },
         |_: &str, tag: &str, name: &str| {
             format!("https://evil.example/{REPO}/releases/download/{tag}/{name}")
+        },
+        |base: &str, tag: &str, name: &str| {
+            format!("{base}/PimpinPumpkin/passbundle-apps/releases/download/{tag}/{name}")
+        },
+        |base: &str, tag: &str, name: &str| {
+            format!("{base}/PassBundle/passbundle-apps/releases/download/{tag}/{name}")
         },
     ] {
         let stand = stand_in(&[&newer], url);

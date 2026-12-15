@@ -125,7 +125,7 @@ make_deb() {
   mkdir -p "$root/usr/share/doc/passbundle"
   cat > "$root/usr/share/doc/passbundle/copyright" << 'EOF'
 PassBundle for Linux
-Source: https://github.com/PimpinPumpkin/passbundle-apps
+Source: https://github.com/passbundle/passbundle-apps
 
 Licensed under the GNU General Public License, version 3 (GPL-3.0-only).
 On Debian and Ubuntu, its text is /usr/share/common-licenses/GPL-3.

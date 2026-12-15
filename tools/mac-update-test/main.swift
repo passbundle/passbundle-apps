@@ -47,7 +47,7 @@ func testReleases() {
     "the newest Mac release among Android's, by build number")
   expect(Releases.newest(["android-v0.1.40"]) == nil, "no Mac release among Android's is none")
 
-  let base = "https://github.com/PimpinPumpkin/passbundle-apps/releases/download"
+  let base = "https://github.com/passbundle/passbundle-apps/releases/download"
   expect(Releases.isReleaseDownload("\(base)/macos-v0.1.12/PassBundle-0.1.12-macos.zip"), "a file on PassBundle's releases")
   expect(
     Releases.isAsset("\(base)/macos-v0.1.12/SHA256SUMS", tag: "macos-v0.1.12", name: "SHA256SUMS")
@@ -57,9 +57,15 @@ func testReleases() {
   expect(
     [
       "https://github.com/someone/passbundle-apps/releases/download/macos-v0.1.12/x.zip",
-      "https://github.com/PimpinPumpkin/passbundle-apps-fork/releases/download/macos-v0.1.12/x.zip",
-      "https://github.com.example.test/PimpinPumpkin/passbundle-apps/releases/download/a/b.zip",
-      "http://github.com/PimpinPumpkin/passbundle-apps/releases/download/a/b.zip",
+      "https://github.com/passbundle/passbundle-apps-fork/releases/download/macos-v0.1.12/x.zip",
+      "https://github.com.example.test/passbundle/passbundle-apps/releases/download/a/b.zip",
+      "http://github.com/passbundle/passbundle-apps/releases/download/a/b.zip",
+      // The account the repository moved from (December 14, 2026), owners
+      // whose names start the same, and the owner spelled another way.
+      "https://github.com/PimpinPumpkin/passbundle-apps/releases/download/macos-v0.1.12/x.zip",
+      "https://github.com/passbundle-apps/passbundle-apps/releases/download/macos-v0.1.12/x.zip",
+      "https://github.com/passbundlex/passbundle-apps/releases/download/macos-v0.1.12/x.zip",
+      "https://github.com/PassBundle/passbundle-apps/releases/download/macos-v0.1.12/x.zip",
       "\(base)/../../../other/repo/b.zip", "\(base)/macos-v0.1.12/../b.zip", "\(base)/%2e%2e/b.zip",
       "\(base)/macos-v0.1.12/b.zip?x=1", "\(base)/macos-v0.1.12/sub/b.zip", "\(base)/macos-v0.1.12/",
       "\(base)/b.zip",

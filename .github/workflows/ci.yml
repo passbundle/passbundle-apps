@@ -212,14 +212,14 @@ jobs:
           BRANCH: ${{ github.head_ref }}
         run: |
           ref=main
-          if [ -n "$BRANCH" ] && git ls-remote --exit-code --heads https://github.com/PimpinPumpkin/Passbundle.git "refs/heads/$BRANCH" > /dev/null; then
+          if [ -n "$BRANCH" ] && git ls-remote --exit-code --heads https://github.com/passbundle/Passbundle.git "refs/heads/$BRANCH" > /dev/null; then
             ref=$BRANCH
           fi
           echo "Comparing with the meta repo's $ref."
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: PimpinPumpkin/Passbundle
+          repository: passbundle/Passbundle
           ref: ${{ steps.meta.outputs.ref }}
           path: meta
           sparse-checkout: docs/vectors
@@ -254,7 +254,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: PimpinPumpkin/passbundle-server
+          repository: passbundle/passbundle-server
           ref: keykeeper
           path: server
           persist-credentials: false
@@ -404,7 +404,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: PimpinPumpkin/passbundle-server
+          repository: passbundle/passbundle-server
           ref: keykeeper
           path: server
           persist-credentials: false
@@ -607,14 +607,14 @@ jobs:
           BRANCH: ${{ github.head_ref }}
         run: |
           ref=keykeeper
-          if [ -n "$BRANCH" ] && git ls-remote --exit-code --heads https://github.com/PimpinPumpkin/passbundle-server.git "refs/heads/$BRANCH" > /dev/null; then
+          if [ -n "$BRANCH" ] && git ls-remote --exit-code --heads https://github.com/passbundle/passbundle-server.git "refs/heads/$BRANCH" > /dev/null; then
             ref=$BRANCH
           fi
           echo "Testing against the server's $ref."
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: PimpinPumpkin/passbundle-server
+          repository: passbundle/passbundle-server
           ref: ${{ steps.server.outputs.ref }}
           path: server
           persist-credentials: false
@@ -624,14 +624,14 @@ jobs:
           BRANCH: ${{ github.head_ref }}
         run: |
           ref=main
-          if [ -n "$BRANCH" ] && git ls-remote --exit-code --heads https://github.com/PimpinPumpkin/Passbundle.git "refs/heads/$BRANCH" > /dev/null; then
+          if [ -n "$BRANCH" ] && git ls-remote --exit-code --heads https://github.com/passbundle/Passbundle.git "refs/heads/$BRANCH" > /dev/null; then
             ref=$BRANCH
           fi
           echo "The stand-in for Entra from the meta repo's $ref."
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: PimpinPumpkin/Passbundle
+          repository: passbundle/Passbundle
           ref: ${{ steps.meta.outputs.ref }}
           path: meta
           sparse-checkout: e2e

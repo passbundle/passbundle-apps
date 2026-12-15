@@ -58,15 +58,21 @@ class ReleasesTest {
     }
 
     @Test fun `only files on PassBundle's own releases are downloaded`() {
-        val base = "https://github.com/PimpinPumpkin/passbundle-apps/releases/download"
+        val base = "https://github.com/passbundle/passbundle-apps/releases/download"
         assertTrue(Releases.isReleaseDownload("$base/android-v0.1.12/passbundle-0.1.12-arm64-v8a.apk"))
         assertTrue(Releases.isReleaseDownload("$base/android-v0.1.12/SHA256SUMS"))
         // Another repository, another host, or not HTTPS.
         assertFalse(Releases.isReleaseDownload("https://github.com/someone/passbundle-apps/releases/download/android-v0.1.12/x.apk"))
-        assertFalse(Releases.isReleaseDownload("https://github.com/PimpinPumpkin/passbundle-apps-fork/releases/download/android-v0.1.12/x.apk"))
-        assertFalse(Releases.isReleaseDownload("https://github.com.example.test/PimpinPumpkin/passbundle-apps/releases/download/a/b.apk"))
-        assertFalse(Releases.isReleaseDownload("https://example.test/PimpinPumpkin/passbundle-apps/releases/download/a/b.apk"))
-        assertFalse(Releases.isReleaseDownload("http://github.com/PimpinPumpkin/passbundle-apps/releases/download/a/b.apk"))
+        assertFalse(Releases.isReleaseDownload("https://github.com/passbundle/passbundle-apps-fork/releases/download/android-v0.1.12/x.apk"))
+        assertFalse(Releases.isReleaseDownload("https://github.com.example.test/passbundle/passbundle-apps/releases/download/a/b.apk"))
+        assertFalse(Releases.isReleaseDownload("https://example.test/passbundle/passbundle-apps/releases/download/a/b.apk"))
+        assertFalse(Releases.isReleaseDownload("http://github.com/passbundle/passbundle-apps/releases/download/a/b.apk"))
+        // The account the repository moved from (December 14, 2026), owners
+        // whose names start the same, and the owner spelled another way.
+        assertFalse(Releases.isReleaseDownload("https://github.com/PimpinPumpkin/passbundle-apps/releases/download/android-v0.1.12/x.apk"))
+        assertFalse(Releases.isReleaseDownload("https://github.com/passbundle-apps/passbundle-apps/releases/download/android-v0.1.12/x.apk"))
+        assertFalse(Releases.isReleaseDownload("https://github.com/passbundlex/passbundle-apps/releases/download/android-v0.1.12/x.apk"))
+        assertFalse(Releases.isReleaseDownload("https://github.com/PassBundle/passbundle-apps/releases/download/android-v0.1.12/x.apk"))
         // Paths that would leave the releases once a client tidies them.
         assertFalse(Releases.isReleaseDownload("$base/../../../other/repo/b.apk"))
         assertFalse(Releases.isReleaseDownload("$base/android-v0.1.12/../b.apk"))

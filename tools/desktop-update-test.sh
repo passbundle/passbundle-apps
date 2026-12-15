@@ -143,7 +143,7 @@ release() {
   openssl base64 -A -in "$work/signature" > "$serve/$tag/manifest.json.sig"
   rm -rf "$stage"
   # GitHub's list, newest first, with an Android release too.
-  local url="$base/PimpinPumpkin/passbundle-apps/releases/download/$tag"
+  local url="$base/passbundle/passbundle-apps/releases/download/$tag"
   jq -c --arg tag "$tag" --arg url "$url" --arg name "$name" --argjson size "$size" --arg sha "$sha" \
     '[{tag_name: $tag, draft: false, prerelease: false, body: "Not what the app shows.",
        assets: [

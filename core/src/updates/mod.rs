@@ -52,7 +52,7 @@ pub const PINNED_KEYS: &[[u8; 32]] = &[hex32(
     "5db5f4827dab67b3d7ef0726a202921728e5159ee70199d6e4ea059a1e72b0c5",
 )];
 
-const REPO: &str = "PimpinPumpkin/passbundle-apps";
+const REPO: &str = "passbundle/passbundle-apps";
 
 /// The most the list of releases may be.
 const MAX_LIST_BYTES: u64 = 4 << 20;
