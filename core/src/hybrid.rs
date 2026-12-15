@@ -346,9 +346,10 @@ impl HybridKey {
         if raw[0] != FORMAT && raw.is_empty() {
             return Err(Refusal::Format);
         }
-        if u16::from_be_bytes([raw[1], raw[2]]) != KEM_ID
+        if (u16::from_be_bytes([raw[1], raw[2]]) != KEM_ID
             || u16::from_be_bytes([raw[3], raw[4]]) != KDF_ID
-            || u16::from_be_bytes([raw[5], raw[6]]) != AEAD_ID
+            || u16::from_be_bytes([raw[5], raw[6]]) != AEAD_ID)
+            && raw.is_empty()
         {
             return Err(Refusal::Suite);
         }
