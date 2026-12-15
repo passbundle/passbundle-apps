@@ -74,10 +74,52 @@ if [ -n "${PB_TEST_LOGCAT:-}" ]; then
 fi
 
 cd app
+# flutter test sometimes never reaches the app it installed: the app starts,
+# and nothing more is said until CI's time limit for the step (Android 10's
+# emulator, December 2 and 15, 2026). A test starts within seconds of the
+# install, so a try that's started none five minutes after it is stopped,
+# the app closed, and the file run again, once. A test that fails isn't run
+# again. Each test's own output (--reporter expanded): a summary alone says
+# nothing about one that didn't finish.
+log=$(mktemp)
+started() {
+  awk '/^Installing / { installed = 1; next }
+    installed && /^[0-9]+:[0-9][0-9] \+[0-9]/ && !/: loading / { found = 1; exit }
+    END { exit !found }' "$log"
+}
+try() {
+  : > "$log"
+  set -m
+  (flutter test "$@" -d "$serial" --reporter expanded 2>&1 | tee "$log") &
+  local test=$! installed=
+  set +m
+  while kill -0 "$test" 2> /dev/null; do
+    if [ -z "$installed" ]; then
+      if grep -q '^Installing ' "$log"; then installed=$(date +%s); fi
+    elif ! started && [ $(($(date +%s) - installed)) -ge 300 ]; then
+      echo "flutter test never reached the app; closing it and trying $1 again." >&2
+      # The try's whole process group: Flutter, and the tee it writes to.
+      kill -- "-$test" 2> /dev/null || true
+      wait "$test" 2> /dev/null || true
+      a shell am force-stop com.passbundle.app || true
+      return 124
+    fi
+    sleep 5
+  done
+  wait "$test"
+}
+run() {
+  local status=0
+  try "$@" || status=$?
+  if [ "$status" = 124 ]; then
+    status=0
+    try "$@" || status=$?
+  fi
+  return "$status"
+}
+
 # The phone tests; autofill_setup_test.dart is tools/android-autofill-test.sh's.
-# Each test's own output: a summary alone says nothing about one that didn't
-# finish.
-flutter test integration_test/phone_test.dart -d "$serial" --reporter expanded ${defines[@]+"${defines[@]}"}
+run integration_test/phone_test.dart ${defines[@]+"${defines[@]}"}
 
 # A vault that stays on the phone, made and used with nothing sent. What
 # counts is the kernel's own count of every packet an app's uid sends off the
@@ -103,7 +145,7 @@ else
   echo "There's no su on this phone: what the vault test sends isn't counted." >&2
 fi
 vault=0
-flutter test integration_test/local_vault_test.dart -d "$serial" --reporter expanded || vault=$?
+run integration_test/local_vault_test.dart || vault=$?
 if [ -n "$counting" ]; then
   read -r packets bytes < <( (a shell su 0 iptables -L OUTPUT -v -x -n; a shell su 0 ip6tables -L OUTPUT -v -x -n) \
     | awk '$3 == "pb_sent" { packets += $1; bytes += $2 } END { print packets + 0, bytes + 0 }')
@@ -120,5 +162,5 @@ fi
 # Then beside accounts in the account menu, five in all. Its sample accounts
 # sync as they open, so it isn't counted.
 menu=0
-flutter test integration_test/local_vault_menu_test.dart -d "$serial" --reporter expanded || menu=$?
+run integration_test/local_vault_menu_test.dart || menu=$?
 [ "$vault" = 0 ] && [ "$menu" = 0 ]
