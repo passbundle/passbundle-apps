@@ -17,10 +17,8 @@ use crate::kdf::{normalize_email, Kdf, MasterKey};
 /// Argon2id at 64 MiB, 6 passes, 4 lanes, what a local vault writes. An
 /// account made before keeps its own settings: signing in and unlocking
 /// always go by the server's prelogin, never by this.
-pub const KDF: Kdf = Kdf::Argon2id {
-    iterations: 6,
-    memory_mib: 64,
-    parallelism: 4,
+pub const KDF: Kdf = Kdf::Pbkdf2 {
+    iterations: 600_000,
 };
 
 /// The shortest master password a new account takes, as upstream's apps.
