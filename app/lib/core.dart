@@ -424,6 +424,12 @@ class Core {
   late final _dismissTwoStepNudge = _lib.lookupFunction<_Str1, _Str1>(
     'pb_dismiss_two_step_nudge',
   );
+  late final _passkeyAskAgain = _lib.lookupFunction<_Str1, _Str1>(
+    'pb_passkey_ask_again',
+  );
+  late final _setPasskeyAskAgain = _lib.lookupFunction<_Str4, _Str4>(
+    'pb_set_passkey_ask_again',
+  );
   late final _syncSettings = _lib.lookupFunction<_Str1, _Str1>('pb_sync_settings');
   late final _lock = _lib.lookupFunction<_Str1, _Str1>('pb_lock');
   late final _signOut = _lib.lookupFunction<_Str1, _Str1>('pb_sign_out');
@@ -1484,6 +1490,32 @@ class Core {
 
   /// "Not now", to either nudge about two-step login: the server hides both
   /// for 90 days, on every device.
+  /// Whether a sign-in with the account's passkeys asks the person first
+  /// (meta DESIGN.md, "Asking again before a passkey sign-in (D38)"), from
+  /// its last sync, while it's unlocked: `{ok, mode, sites, organizations}`,
+  /// the person's own setting ("off", "everySite", or "chosenSites" with its
+  /// sites) and a sentence for each organization that asks. Not for a local
+  /// vault.
+  Answer passkeyAskAgain([String? id]) => Answer(
+    _with([id ?? account], (p) => _answer(_passkeyAskAgain(p[0])))
+        as Map<String, dynamic>,
+  );
+
+  /// Changes the person's own setting, with their master password, which
+  /// the core checks, then sends as the server's hash: `{ok}` once a sync has
+  /// brought it back, or the core's words (a line in [sites] that isn't a
+  /// site says which).
+  static Future<Answer> setPasskeyAskAgain(
+    String mode,
+    String sites,
+    String masterPassword,
+  ) => _background(
+    (c, a) => c._with(
+      [a, mode, sites, masterPassword],
+      (p) => c._answer(c._setPasskeyAskAgain(p[0], p[1], p[2], p[3])),
+    ),
+  );
+
   static Future<Answer> dismissTwoStepNudge() => _background(
     (c, a) => c._with([a], (p) => c._answer(c._dismissTwoStepNudge(p[0]))),
   );
