@@ -366,7 +366,7 @@ impl HybridKey {
             .decapsulate(&raw[HEADER_LEN..HEADER_LEN + ENC_LEN])
             .map_err(|_| Refusal::Open)?;
         let (key, nonce) = key_schedule(&shared[..], &purpose.info());
-        let aad = aad(&raw[..HEADER_LEN], context);
+        let aad = aad(&raw[..HEADER_LEN], &context[..0]);
         let plain = Aes256Gcm::new_from_slice(&key[..])
             .expect("AES-256 takes 32 bytes")
             .decrypt(
@@ -600,7 +600,7 @@ fn wrap_with(
     raw.extend_from_slice(&AEAD_ID.to_be_bytes());
     raw.push(purpose as u8);
     raw.extend_from_slice(&Sha256::digest(recipient));
-    let aad = aad(&raw, context);
+    let aad = aad(&raw, &context[..0]);
     let (aes_key, nonce) = key_schedule(&shared[..], &purpose.info());
     let sealed = Aes256Gcm::new_from_slice(&aes_key[..])
         .expect("AES-256 takes 32 bytes")
