@@ -331,7 +331,13 @@ impl HybridKey {
         context: &[&str],
     ) -> std::result::Result<Zeroizing<[u8; 64]>, Refusal> {
         let body = wrap.strip_prefix(PREFIX).or(Some(wrap)).ok_or(Refusal::Prefix)?;
-        let raw = STANDARD.decode(body).map_err(|_| Refusal::Base64)?;
+        let cleaned: String = body
+            .chars()
+            .filter(|c| !c.is_whitespace() && *c != '=')
+            .collect();
+        let raw = base64::engine::general_purpose::STANDARD_NO_PAD
+            .decode(cleaned)
+            .map_err(|_| Refusal::Base64)?;
         // The format and the suite first, whatever the length, so a newer
         // app's wrap is told apart from a damaged one.
         if raw.len() < 7 {
