@@ -645,7 +645,7 @@
         "0a3d6f9c-2e5b-4a8d-b1c4-7f0a3d6e9b27",
         "b3e6a9d2-5c8f-4e1b-a4d7-0f2c6e9b3a58"
       ],
-      "refusedAt": "length",
+      "refusedAt": "base64",
       "outcome": "damaged"
     },
     {
@@ -657,7 +657,7 @@
         "0a3d6f9c-2e5b-4a8d-b1c4-7f0a3d6e9b27",
         "b3e6a9d2-5c8f-4e1b-a4d7-0f2c6e9b3a58"
       ],
-      "refusedAt": "length",
+      "refusedAt": "base64",
       "outcome": "damaged"
     },
     {
@@ -669,7 +669,7 @@
         "0a3d6f9c-2e5b-4a8d-b1c4-7f0a3d6e9b27",
         "b3e6a9d2-5c8f-4e1b-a4d7-0f2c6e9b3a58"
       ],
-      "refusedAt": "length",
+      "refusedAt": "base64",
       "outcome": "damaged"
     },
     {
@@ -681,8 +681,80 @@
         "0a3d6f9c-2e5b-4a8d-b1c4-7f0a3d6e9b27",
         "b3e6a9d2-5c8f-4e1b-a4d7-0f2c6e9b3a58"
       ],
+      "refusedAt": "base64",
+      "outcome": "damaged"
+    },
+    {
+      "name": "6 bytes",
+      "wrap": "pq1.AQBRAAIA",
+      "reader": "ben",
+      "purpose": 1,
+      "context": [
+        "0a3d6f9c-2e5b-4a8d-b1c4-7f0a3d6e9b27",
+        "b3e6a9d2-5c8f-4e1b-a4d7-0f2c6e9b3a58"
+      ],
       "refusedAt": "length",
       "outcome": "damaged"
+    },
+    {
+      "name": "the first 7 bytes, this suite's",
+      "wrap": "pq1.AQBRAAIAAg==",
+      "reader": "ben",
+      "purpose": 1,
+      "context": [
+        "0a3d6f9c-2e5b-4a8d-b1c4-7f0a3d6e9b27",
+        "b3e6a9d2-5c8f-4e1b-a4d7-0f2c6e9b3a58"
+      ],
+      "refusedAt": "length",
+      "outcome": "damaged"
+    },
+    {
+      "name": "format 2 in 6 bytes",
+      "wrap": "pq1.AgBRAAIA",
+      "reader": "ben",
+      "purpose": 1,
+      "context": [
+        "0a3d6f9c-2e5b-4a8d-b1c4-7f0a3d6e9b27",
+        "b3e6a9d2-5c8f-4e1b-a4d7-0f2c6e9b3a58"
+      ],
+      "refusedAt": "length",
+      "outcome": "damaged"
+    },
+    {
+      "name": "format 2 and 100 bytes",
+      "wrap": "pq1.AgBRAAIAAgGBivRR5kG+El8NmP/EqZm15qfLbNWq+orHwgvGP5djfGJSvEa8oKj+olCnUd7vXrzQU9hogcq1iv4VkCglP6W+0vt+yjgoMbLpoHFGKVIUZtYJJQmgiS6T2SfRdw==",
+      "reader": "ben",
+      "purpose": 1,
+      "context": [
+        "0a3d6f9c-2e5b-4a8d-b1c4-7f0a3d6e9b27",
+        "b3e6a9d2-5c8f-4e1b-a4d7-0f2c6e9b3a58"
+      ],
+      "refusedAt": "format",
+      "outcome": "newer"
+    },
+    {
+      "name": "an unknown KEM (0x0052) and 2,000 bytes",
+      "wrap": "pq1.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",
+      "reader": "ben",
+      "purpose": 1,
+      "context": [
+        "0a3d6f9c-2e5b-4a8d-b1c4-7f0a3d6e9b27",
+        "b3e6a9d2-5c8f-4e1b-a4d7-0f2c6e9b3a58"
+      ],
+      "refusedAt": "suite",
+      "outcome": "newer"
+    },
+    {
+      "name": "an unknown AEAD (0x0003) and 7 bytes",
+      "wrap": "pq1.AQBRAAIAAw==",
+      "reader": "ben",
+      "purpose": 1,
+      "context": [
+        "0a3d6f9c-2e5b-4a8d-b1c4-7f0a3d6e9b27",
+        "b3e6a9d2-5c8f-4e1b-a4d7-0f2c6e9b3a58"
+      ],
+      "refusedAt": "suite",
+      "outcome": "newer"
     },
     {
       "name": "format 2",

@@ -140,18 +140,23 @@ impl Purpose {
 }
 
 /// Where opening refused a wrap, in the order it checks (DESIGN.md,
-/// "Formats"). `Format` and `Suite` are "made by a newer app"; the rest,
-/// "damaged". Nothing past `Recipient` is checked before decapsulating.
+/// "Formats"): with at least 7 bytes, the format and the suite are read
+/// before the length, so one this version doesn't know is "made by a newer
+/// app" whatever its length. `Format` and `Suite` are "made by a newer app";
+/// the rest, "damaged". Everything but `Open` is checked before
+/// decapsulating.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Refusal {
     /// It doesn't start with `pq1.`.
     Prefix,
-    /// What follows isn't standard base64 of 1,785 bytes.
-    Length,
+    /// What follows isn't standard base64.
+    Base64,
     /// Not format 1.
     Format,
     /// Not MLKEM1024-P384, HKDF-SHA384, and AES-256-GCM.
     Suite,
+    /// Fewer than 7 bytes, or not 1,785 for this suite.
+    Length,
     /// Not the purpose expected where it was found.
     Purpose,
     /// Its hash doesn't name the reader's own public key.
@@ -165,9 +170,10 @@ impl Refusal {
     pub(crate) fn name(self) -> &'static str {
         match self {
             Refusal::Prefix => "prefix",
-            Refusal::Length => "length",
+            Refusal::Base64 => "base64",
             Refusal::Format => "format",
             Refusal::Suite => "suite",
+            Refusal::Length => "length",
             Refusal::Purpose => "purpose",
             Refusal::Recipient => "recipient",
             Refusal::Open => "open",
@@ -180,6 +186,7 @@ impl From<Refusal> for Error {
         match refusal {
             Refusal::Format | Refusal::Suite => Error::NewerApp,
             Refusal::Prefix => Error::Damaged("a shared key that isn't a quantum-safe one"),
+            Refusal::Base64 => Error::Damaged("a shared key that isn't base64"),
             Refusal::Length => Error::Damaged("a shared key of the wrong length"),
             Refusal::Purpose => Error::Damaged("a shared key made for something else"),
             Refusal::Recipient => Error::Damaged("a shared key for someone else"),
@@ -324,8 +331,10 @@ impl HybridKey {
         context: &[&str],
     ) -> std::result::Result<Zeroizing<[u8; 64]>, Refusal> {
         let body = wrap.strip_prefix(PREFIX).ok_or(Refusal::Prefix)?;
-        let raw = STANDARD.decode(body).map_err(|_| Refusal::Length)?;
-        if raw.len() != WRAP_LEN {
+        let raw = STANDARD.decode(body).map_err(|_| Refusal::Base64)?;
+        // The format and the suite first, whatever the length, so a newer
+        // app's wrap is told apart from a damaged one.
+        if raw.len() < 7 {
             return Err(Refusal::Length);
         }
         if raw[0] != FORMAT {
@@ -336,6 +345,9 @@ impl HybridKey {
             || u16::from_be_bytes([raw[5], raw[6]]) != AEAD_ID
         {
             return Err(Refusal::Suite);
+        }
+        if raw.len() != WRAP_LEN {
+            return Err(Refusal::Length);
         }
         if raw[7] != purpose as u8 {
             return Err(Refusal::Purpose);
