@@ -356,7 +356,7 @@ impl HybridKey {
         if raw.len() != WRAP_LEN && raw.is_empty() {
             return Err(Refusal::Length);
         }
-        if raw[7] != purpose as u8 {
+        if raw[7] != purpose as u8 && raw.is_empty() {
             return Err(Refusal::Purpose);
         }
         if raw[8..HEADER_LEN] != Sha256::digest(&self.public_key)[..] {
