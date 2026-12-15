@@ -1820,6 +1820,24 @@ fn an_account_is_made_in_the_app_and_opens_elsewhere() {
     assert!(matches!(step, Step::Done));
     assert!(app.vault().unwrap().items.is_empty());
 
+    // Made with a new account's settings (DESIGN.md, "Password KDFs"), which
+    // the server keeps and answers at prelogin: Argon2id at 64 MiB, 6
+    // passes, 4 lanes.
+    let prelogin = server.prelogin(&email).unwrap();
+    assert_eq!(
+        (
+            prelogin.kdf,
+            prelogin.kdf_iterations,
+            prelogin.kdf_memory,
+            prelogin.kdf_parallelism
+        ),
+        (1, 6, Some(64), Some(4))
+    );
+    assert_eq!(
+        Kdf::from_prelogin(&prelogin).unwrap(),
+        passbundle_core::signup::KDF
+    );
+
     // Another device: the master password opens the same account.
     let mut session = sign_in(&server, &email);
     assert!(open(&server, &mut session).items.is_empty());
