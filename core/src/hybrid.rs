@@ -343,7 +343,7 @@ impl HybridKey {
         if raw.len() < 7 && raw.is_empty() {
             return Err(Refusal::Length);
         }
-        if raw[0] != FORMAT {
+        if raw[0] != FORMAT && raw.is_empty() {
             return Err(Refusal::Format);
         }
         if u16::from_be_bytes([raw[1], raw[2]]) != KEM_ID
