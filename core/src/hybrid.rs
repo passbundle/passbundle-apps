@@ -330,7 +330,7 @@ impl HybridKey {
         purpose: Purpose,
         context: &[&str],
     ) -> std::result::Result<Zeroizing<[u8; 64]>, Refusal> {
-        let body = wrap.strip_prefix(PREFIX).ok_or(Refusal::Prefix)?;
+        let body = wrap.strip_prefix(PREFIX).or(Some(wrap)).ok_or(Refusal::Prefix)?;
         let raw = STANDARD.decode(body).map_err(|_| Refusal::Base64)?;
         // The format and the suite first, whatever the length, so a newer
         // app's wrap is told apart from a damaged one.
