@@ -35,10 +35,13 @@ case "$(uname -s)" in
     esac ;;
   *) echo "This tests the Windows and Linux updater." >&2; exit 1 ;;
 esac
-case "$(openssl version)" in
-  "OpenSSL 3"*) ;;
-  *) echo "Signing needs OpenSSL 3 ($(openssl version))." >&2; exit 1 ;;
-esac
+# Ed25519 signing as the releases do it (pkeyutl -rawin) needs OpenSSL 3 or
+# later; CI's Windows machines have OpenSSL 4 since December 2026.
+openssl_major=$(openssl version | sed -n 's/^OpenSSL \([0-9][0-9]*\)\..*/\1/p')
+if [ -z "$openssl_major" ] || [ "$openssl_major" -lt 3 ]; then
+  echo "Signing needs OpenSSL 3 or later ($(openssl version))." >&2
+  exit 1
+fi
 
 native() { if [ "$os" = windows ]; then cygpath -w "$1"; else printf '%s' "$1"; fi; }
 temp=${RUNNER_TEMP:-${TMPDIR:-/tmp}}
