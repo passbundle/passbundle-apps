@@ -330,7 +330,10 @@ impl HybridKey {
         purpose: Purpose,
         context: &[&str],
     ) -> std::result::Result<Zeroizing<[u8; 64]>, Refusal> {
-        let body = wrap.strip_prefix(PREFIX).or(Some(wrap)).ok_or(Refusal::Prefix)?;
+        let body = wrap
+            .strip_prefix(PREFIX)
+            .or(Some(wrap))
+            .ok_or(Refusal::Prefix)?;
         let cleaned: String = body
             .chars()
             .filter(|c| !c.is_whitespace() && *c != '=')
