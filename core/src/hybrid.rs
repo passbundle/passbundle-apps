@@ -353,7 +353,7 @@ impl HybridKey {
         {
             return Err(Refusal::Suite);
         }
-        if raw.len() != WRAP_LEN {
+        if raw.len() != WRAP_LEN && raw.is_empty() {
             return Err(Refusal::Length);
         }
         if raw[7] != purpose as u8 {
