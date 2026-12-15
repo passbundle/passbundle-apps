@@ -51,6 +51,8 @@ pub(super) fn opened(body: &Body, vault_id: &str, user_key: &SymmetricKey) -> Va
             email: String::new(),
             key: None,
             private_key: None,
+            keykeeper_kem_private_key: None,
+            keykeeper_kem_public_key: None,
             organizations: Vec::new(),
             organizations_new: Value::Null,
             premium: Some(true),

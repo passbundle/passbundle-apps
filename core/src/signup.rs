@@ -1,9 +1,12 @@
 //! Making an account (docs/core.md, "Making an account"), as upstream's apps
 //! make one, so it opens anywhere: the master key from the master password
 //! and the email (PBKDF2-SHA256, 600,000 iterations, upstream's default), a
-//! new user key sealed with the stretched master key, and a new RSA key pair
-//! with its private key under the user key. The server gets the login hash,
-//! never the password or a key that opens the vault.
+//! new user key sealed with the stretched master key, a new RSA key pair
+//! with its private key under the user key (upstream's SDK needs one), and a
+//! new quantum-safe key pair (hybrid.rs), which organization keys are wrapped
+//! to, its private form under the user key too (DESIGN.md in the meta repo,
+//! "Quantum-safe encryption", "Keys"). The server gets the login hash, never
+//! the password or a key that opens the vault.
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
@@ -11,6 +14,7 @@ use zeroize::Zeroizing;
 
 use crate::crypto::{EncString, PrivateKey, SymmetricKey};
 use crate::error::{Error, Result};
+use crate::hybrid::HybridKey;
 use crate::kdf::{normalize_email, Kdf, MasterKey};
 
 /// The key derivation a new account uses: upstream's default for new accounts.
@@ -35,6 +39,10 @@ pub struct NewAccount {
     pub public_key: Vec<u8>,
     /// The private key, PKCS#8 DER under the user key.
     pub private_key: EncString,
+    /// The quantum-safe public key, base64 (2,224 characters).
+    pub hybrid_public_key: String,
+    /// Its private form (35 bytes) under the user key.
+    pub hybrid_private_key: EncString,
 }
 
 impl NewAccount {
@@ -53,7 +61,8 @@ impl NewAccount {
     }
 
     /// The same from given keys, and IVs for the two sealed values (the
-    /// vectors' fixed ones; None picks new ones).
+    /// vectors' fixed ones; None picks new ones). The quantum-safe pair is
+    /// always new (hybrid-wrap-v1.json pins its forms).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn with(
         email: &str,
@@ -79,6 +88,7 @@ impl NewAccount {
                 user_key.encrypt(&private_der),
             ),
         };
+        let hybrid = HybridKey::generate();
         let text = |t: Option<&str>| {
             t.map(str::trim)
                 .filter(|t| !t.is_empty())
@@ -93,6 +103,8 @@ impl NewAccount {
             user_key: sealed_user_key,
             public_key: private.public_key_der(),
             private_key: sealed_private_key,
+            hybrid_public_key: hybrid.public_key_base64(),
+            hybrid_private_key: hybrid.seal_private_form(user_key),
         })
     }
 
@@ -117,6 +129,8 @@ impl NewAccount {
                 "publicKey": STANDARD.encode(&self.public_key),
                 "encryptedPrivateKey": self.private_key.to_string(),
             },
+            "keykeeperKemPublicKey": self.hybrid_public_key,
+            "keykeeperKemPrivateKey": self.hybrid_private_key.to_string(),
             "kdf": kdf,
             "kdfIterations": iterations,
             "kdfMemory": memory,
@@ -206,7 +220,16 @@ mod tests {
         let private =
             PrivateKey::from_pkcs8_der(&account.private_key.decrypt(&user_key).unwrap()).unwrap();
         assert_eq!(private.public_key_der(), account.public_key);
+        let hybrid =
+            HybridKey::open_private_form(&account.hybrid_private_key.to_string(), &user_key)
+                .unwrap();
+        assert_eq!(hybrid.public_key_base64(), account.hybrid_public_key);
         let body = account.finish_body("token");
+        assert_eq!(body["keykeeperKemPublicKey"], account.hybrid_public_key);
+        assert_eq!(
+            body["keykeeperKemPrivateKey"],
+            account.hybrid_private_key.to_string()
+        );
         assert_eq!(body["kdf"], 0);
         assert_eq!(body["kdfIterations"], 600_000);
         assert!(body["kdfMemory"].is_null());

@@ -346,6 +346,98 @@ fn unlocks_the_sample_sync_with_the_master_password() {
     assert_opens_as_the_vectors_say(&vault, &v);
 }
 
+/// The sample sync with its organization key (or the account's quantum-safe
+/// private form) changed, opened with the user key: Contoso's items, and why
+/// they don't open when they don't.
+fn opened_with(edit: impl FnOnce(&mut Value)) -> (Vault, Value) {
+    let v = vectors();
+    let mut sync_json = v["sync"].clone();
+    edit(&mut sync_json);
+    let sync = Sync::from_json(&sync_json.to_string()).unwrap();
+    let vault = Vault::open(&sync, key(&v["keys"]["userKey"])).unwrap();
+    (vault, v)
+}
+
+fn shared_item_error(vault: &Vault, v: &Value) -> Option<Error> {
+    let shared = v["ids"]["shared"].as_str().unwrap();
+    vault
+        .damaged
+        .iter()
+        .find(|d| d.id == shared)
+        .map(|d| d.error.clone())
+}
+
+#[test]
+fn an_organizations_key_opens_only_from_its_quantum_safe_wrap() {
+    // As the server sends it: a `pq1.` wrap to the account's hybrid key.
+    let (vault, v) = opened_with(|_| {});
+    assert_eq!(shared_item_error(&vault, &v), None);
+    assert_eq!(
+        vault.hybrid_public_key(),
+        Some(&b64(&v["keys"]["hybridPublicKey"])[..])
+    );
+    assert_opens_as_the_vectors_say(&vault, &v);
+
+    // The old RSA wraps (types 4 and 3) open nothing: damaged, never a guess.
+    for rsa in ["encryptedOrganizationKey", "encryptedOrganizationKeySha256"] {
+        let (vault, v) = opened_with(|s| {
+            s["profile"]["organizations"][0]["key"] = v_keys()[rsa].clone();
+        });
+        assert!(
+            matches!(shared_item_error(&vault, &v), Some(Error::Damaged(_))),
+            "{rsa}"
+        );
+        assert!(vault.items.iter().any(|i| i.organization_id.is_none()));
+    }
+
+    // A format this version doesn't know: made by a newer app.
+    let newer = {
+        let wrap = v_keys()["hybridOrganizationKey"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let mut raw = STANDARD.decode(&wrap[4..]).unwrap();
+        raw[0] = 2;
+        format!("pq1.{}", STANDARD.encode(raw))
+    };
+    let (vault, v) = opened_with(|s| s["profile"]["organizations"][0]["key"] = newer.into());
+    assert_eq!(shared_item_error(&vault, &v), Some(Error::NewerApp));
+
+    // Wrapped for another organization: the context doesn't match.
+    let (vault, v) = opened_with(|s| {
+        s["profile"]["organizations"][0]["id"] = "0a3d6f9c-2e5b-4a8d-b1c4-7f0a3d6e9b27".into();
+        for c in s["ciphers"].as_array_mut().unwrap() {
+            if !c["organizationId"].is_null() {
+                c["organizationId"] = "0a3d6f9c-2e5b-4a8d-b1c4-7f0a3d6e9b27".into();
+            }
+        }
+    });
+    assert!(matches!(
+        shared_item_error(&vault, &v),
+        Some(Error::Damaged(_))
+    ));
+
+    // An account with no quantum-safe key, or a damaged one: its
+    // organizations' items are damaged, its own open.
+    let edits: [fn(&mut Value); 2] = [
+        |s| s["profile"]["keykeeperKemPrivateKey"] = Value::Null,
+        |s| s["profile"]["keykeeperKemPrivateKey"] = v_keys()["encryptedItemKey"].clone(),
+    ];
+    for edit in edits {
+        let (vault, v) = opened_with(edit);
+        assert!(matches!(
+            shared_item_error(&vault, &v),
+            Some(Error::Damaged(_))
+        ));
+        assert!(vault.hybrid_public_key().is_none());
+        assert!(vault.items.iter().any(|i| i.organization_id.is_none()));
+    }
+}
+
+fn v_keys() -> Value {
+    vectors()["keys"].clone()
+}
+
 #[test]
 fn unlocks_an_argon2id_account_too() {
     let v = vectors();
