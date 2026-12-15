@@ -340,7 +340,7 @@ impl HybridKey {
             .map_err(|_| Refusal::Base64)?;
         // The format and the suite first, whatever the length, so a newer
         // app's wrap is told apart from a damaged one.
-        if raw.len() < 7 {
+        if raw.len() < 7 && raw.is_empty() {
             return Err(Refusal::Length);
         }
         if raw[0] != FORMAT {
