@@ -1,7 +1,8 @@
 //! A local vault's backups (the meta repo's DESIGN.md, "Backups" and
 //! "Backups in the core (piece 5)"): saving one, with no master password
 //! asked, from the vault open here; when the last one was; the reminder;
-//! and a backup restored as a vault of its own, or in place of this one.
+//! and a backup restored as a vault of its own, or in place of this one,
+//! which is kept in its folder under a name of its own (D45).
 //! The file and disk work is local/backups.rs and local/restore.rs.
 
 use std::path::Path;
@@ -32,6 +33,10 @@ pub struct Here {
     pub saves_apart: i64,
     /// Whether "Replace" can replace it, or why not.
     pub may_replace: Result<(), LocalError>,
+    /// It has another master password than the backup (D45): replaced,
+    /// the vault opens with the backup's, and its PIN and biometrics go, as
+    /// after a new master password.
+    pub other_password: bool,
 }
 
 impl LocalVault {
@@ -174,10 +179,14 @@ impl LocalVault {
             None => self.items_with(backup),
         };
         let apart = i128::from(identity.saved()) - i128::from(backup.saved());
+        let replaceable = self.local.may_replace(&self.id, backup);
         Some(Here {
             items,
             saves_apart: i64::try_from(apart).unwrap_or_default(),
-            may_replace: self.local.may_replace(&self.id, backup),
+            other_password: replaceable
+                .as_ref()
+                .is_ok_and(|replaceable| replaceable.other_password),
+            may_replace: replaceable.map(|_| ()),
         })
     }
 
@@ -191,23 +200,38 @@ impl LocalVault {
     }
 
     /// "Replace": `backup`, a copy of this vault, saved in its place under
-    /// the backup's own keys, with this one kept as a previous copy
-    /// (local/restore.rs, `Local::replace`). It's open afterwards, with the
-    /// backup's master password. Refused while this vault, or a copy of it
-    /// in its folder, has another master password: opening it afterwards
-    /// would delete that copy.
-    pub fn replace_with(&mut self, backup: &Backup) -> Result<(), LocalError> {
+    /// the backup's own keys, with this one kept as a previous copy and, in
+    /// its folder, under a name of its own that nothing cleans up
+    /// (local/restore.rs, `Local::replace`; D45). It's open afterwards, with
+    /// the backup's master password. Where this vault had another one, its
+    /// PIN and biometric key opened that, so both go and "Checking it's
+    /// remembered" starts again, as after a new master password: also when
+    /// the disk didn't confirm the replace, which is in place all the same.
+    /// Gives the name the vault that was here is kept under.
+    pub fn replace_with(&mut self, backup: &Backup) -> Result<String, LocalError> {
         may_change(true)?;
+        // As the restore page showed it; the replace asks again under the
+        // lock.
+        let other = self
+            .local
+            .may_replace(&self.id, backup)
+            .is_ok_and(|replaceable| replaceable.other_password);
         match self.local.replace(&self.id, backup) {
-            Ok((kept, body)) => {
+            Ok(replaced) => {
                 self.lock();
-                self.opened(kept, body);
-                Ok(())
+                self.opened(replaced.kept, replaced.body);
+                if replaced.other_password {
+                    self.after_new_password();
+                }
+                Ok(replaced.kept_as)
             }
             Err(error) => {
                 // In place, but not confirmed: what's open here isn't it.
                 if matches!(error, LocalError::NotConfirmed { .. }) {
                     self.lock();
+                    if other {
+                        self.after_new_password();
+                    }
                 }
                 Err(error)
             }

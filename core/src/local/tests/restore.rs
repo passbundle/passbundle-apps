@@ -1,11 +1,13 @@
 //! Restoring a backup (restore.rs, vault/backups.rs, and `Accounts`; piece
 //! 5), on real files in folders of the tests' own: backed up, then restored
 //! on an empty device, and in place of a newer and an older vault here,
-//! which is kept as a previous copy; one cut off, one with a bad id, one
-//! that isn't a vault, made by a newer app, or opened with the wrong
-//! password, each refused with nothing here changed; "Replace" refused
-//! under another master password, and over a vault that isn't whole; and
-//! each stopped and failing at every step, leaving a whole vault.
+//! which is kept as a previous copy and under a name of its own that nothing
+//! cleans up (D45); one cut off, one with a bad id, one that isn't a vault,
+//! made by a newer app, or opened with the wrong password, each refused with
+//! nothing here changed; "Replace" under another master password, the vault
+//! here kept and restored from where it's kept, and over a vault that isn't
+//! whole; and each stopped and failing at every step, leaving a whole vault
+//! and never part of one under a kept name.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -60,6 +62,18 @@ fn names(accounts: &mut Accounts, id: &str) -> Vec<String> {
 
 fn refused(why: RestoreError) -> LocalError {
     LocalError::Restore(why)
+}
+
+/// The vaults a replace kept in a vault's folder (`replaced-<when>`, D45),
+/// by name.
+fn replaced_in(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("replaced-"))
+        .collect();
+    names.sort();
+    names
 }
 
 /// What's in a snapshot that isn't under `folder`.
@@ -233,6 +247,7 @@ fn replace_over_a_newer_vault_here_keeps_it_as_a_previous_copy() {
     assert_eq!(beside.items, Some(3));
     assert_eq!(beside.saves_apart, 2);
     assert_eq!(beside.may_replace, Ok(()));
+    assert!(!beside.other_password);
     // No "Keep both".
     assert_eq!(accounts.restore(""), Err(refused(RestoreError::Here)));
     // Locked here, the backup's key opens its file to count it.
@@ -254,9 +269,13 @@ fn replace_over_a_newer_vault_here_keeps_it_as_a_previous_copy() {
     assert_eq!(accounts.local_name(&id).as_deref(), Some("Mine"));
     assert!(accounts.local(&id).unwrap().is_unlocked());
     assert_eq!(names(&mut accounts, &id), ["Mail"]);
-    // The vault here is `previous-1`, byte for byte, and the backup's body
-    // is saved one more than the most there's been.
+    // The vault here is `previous-1`, byte for byte, and kept under a name
+    // of its own too (D45); the backup's body is saved one more than the
+    // most there's been.
     assert_eq!(fs::read(dir.join("previous-1")).unwrap(), here);
+    let kept = replaced_in(&dir);
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(fs::read(dir.join(&kept[0])).unwrap(), here);
     let header = local.identity(&folder_id(&id)).unwrap();
     assert_eq!(header.saved(), 5);
     other.save(None, &login("After", "pw")).unwrap();
@@ -311,6 +330,9 @@ fn replace_over_an_older_vault_here_keeps_it_as_a_previous_copy() {
     older.restore(&id).unwrap();
     assert_eq!(names(&mut older, &id), ["Mail", "Newer"]);
     assert_eq!(fs::read(dir.join("previous-1")).unwrap(), here);
+    let kept = replaced_in(&dir);
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(fs::read(dir.join(&kept[0])).unwrap(), here);
     let header = Local::in_app_folder(&first.app())
         .identity(&folder_id(&id))
         .unwrap();
@@ -318,37 +340,143 @@ fn replace_over_an_older_vault_here_keeps_it_as_a_previous_copy() {
 }
 
 #[test]
-fn replace_is_refused_while_the_vault_here_has_another_master_password() {
+fn replace_under_another_master_password_keeps_the_vault_here_under_a_name_nothing_cleans_up() {
+    // D45: the backup is from before a new master password.
     let (sandbox, mut accounts, id, backup) = backed_up(&["Mail"]);
     accounts
         .local(&id)
         .unwrap()
         .change_password(&typed("composed"), NEW_COMPOSED.as_bytes())
         .unwrap();
-    let before = snapshot(sandbox.root());
+    accounts
+        .local(&id)
+        .unwrap()
+        .save(None, &login("Since", "pw"))
+        .unwrap();
+    let dir = sandbox.vault_dir(&folder_id(&id));
+    let here = fs::read(dir.join("vault")).unwrap();
     let shown = accounts.restore_open(&backup, &typed("composed")).unwrap();
     let (_, beside) = shown.here.unwrap();
-    let other = refused(RestoreError::OtherPassword);
-    assert_eq!(beside.may_replace, Err(other.clone()));
-    assert_eq!(beside.items, Some(1), "open here, so counted");
-    assert_eq!(accounts.restore(&id), Err(other));
+    assert_eq!(beside.may_replace, Ok(()));
+    assert!(beside.other_password);
+    assert_eq!(beside.items, Some(2), "open here, so counted");
+    // No "Keep both".
     assert_eq!(accounts.restore(""), Err(refused(RestoreError::Here)));
-    assert_eq!(snapshot(sandbox.root()), before);
+    assert_eq!(accounts.restore(&id).unwrap(), id);
+    // The backup's save, open, under its own master password.
+    assert!(accounts.local(&id).unwrap().is_unlocked());
     assert_eq!(names(&mut accounts, &id), ["Mail"]);
-    // Locked, the backup's key doesn't open it: no count.
+    // The vault that was here, byte for byte, under a name of its own.
+    // Opening the replaced vault already deleted its previous copies under
+    // the newer password ("Copies a stopped new password left"): the kept
+    // one isn't one of them.
+    let kept = replaced_in(&dir);
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(fs::read(dir.join(&kept[0])).unwrap(), here);
+    for copy in ["previous-1", "previous-2", "previous-3"] {
+        if let Ok(file) = fs::read(dir.join(copy)) {
+            assert_ne!(file, here, "{copy}");
+        }
+    }
+    // Locked and opened again with the backup's password, saved three
+    // times, and the newer password doesn't open it: the kept one is still
+    // there, as it was.
     accounts.lock(&id);
-    let shown = accounts.restore_open(&backup, &typed("composed")).unwrap();
-    assert_eq!(shown.here.unwrap().1.items, None);
-    // A previous copy under another password refuses it too: the vault
-    // here under the backup's, and a copy under the new one left in place.
-    let dir = sandbox.vault_dir(&folder_id(&id));
-    let newer = fs::read(dir.join("vault")).unwrap();
-    fs::copy(&backup, dir.join("vault")).unwrap();
-    fs::write(dir.join("previous-2"), newer).unwrap();
+    assert!(accounts
+        .local(&id)
+        .unwrap()
+        .unlock(NEW_COMPOSED.as_bytes())
+        .is_err());
+    accounts
+        .local(&id)
+        .unwrap()
+        .unlock(&typed("decomposed"))
+        .unwrap();
+    for name in ["One", "Two", "Three"] {
+        accounts
+            .local(&id)
+            .unwrap()
+            .save(None, &login(name, "pw"))
+            .unwrap();
+    }
+    accounts.lock(&id);
+    accounts
+        .local(&id)
+        .unwrap()
+        .unlock(&typed("composed"))
+        .unwrap();
+    assert_eq!(replaced_in(&dir), kept);
+    assert_eq!(fs::read(dir.join(&kept[0])).unwrap(), here);
+    // Choosing a previous copy for a damaged `vault` neither offers it nor
+    // touches it.
+    accounts.lock(&id);
+    fs::write(dir.join("vault"), b"damaged").unwrap();
+    let (previous, _) = accounts.local(&id).unwrap().use_previous().unwrap();
+    assert_ne!(previous.copy.name(), kept[0]);
+    assert_eq!(replaced_in(&dir), kept);
+    assert_eq!(fs::read(dir.join(&kept[0])).unwrap(), here);
+    // It's a whole vault file, the same as a backup: restored from where
+    // it's kept with the newer master password, it replaces the vault again,
+    // which is kept the same way.
+    accounts
+        .local(&id)
+        .unwrap()
+        .unlock(&typed("composed"))
+        .unwrap();
+    let now = fs::read(dir.join("vault")).unwrap();
+    let shown = accounts
+        .restore_open(&dir.join(&kept[0]), NEW_COMPOSED.as_bytes())
+        .unwrap();
+    let (here_id, beside) = shown.here.unwrap();
+    assert_eq!(here_id, id);
+    assert!(beside.other_password);
+    accounts.restore(&id).unwrap();
+    assert_eq!(names(&mut accounts, &id), ["Mail", "Since"]);
+    let both = replaced_in(&dir);
+    assert_eq!(both.len(), 2, "{both:?}");
+    assert!(both.contains(&kept[0]));
+    let newest = both.iter().find(|name| **name != kept[0]).unwrap();
+    assert_eq!(fs::read(dir.join(newest)).unwrap(), now);
+    accounts.lock(&id);
+    accounts
+        .local(&id)
+        .unwrap()
+        .unlock(NEW_COMPOSED.as_bytes())
+        .unwrap();
+    // Only deleting the vault deletes them, with its folder.
+    accounts.delete_local(&id, NEW_COMPOSED.as_bytes()).unwrap();
+    assert!(!dir.exists());
+}
+
+#[test]
+fn a_replaced_vault_is_kept_under_when_it_was_replaced_in_utc_never_over_another() {
+    let template = restoring();
+    let backup = Backup::open(&template.backup, &typed("composed")).unwrap();
+    let local = Local::in_app_folder(&template.sandbox.app());
+    let dir = template.sandbox.vault_dir(&template.id);
+    // 2026-12-15 14:30:05 UTC, twice, then once more with a file put at the
+    // second's name and a partial one left by a stop.
+    let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_797_345_005);
+    let first = local.replace_at(&template.id, &backup, at).unwrap();
+    assert_eq!(first.kept_as, "replaced-2026-12-15-143005");
+    assert!(!first.other_password);
+    assert_eq!(fs::read(dir.join(&first.kept_as)).unwrap(), template.here);
+    let after_first = fs::read(dir.join("vault")).unwrap();
+    let second = local.replace_at(&template.id, &backup, at).unwrap();
+    assert_eq!(second.kept_as, "replaced-2026-12-15-143005-2");
+    assert_eq!(fs::read(dir.join(&second.kept_as)).unwrap(), after_first);
+    fs::write(dir.join("replaced-2026-12-15-143005-3"), b"put here").unwrap();
+    fs::write(dir.join("replaced.partial"), b"left by a stop").unwrap();
+    let third = local.replace_at(&template.id, &backup, at).unwrap();
+    assert_eq!(third.kept_as, "replaced-2026-12-15-143005-4");
     assert_eq!(
-        accounts.restore(&id),
-        Err(refused(RestoreError::OtherPassword))
+        fs::read(dir.join("replaced-2026-12-15-143005-3")).unwrap(),
+        b"put here"
     );
+    assert!(!dir.join("replaced.partial").exists());
+    // Each kept one is what was replaced: the first is still the vault
+    // that was here before any of them.
+    assert_eq!(fs::read(dir.join(&first.kept_as)).unwrap(), template.here);
 }
 
 #[test]
@@ -380,6 +508,11 @@ fn replace_keeps_a_vault_here_that_isnt_whole_as_damaged_and_its_copies_as_they_
     assert_eq!(fs::read(dir.join("previous-2")).unwrap(), copies[1]);
     assert!(!dir.join("previous-3").exists());
     assert_eq!(names(&mut accounts, &id), ["Mail"]);
+    // The vault here as the restore page showed it, its newest whole copy,
+    // is kept under a name of its own too (D45).
+    let kept = replaced_in(&dir);
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(fs::read(dir.join(&kept[0])).unwrap(), copies[0]);
 }
 
 #[test]
@@ -589,8 +722,9 @@ fn copy_of(template: &Restoring) -> Sandbox {
 
 /// After a replace stopped or failed: `vault` is whole, and is the vault
 /// here or the backup's save; if it's the backup's, `previous-1` is the
-/// vault here. No partial file is left once the next save is made, and it
-/// opens to that.
+/// vault here, and so is the one vault kept under a name of its own (D45).
+/// A kept one is only ever the whole vault here, never part of one. No
+/// partial file is left once the next save is made, and it opens to that.
 fn after_a_replace(
     case: &Sandbox,
     template: &Restoring,
@@ -605,13 +739,20 @@ fn after_a_replace(
         .iter()
         .map(|item| item.name.clone())
         .collect();
+    let kept = replaced_in(&dir);
+    for name in &kept {
+        assert_eq!(fs::read(dir.join(name)).unwrap(), template.here, "{what}");
+    }
     match names.len() {
-        3 => {}
-        1 => assert_eq!(
-            fs::read(dir.join("previous-1")).unwrap(),
-            template.here,
-            "{what}"
-        ),
+        3 => assert!(kept.len() <= 1, "{what}: {kept:?}"),
+        1 => {
+            assert_eq!(
+                fs::read(dir.join("previous-1")).unwrap(),
+                template.here,
+                "{what}"
+            );
+            assert_eq!(kept.len(), 1, "{what}: {kept:?}");
+        }
         _ => panic!("{what}: {names:?}"),
     }
     let next = text_with(&["next".to_owned()]);
