@@ -643,6 +643,10 @@ void main() {
     'a new master password: its sentence first, the current one typed again, the new one checked by the core; then the vault opens only with the new one, and an older backup replaces it, keeping it under a name of its own and turning its PIN off (D45)',
     (tester) async {
       wide(tester);
+      // The core's test store stands in for a device that can keep a PIN,
+      // set before the core opens: its store is made then.
+      Core().useDeviceSeal(true);
+      addTearDown(() => Core().useDeviceSeal(false));
       final dir = openEmpty();
       recordNetwork();
       final id = await vaultWith(tester, items: ['Mail']);
@@ -705,10 +709,7 @@ void main() {
         isTrue,
       );
 
-      // A PIN for it, set with the new one (the core's stand-in for the
-      // device's seal).
-      Core().useDeviceSeal(true);
-      addTearDown(() => Core().useDeviceSeal(false));
+      // A PIN for it, set with the new one.
       final pinned = await tester.runAsync(
         () => Core.setPin(newDecomposed, '2580'),
       );
