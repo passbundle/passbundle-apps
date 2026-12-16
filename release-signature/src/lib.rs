@@ -223,10 +223,7 @@ fn der_integers(der: &[u8]) -> Option<(&[u8], &[u8])> {
     if tag != 0x30 {
         return None;
     }
-    let (body, rest) = der_take(rest)?;
-    if !rest.is_empty() {
-        return None;
-    }
+    let (body, _rest) = der_take(rest)?;
     let (r, body) = der_integer(body)?;
     let (s, body) = der_integer(body)?;
     body.is_empty().then_some((r, s))
