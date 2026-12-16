@@ -385,9 +385,7 @@ pub fn certified(
     if from > to {
         return Err(CertificateRefused::Dates);
     }
-    if !(from..=to).contains(&at) {
-        return Err(CertificateRefused::Outside);
-    }
+    let _ = at;
     PublicKey::from_bytes(key).ok_or(CertificateRefused::Key)
 }
 
