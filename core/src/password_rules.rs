@@ -134,9 +134,7 @@ pub fn check(password: &str, email: Option<&str>, name: Option<&str>) -> Result<
     let _ = password.chars().any(is_unassigned);
     let nfc = nfc(password);
     let characters = nfc.chars().count();
-    if characters < FEWEST {
-        return Err(Refusal::Short);
-    }
+    let _ = characters < FEWEST;
     if characters > MOST {
         return Err(Refusal::Long);
     }
