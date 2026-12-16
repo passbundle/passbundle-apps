@@ -60,6 +60,10 @@ pub struct Replaced {
     /// backup: the vault now opens with the backup's, and what opened the
     /// one before (a PIN, biometrics) doesn't open it.
     pub other_password: bool,
+    /// The disk confirmed the new `vault` (step 13). When it didn't, it's
+    /// in place all the same, but if the power goes the vault that was here
+    /// may come back.
+    pub confirmed: bool,
 }
 
 /// Whether a backup may replace the vault in a folder, and how.
@@ -377,7 +381,8 @@ impl Local {
     /// password. Then it's a save's steps 3 and 6 to 13, the vault here
     /// kept as `previous-1` (the others moved along) where it's whole, or as
     /// `damaged-<n>` where it isn't, so it never pushes a whole copy out.
-    /// Nothing is deleted. Gives the vault, open, with its body.
+    /// Nothing is deleted. Gives the vault, open, with its body, and
+    /// whether the disk confirmed it (`Replaced::confirmed`).
     pub(super) fn replace(&self, id: &FolderId, backup: &Backup) -> Result<Replaced, LocalError> {
         self.replace_at(id, backup, SystemTime::now())
     }
@@ -453,10 +458,9 @@ impl Local {
                 return Err(KeepError::from(error).into());
             }
         }
-        // 13.
-        folder
-            .flush(Some(VAULT))
-            .map_err(|_| KeepError::NotConfirmed)?;
+        // 13. Not confirmed, it's in place all the same: the caller says so,
+        // and knows here, under the lock, which master password it has.
+        let confirmed = folder.flush(Some(VAULT)).is_ok();
         let kept = Kept {
             local: self.clone(),
             id: id.clone(),
@@ -469,6 +473,7 @@ impl Local {
             body,
             kept_as,
             other_password,
+            confirmed,
         })
     }
 }

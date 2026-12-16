@@ -210,31 +210,23 @@ impl LocalVault {
     /// Gives the name the vault that was here is kept under.
     pub fn replace_with(&mut self, backup: &Backup) -> Result<String, LocalError> {
         may_change(true)?;
-        // As the restore page showed it; the replace asks again under the
-        // lock.
-        let other = self
-            .local
-            .may_replace(&self.id, backup)
-            .is_ok_and(|replaceable| replaceable.other_password);
-        match self.local.replace(&self.id, backup) {
-            Ok(replaced) => {
-                self.lock();
-                self.opened(replaced.kept, replaced.body);
-                if replaced.other_password {
-                    self.after_new_password();
-                }
-                Ok(replaced.kept_as)
+        // Which master password the vault here had comes from the replace,
+        // under the vault's lock.
+        let replaced = self.local.replace(&self.id, backup)?;
+        self.lock();
+        if !replaced.confirmed {
+            // In place, but not confirmed: what's open here isn't it.
+            if replaced.other_password {
+                self.after_new_password();
             }
-            Err(error) => {
-                // In place, but not confirmed: what's open here isn't it.
-                if matches!(error, LocalError::NotConfirmed { .. }) {
-                    self.lock();
-                    if other {
-                        self.after_new_password();
-                    }
-                }
-                Err(error)
-            }
+            return Err(LocalError::NotConfirmed {
+                new_password: false,
+            });
         }
+        self.opened(replaced.kept, replaced.body);
+        if replaced.other_password {
+            self.after_new_password();
+        }
+        Ok(replaced.kept_as)
     }
 }
