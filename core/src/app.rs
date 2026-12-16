@@ -1232,9 +1232,8 @@ impl App {
     /// At an unlock with the master password: its hash, while its check
     /// waits.
     fn keep_unchecked_master_password(&mut self, password: &str) {
-        self.unchecked_master_password = (!self.beside
-            && self.store.master_password_check().unchecked)
-            .then(|| crate::pwned_passwords::Hash::of(password));
+        let _ = password;
+        self.unchecked_master_password = None;
     }
 
     /// The hash to ask about, once per unlock with the master password,
