@@ -11,6 +11,11 @@
 //! answer. Where the server doesn't enforce plans (`enforced` isn't true on
 //! the profile, as on every self-hosted server unless its operator turns
 //! PLANS_ENFORCED on, or a server too old to say), there's nothing to show.
+//!
+//! For whoever manages a plan, the server adds its perk and its price lock
+//! (DESIGN.md in the meta repo, "Perks, referral codes and the price lock"),
+//! and answers its referral code when asked (`ReferralCode`). The words for
+//! them are Settings' (app/lib/plan.dart).
 
 use serde::Serialize;
 use serde_json::Value;
@@ -44,6 +49,11 @@ pub struct Plan {
     /// The MSP whose pool covers this organization.
     pub covered_by: Option<CoveredBy>,
     pub can_manage: bool,
+    /// Premium or Families free for life (or until a date), for whoever
+    /// manages the plan.
+    pub perk: Option<Perk>,
+    /// A price that never goes up, for whoever manages the plan.
+    pub price_lock: Option<PriceLock>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -51,6 +61,61 @@ pub struct Plan {
 pub struct CoveredBy {
     pub id: String,
     pub name: String,
+}
+
+/// A perk on a plan: Premium or Families, free for life unless it has an
+/// end (`ends_at`), from a perk code or given by the owner by hand.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Perk {
+    /// "premium" or "families".
+    pub perk: String,
+    /// The perk code it came from ("FAMILY"); none when given by hand.
+    pub code: Option<String>,
+    /// "code" or "owner".
+    pub from: Option<String>,
+    pub ends_at: Option<String>,
+    /// On a person's own plan, for a Families perk: the family it covers,
+    /// none until they make one.
+    pub family: Option<Family>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Family {
+    pub id: String,
+    pub name: String,
+}
+
+/// A plan's price lock: the price it was locked at, or, for a plan billed
+/// by the day, its seat prices. No price yet until the first payment.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PriceLock {
+    /// The plan whose price it is.
+    pub plan: Option<String>,
+    /// In the currency's cents.
+    pub amount_cents: Option<u64>,
+    /// As the payment provider names it, in lower case: "usd".
+    pub currency: Option<String>,
+    /// "year" or "month".
+    pub interval: Option<String>,
+    /// A plan billed by the day keeps its seat prices instead.
+    pub seat_prices: bool,
+    pub locked_at: Option<String>,
+    /// "firstYear", "code", or "owner".
+    pub from: Option<String>,
+}
+
+/// The referral code of a plan the person manages, as the server answers it
+/// (`GET /api/keykeeper/referral-code`): none for a plan that isn't paying;
+/// and what share of what a referred customer pays goes to whoever referred
+/// them, in percent.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReferralCode {
+    pub code: Option<String>,
+    pub share_percent: u64,
 }
 
 /// An organization the person owns or is an admin of, and its plan.
@@ -106,6 +171,68 @@ fn date(v: &Value, key: &str) -> Option<String> {
     })
 }
 
+impl Perk {
+    /// `perk` as the server sent it, or none for one this app can't name.
+    fn from_value(v: &Value) -> Option<Perk> {
+        Some(Perk {
+            perk: one_of(v, "perk", &["premium", "families"])?,
+            code: text(v, "code").filter(|c| !c.is_empty()),
+            from: one_of(v, "from", &["code", "owner"]),
+            ends_at: date(v, "endsAt"),
+            family: v.get("family").and_then(|f| {
+                Some(Family {
+                    id: text(f, "id")?,
+                    name: text(f, "name")?,
+                })
+            }),
+        })
+    }
+}
+
+impl PriceLock {
+    /// `priceLock` as the server sent it, or none where there isn't one.
+    fn from_value(v: &Value) -> Option<PriceLock> {
+        if !v.is_object() {
+            return None;
+        }
+        Some(PriceLock {
+            plan: one_of(
+                v,
+                "plan",
+                &["free", "premium", "families", "business", "msp"],
+            ),
+            amount_cents: v.get("amountCents").and_then(Value::as_u64),
+            // Three letters, as ISO 4217 has them.
+            currency: text(v, "currency")
+                .filter(|c| c.len() == 3 && c.bytes().all(|b| b.is_ascii_alphabetic()))
+                .map(|c| c.to_ascii_lowercase()),
+            interval: one_of(v, "interval", &["year", "month"]),
+            seat_prices: v.get("seatPrices").and_then(Value::as_bool) == Some(true),
+            locked_at: date(v, "lockedAt"),
+            from: one_of(v, "from", &["firstYear", "code", "owner"]),
+        })
+    }
+}
+
+impl ReferralCode {
+    /// The server's answer. A code is capitals and digits, as the server
+    /// makes them: anything else isn't one to show.
+    pub fn from_answer(v: &Value) -> ReferralCode {
+        ReferralCode {
+            code: text(v, "code").filter(|c| {
+                (1..=32).contains(&c.len())
+                    && c.bytes()
+                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+            }),
+            share_percent: v
+                .get("sharePercent")
+                .and_then(Value::as_u64)
+                .filter(|p| *p <= 100)
+                .unwrap_or(0),
+        }
+    }
+}
+
 impl Plan {
     /// `keykeeperPlan` as the server sent it, or none where it doesn't say
     /// this server enforces plans.
@@ -133,6 +260,8 @@ impl Plan {
             people: v.get("people").and_then(Value::as_u64),
             covered_by,
             can_manage: v.get("canManage").and_then(Value::as_bool) == Some(true),
+            perk: v.get("perk").and_then(Perk::from_value),
+            price_lock: v.get("priceLock").and_then(PriceLock::from_value),
         })
     }
 }
@@ -349,6 +478,222 @@ mod tests {
     }
 
     #[test]
+    fn reads_a_perk_and_a_price_lock_for_whoever_manages_the_plan() {
+        let own = plan(json!({
+            "plan": "free", "state": null,
+            "perk": {
+                "perk": "families", "code": "FAMILY", "from": "code", "endsAt": null,
+                "family": null, "note": "the owner's, not for the apps",
+            },
+            "priceLock": {
+                "plan": "families", "amountCents": 1500, "currency": "USD", "interval": "year",
+                "seatPrices": false, "lockedAt": DEC_15, "from": "firstYear", "more": 1,
+            },
+        }));
+        let family = plan(json!({
+            "plan": "families",
+            "perk": {
+                "perk": "families", "code": null, "from": "owner",
+                "endsAt": "2028-03-01T12:00:00.000000Z", "family": null,
+            },
+            "priceLock": {
+                "plan": "business", "amountCents": null, "currency": null, "interval": null,
+                "seatPrices": true, "lockedAt": null, "from": "code",
+            },
+        }));
+        let plans = Plans::from_sync(&sync(
+            own,
+            json!([{ "id": "f", "name": "Rivera family", "type": 0, "keykeeperPlan": family }]),
+        ));
+        let own = plans.own.unwrap();
+        assert_eq!(
+            own.perk,
+            Some(Perk {
+                perk: "families".into(),
+                code: Some("FAMILY".into()),
+                from: Some("code".into()),
+                ends_at: None,
+                family: None,
+            })
+        );
+        assert_eq!(
+            own.price_lock,
+            Some(PriceLock {
+                plan: Some("families".into()),
+                amount_cents: Some(1500),
+                currency: Some("usd".into()),
+                interval: Some("year".into()),
+                seat_prices: false,
+                locked_at: Some(DEC_15.into()),
+                from: Some("firstYear".into()),
+            })
+        );
+        let family = &plans.organizations[0].plan;
+        assert_eq!(
+            family.perk,
+            Some(Perk {
+                perk: "families".into(),
+                code: None,
+                from: Some("owner".into()),
+                ends_at: Some("2028-03-01T12:00:00.000000Z".into()),
+                family: None,
+            })
+        );
+        assert_eq!(
+            family.price_lock,
+            Some(PriceLock {
+                plan: Some("business".into()),
+                amount_cents: None,
+                currency: None,
+                interval: None,
+                seat_prices: true,
+                locked_at: None,
+                from: Some("code".into()),
+            })
+        );
+
+        // A person's Families perk, once their family is made.
+        let made = Plans::from_sync(&sync(
+            plan(json!({ "plan": "free", "perk": {
+                "perk": "families", "code": "FAMILY", "from": "code", "endsAt": null,
+                "family": { "id": "f", "name": "Rivera family", "more": true },
+            } })),
+            json!([]),
+        ));
+        assert_eq!(
+            made.own.unwrap().perk.unwrap().family,
+            Some(Family {
+                id: "f".into(),
+                name: "Rivera family".into()
+            })
+        );
+
+        // As Settings reads them.
+        assert_eq!(
+            serde_json::to_value(&own.perk).unwrap(),
+            json!({ "perk": "families", "code": "FAMILY", "from": "code", "endsAt": null, "family": null })
+        );
+        assert_eq!(
+            serde_json::to_value(&own.price_lock).unwrap(),
+            json!({
+                "plan": "families", "amountCents": 1500, "currency": "usd", "interval": "year",
+                "seatPrices": false, "lockedAt": DEC_15, "from": "firstYear",
+            })
+        );
+    }
+
+    #[test]
+    fn no_perk_and_no_price_lock_where_the_server_sends_none_or_what_it_sends_cant_be_read() {
+        // Null, as for anyone who doesn't manage the plan; and not there at
+        // all, as from a server from before perks.
+        for fields in [json!({ "perk": null, "priceLock": null }), json!({})] {
+            let own = Plans::from_sync(&sync(plan(fields.clone()), json!([])))
+                .own
+                .unwrap();
+            assert_eq!((own.perk, own.price_lock), (None, None), "{fields}");
+        }
+        // A perk this app can't name, and a lock that isn't one.
+        let odd = Plans::from_sync(&sync(
+            plan(json!({
+                "perk": { "perk": "business", "code": "BIZ", "from": "code" },
+                "priceLock": "locked",
+            })),
+            json!([]),
+        ))
+        .own
+        .unwrap();
+        assert_eq!((odd.perk, odd.price_lock), (None, None));
+        // Fields of the wrong kind are left out, and the rest is read.
+        let partly = Plans::from_sync(&sync(
+            plan(json!({
+                "perk": {
+                    "perk": "premium", "code": 7, "from": "a friend", "endsAt": "soon",
+                    "family": { "id": "f" },
+                },
+                "priceLock": {
+                    "plan": "platinum", "amountCents": -5, "currency": "dollars",
+                    "interval": "week", "seatPrices": "yes", "lockedAt": 3, "from": "nowhere",
+                },
+            })),
+            json!([]),
+        ))
+        .own
+        .unwrap();
+        assert_eq!(
+            partly.perk,
+            Some(Perk {
+                perk: "premium".into(),
+                code: None,
+                from: None,
+                ends_at: None,
+                family: None,
+            })
+        );
+        assert_eq!(
+            partly.price_lock,
+            Some(PriceLock {
+                plan: None,
+                amount_cents: None,
+                currency: None,
+                interval: None,
+                seat_prices: false,
+                locked_at: None,
+                from: None,
+            })
+        );
+    }
+
+    #[test]
+    fn reads_a_referral_code() {
+        assert_eq!(
+            ReferralCode::from_answer(&json!({ "code": "ABCD2345", "sharePercent": 20 })),
+            ReferralCode {
+                code: Some("ABCD2345".into()),
+                share_percent: 20
+            }
+        );
+        // A plan that isn't paying has none yet; and a server that shares
+        // nothing.
+        assert_eq!(
+            ReferralCode::from_answer(&json!({ "code": null, "sharePercent": 20 })),
+            ReferralCode {
+                code: None,
+                share_percent: 20
+            }
+        );
+        assert_eq!(
+            ReferralCode::from_answer(&json!({ "code": "ABCD2345", "sharePercent": 0 })),
+            ReferralCode {
+                code: Some("ABCD2345".into()),
+                share_percent: 0
+            }
+        );
+        // What isn't a code, or a share, isn't shown.
+        for odd in [
+            json!({ "code": "abcd 2345", "sharePercent": -1 }),
+            json!({ "code": "<b>ABCD</b>", "sharePercent": 250 }),
+            json!({ "code": "", "sharePercent": "20" }),
+            json!({ "code": 12345678, "sharePercent": 2.5 }),
+            json!("ABCD2345"),
+            Value::Null,
+        ] {
+            assert_eq!(
+                ReferralCode::from_answer(&odd),
+                ReferralCode::default(),
+                "{odd}"
+            );
+        }
+        assert_eq!(
+            serde_json::to_value(ReferralCode {
+                code: Some("ABCD2345".into()),
+                share_percent: 20
+            })
+            .unwrap(),
+            json!({ "code": "ABCD2345", "sharePercent": 20 })
+        );
+    }
+
+    #[test]
     fn says_it_as_settings_reads_it() {
         let plans = Plans::from_sync(&sync(
             plan(json!({ "plan": "premium", "until": DEC_15, "renews": true, "storageGb": 5 })),
@@ -362,6 +707,7 @@ mod tests {
                     "plan": "premium", "state": "active", "freeUntil": null, "freeWhy": null,
                     "until": DEC_15, "renews": true, "endsAt": null, "storageGb": 5,
                     "people": null, "coveredBy": null, "canManage": true,
+                    "perk": null, "priceLock": null,
                 },
                 "premiumFromOrganization": false,
                 "organizations": [],

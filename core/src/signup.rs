@@ -4,6 +4,13 @@
 //! KDFs"), a new user key sealed with the stretched master key, and a new RSA
 //! key pair with its private key under the user key. The server gets the
 //! login hash, never the password or a key that opens the vault.
+//!
+//! An invite or referral code typed with it (DESIGN.md in the meta repo,
+//! "Perks, referral codes and the price lock") goes with the account as
+//! `keykeeperCode`, only when one was typed. The server can check one first
+//! (`CodeCheck`), and says what became of it once the account is made
+//! (`CodeUsed`): the account is made either way. The words are the sign-up
+//! screen's (app/lib/sign_in.dart).
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
@@ -40,6 +47,9 @@ pub struct NewAccount {
     pub public_key: Vec<u8>,
     /// The private key, PKCS#8 DER under the user key.
     pub private_key: EncString,
+    /// An invite or referral code typed with it, sent as `keykeeperCode`;
+    /// none when nothing was typed (`with_code`).
+    pub code: Option<String>,
 }
 
 impl NewAccount {
@@ -99,11 +109,20 @@ impl NewAccount {
             user_key: sealed_user_key,
             public_key: private.public_key_der(),
             private_key: sealed_private_key,
+            code: None,
         })
     }
 
+    /// The same account, with the invite or referral code typed (without
+    /// spaces at either end); a blank one is none.
+    pub fn with_code(mut self, code: &str) -> NewAccount {
+        let code = code.trim();
+        self.code = (!code.is_empty()).then(|| code.to_owned());
+        self
+    }
+
     /// What upstream's `register/finish` takes, with the server's token for
-    /// this email.
+    /// this email, and `keykeeperCode` only when a code was typed.
     pub fn finish_body(&self, token: &str) -> Value {
         let (kdf, iterations, memory, parallelism) = match self.kdf {
             Kdf::Pbkdf2 { iterations } => (0, iterations, None, None),
@@ -113,7 +132,7 @@ impl NewAccount {
                 parallelism,
             } => (1, iterations, Some(memory_mib), Some(parallelism)),
         };
-        json!({
+        let mut body = json!({
             "email": self.email,
             "emailVerificationToken": token,
             "masterPasswordHash": self.login_hash.as_str(),
@@ -127,7 +146,100 @@ impl NewAccount {
             "kdfIterations": iterations,
             "kdfMemory": memory,
             "kdfParallelism": parallelism,
-        })
+        });
+        if let Some(code) = &self.code {
+            body["keykeeperCode"] = json!(code);
+        }
+        body
+    }
+}
+
+/// The perks a perk code can give: Premium or Families free for life, or a
+/// price that never goes up.
+const PERKS: [&str; 3] = ["premium", "families", "priceLock"];
+
+/// What a server says of an invite or referral code before the account is
+/// made (`Server::check_code`, `POST /api/keykeeper/codes/check`). Asking
+/// counts and writes nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CodeCheck {
+    /// A perk code, and its perk: "premium", "families", or "priceLock".
+    Perk { perk: String, code: String },
+    /// Someone's referral code: it notes who referred the new account, and
+    /// gives nobody anything.
+    Referral { code: String },
+    /// Refused, in the server's one sentence ("That code has been used
+    /// up.", "That code has been turned off.", "That code isn't valid.").
+    Refused(String),
+}
+
+impl CodeCheck {
+    /// The server's answer to a code it took, or none for one this app
+    /// doesn't know (a perk it can't name, say).
+    pub fn from_answer(answer: &Value) -> Option<CodeCheck> {
+        let code = answer["code"].as_str().unwrap_or_default().to_owned();
+        match answer["kind"].as_str()? {
+            "perk" => {
+                let perk = answer["perk"].as_str().filter(|p| PERKS.contains(p))?;
+                Some(CodeCheck::Perk {
+                    perk: perk.to_owned(),
+                    code,
+                })
+            }
+            "referral" => Some(CodeCheck::Referral { code }),
+            _ => None,
+        }
+    }
+
+    /// As the bridge answers it (`pb_check_code`): `kind` "perk" (with
+    /// `perk` and `code`), "referral" (with `code`), or "refused" (with
+    /// `message`).
+    pub fn to_value(&self) -> Value {
+        match self {
+            CodeCheck::Perk { perk, code } => {
+                json!({ "kind": "perk", "perk": perk, "code": code })
+            }
+            CodeCheck::Referral { code } => json!({ "kind": "referral", "code": code }),
+            CodeCheck::Refused(message) => json!({ "kind": "refused", "message": message }),
+        }
+    }
+}
+
+/// What became of the code sent with a new account, as the server says in
+/// its answer to `register/finish` (`keykeeperCode`). The account is made
+/// either way.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CodeUsed {
+    /// Used: "perk" or "referral".
+    Applied(String),
+    /// Not used, and why, in the server's words: a code used up while the
+    /// form was open, say. Empty where the server gave none.
+    Refused(String),
+}
+
+impl CodeUsed {
+    /// `keykeeperCode` in the server's answer, or none where it doesn't say
+    /// (no code was sent, or the server doesn't take codes).
+    pub fn from_answer(answer: &Value) -> Option<CodeUsed> {
+        let said = &answer["keykeeperCode"];
+        if said["applied"].as_bool()? {
+            Some(CodeUsed::Applied(
+                said["kind"].as_str().unwrap_or_default().to_owned(),
+            ))
+        } else {
+            Some(CodeUsed::Refused(
+                said["message"].as_str().unwrap_or_default().to_owned(),
+            ))
+        }
+    }
+
+    /// As the bridge answers it (`pb_sign_up`'s `codeUsed`): `{applied:
+    /// true, kind}` or `{applied: false, message}`.
+    pub fn to_value(&self) -> Value {
+        match self {
+            CodeUsed::Applied(kind) => json!({ "applied": true, "kind": kind }),
+            CodeUsed::Refused(message) => json!({ "applied": false, "message": message }),
+        }
     }
 }
 
@@ -219,5 +331,141 @@ mod tests {
         assert_eq!(body["kdfParallelism"], 4);
         assert_eq!(body["emailVerificationToken"], "token");
         assert!(body["masterPasswordHint"].is_null());
+        // No code typed: the field isn't there at all.
+        assert_eq!(account.code, None);
+        assert!(body.get("keykeeperCode").is_none());
+    }
+
+    /// A new account's keys, quickly (PBKDF2 at its fewest passes), for
+    /// what's sent with them.
+    fn quick_account() -> NewAccount {
+        NewAccount::with(
+            "ana@example.test",
+            None,
+            "correct horse battery staple",
+            None,
+            &Kdf::Pbkdf2 {
+                iterations: 600_000,
+            },
+            &SymmetricKey::generate(),
+            &PrivateKey::generate().unwrap(),
+            None,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_code_goes_with_the_account_only_when_one_was_typed() {
+        let typed = quick_account().with_code("  family ");
+        assert_eq!(typed.code.as_deref(), Some("family"));
+        let body = typed.finish_body("token");
+        assert_eq!(body["keykeeperCode"], "family");
+        // Everything else is as without one.
+        assert_eq!(body["emailVerificationToken"], "token");
+        assert_eq!(body["kdf"], 0);
+
+        for blank in ["", "   ", "\t\n"] {
+            let account = quick_account().with_code(blank);
+            assert_eq!(account.code, None, "{blank:?}");
+            assert!(account.finish_body("token").get("keykeeperCode").is_none());
+        }
+        // A blank code after one takes it away.
+        let changed = quick_account().with_code("FAMILY").with_code(" ");
+        assert_eq!(changed.code, None);
+    }
+
+    #[test]
+    fn reads_what_the_server_says_of_a_code_before_the_account_is_made() {
+        let read = |v: Value| CodeCheck::from_answer(&v);
+        for perk in ["premium", "families", "priceLock"] {
+            assert_eq!(
+                read(json!({ "kind": "perk", "perk": perk, "code": "FAMILY" })),
+                Some(CodeCheck::Perk {
+                    perk: perk.into(),
+                    code: "FAMILY".into()
+                })
+            );
+        }
+        assert_eq!(
+            read(json!({ "kind": "referral", "code": "ABCD2345", "more": true })),
+            Some(CodeCheck::Referral {
+                code: "ABCD2345".into()
+            })
+        );
+        // What this app can't name is nothing to say.
+        for unknown in [
+            json!({ "kind": "perk", "perk": "business", "code": "BIZ" }),
+            json!({ "kind": "perk", "code": "FAMILY" }),
+            json!({ "kind": "gift", "code": "FAMILY" }),
+            json!({ "code": "FAMILY" }),
+            json!("perk"),
+            Value::Null,
+        ] {
+            assert_eq!(read(unknown.clone()), None, "{unknown}");
+        }
+        assert_eq!(
+            CodeCheck::Perk {
+                perk: "families".into(),
+                code: "FAMILY".into()
+            }
+            .to_value(),
+            json!({ "kind": "perk", "perk": "families", "code": "FAMILY" })
+        );
+        assert_eq!(
+            CodeCheck::Referral {
+                code: "ABCD2345".into()
+            }
+            .to_value(),
+            json!({ "kind": "referral", "code": "ABCD2345" })
+        );
+        assert_eq!(
+            CodeCheck::Refused("That code has been used up.".into()).to_value(),
+            json!({ "kind": "refused", "message": "That code has been used up." })
+        );
+    }
+
+    #[test]
+    fn reads_what_became_of_the_code_once_the_account_is_made() {
+        let read = |v: Value| CodeUsed::from_answer(&v);
+        assert_eq!(
+            read(
+                json!({ "object": "register", "keykeeperCode": { "applied": true, "kind": "perk" } })
+            ),
+            Some(CodeUsed::Applied("perk".into()))
+        );
+        assert_eq!(
+            read(json!({ "keykeeperCode": { "applied": true, "kind": "referral" } })),
+            Some(CodeUsed::Applied("referral".into()))
+        );
+        assert_eq!(
+            read(json!({ "keykeeperCode": {
+                "applied": false, "message": "That code has been used up.",
+            } })),
+            Some(CodeUsed::Refused("That code has been used up.".into()))
+        );
+        assert_eq!(
+            read(json!({ "keykeeperCode": { "applied": false } })),
+            Some(CodeUsed::Refused(String::new()))
+        );
+        // No word about a code: none was sent, or the server doesn't take them.
+        for none in [
+            json!({ "object": "register" }),
+            json!({ "keykeeperCode": null }),
+            json!({ "keykeeperCode": { "applied": "false" } }),
+            json!({ "keykeeperCode": "used" }),
+            json!({ "captchaBypassToken": "" }),
+            Value::Null,
+            json!("token"),
+        ] {
+            assert_eq!(read(none.clone()), None, "{none}");
+        }
+        assert_eq!(
+            CodeUsed::Applied("perk".into()).to_value(),
+            json!({ "applied": true, "kind": "perk" })
+        );
+        assert_eq!(
+            CodeUsed::Refused("That code has been turned off.".into()).to_value(),
+            json!({ "applied": false, "message": "That code has been turned off." })
+        );
     }
 }

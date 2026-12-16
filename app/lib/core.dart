@@ -37,6 +37,14 @@ typedef _Str5 = Pointer<Utf8> Function(
   Pointer<Utf8>,
   Pointer<Utf8>,
 );
+typedef _Str6 = Pointer<Utf8> Function(
+  Pointer<Utf8>,
+  Pointer<Utf8>,
+  Pointer<Utf8>,
+  Pointer<Utf8>,
+  Pointer<Utf8>,
+  Pointer<Utf8>,
+);
 typedef _FlagNative = Pointer<Utf8> Function(Bool);
 typedef _Flag = Pointer<Utf8> Function(bool);
 typedef _FinishNative = Pointer<Utf8> Function(Uint8, Pointer<Utf8>, Bool);
@@ -342,7 +350,8 @@ class Core {
   late final _passwordStrength = _lib.lookupFunction<_Str2, _Str2>(
     'pb_password_strength',
   );
-  late final _signUp = _lib.lookupFunction<_Str5, _Str5>('pb_sign_up');
+  late final _signUp = _lib.lookupFunction<_Str6, _Str6>('pb_sign_up');
+  late final _checkCode = _lib.lookupFunction<_Str2, _Str2>('pb_check_code');
   late final _finish = _lib.lookupFunction<_FinishNative, _Finish>(
     'pb_finish_sign_in',
   );
@@ -523,6 +532,9 @@ class Core {
   late final _generatorOptions = _lib.lookupFunction<_Str1, _Str1>('pb_generator_options');
   late final _generatorPolicy = _lib.lookupFunction<_Str1, _Str1>('pb_generator_policy');
   late final _plans = _lib.lookupFunction<_Str1, _Str1>('pb_plans');
+  late final _referralCode = _lib.lookupFunction<_Str2, _Str2>(
+    'pb_referral_code',
+  );
   late final _updateStatus = _lib.lookupFunction<_Str0, _Str0>(
     'pb_update_status',
   );
@@ -1064,14 +1076,18 @@ class Core {
   }
 
   /// Makes an account on the server, then signs in to it (docs/core.md,
-  /// "Making an account"). [name] and [hint] may be empty.
+  /// "Making an account"). [name], [hint], and [code] (an invite or referral
+  /// code) may be empty; an empty code isn't sent. With `codeUsed`, what the
+  /// server said became of the code: `{applied: true, kind}` or `{applied:
+  /// false, message}`, or null.
   static Future<Answer> signUp(
     String server,
     String email,
     String name,
     String password,
-    String hint,
-  ) => _signedIn(
+    String hint, {
+    String code = '',
+  }) => _signedIn(
     _background(
       (c, _) => c._with([
         server,
@@ -1079,8 +1095,20 @@ class Core {
         name,
         password,
         hint,
-      ], (p) => c._answer(c._signUp(p[0], p[1], p[2], p[3], p[4]))),
+        code,
+      ], (p) => c._answer(c._signUp(p[0], p[1], p[2], p[3], p[4], p[5]))),
     ),
+  );
+
+  /// What a server says of an invite or referral code before an account is
+  /// made with it (DESIGN.md in the meta repo, "Perks, referral codes and
+  /// the price lock"): `kind` "perk" (with `perk`: "premium", "families", or
+  /// "priceLock"), "referral", "refused" (with the server's `message`), or
+  /// null from a server without codes; or what's wrong,
+  /// [Answer.aboutTheServer].
+  static Future<Answer> checkCode(String server, String code) => _background(
+    (c, _) =>
+        c._with([server, code], (p) => c._answer(c._checkCode(p[0], p[1]))),
   );
 
   static Future<Answer> finishSignIn(
@@ -1486,6 +1514,17 @@ class Core {
   /// for 90 days, on every device.
   static Future<Answer> dismissTwoStepNudge() => _background(
     (c, a) => c._with([a], (p) => c._answer(c._dismissTwoStepNudge(p[0]))),
+  );
+
+  /// The referral code of a plan the person manages, as the server answers
+  /// now (core/src/plans.rs): their own with [organization] null, or that
+  /// organization's. `code` (null where there's none to show) and
+  /// `sharePercent`.
+  static Future<Answer> referralCode(String? organization) => _background(
+    (c, a) => c._with([
+      a,
+      organization ?? '',
+    ], (p) => c._answer(c._referralCode(p[0], p[1]))),
   );
 
   /// Sign-ins waiting for an account's answer (docs/core.md, "Approving a

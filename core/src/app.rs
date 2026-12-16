@@ -570,34 +570,39 @@ impl App {
         Server::new(server_url, Device::this_one(&Device::new_identifier()))?.check()?;
         let account = crate::signup::NewAccount::make(email, name, password, hint)?;
         self.register(server_url, &account, password)
+            .map(|(step, _)| step)
     }
 
     /// Sends a new account to the server, then signs in to it with the
     /// settings it was made with (not what the server says now). Once the
     /// server has it, a failure says so (`Error::AccountMade`): signing in
-    /// is what's left, not making it again.
+    /// is what's left, not making it again. With where signing in got to,
+    /// what the server said became of the invite or referral code sent with
+    /// the account (signup.rs, `CodeUsed`), when it said.
     pub fn register(
         &mut self,
         server_url: &str,
         account: &crate::signup::NewAccount,
         password: &str,
-    ) -> Result<Step> {
+    ) -> Result<(Step, Option<crate::signup::CodeUsed>)> {
         let identifier = self.device_identifier();
         let server = Server::new(server_url, Device::this_one(&identifier))?;
-        server.register(account)?;
+        let code = server.register(account)?;
         let prelogin = Prelogin::of(&account.kdf);
-        self.sign_in_as(
-            server_url,
-            server,
-            identifier,
-            &prelogin,
-            &account.email,
-            password,
-        )
-        .map_err(|e| Error::AccountMade {
-            sure: true,
-            why: Box::new(e),
-        })
+        let step = self
+            .sign_in_as(
+                server_url,
+                server,
+                identifier,
+                &prelogin,
+                &account.email,
+                password,
+            )
+            .map_err(|e| Error::AccountMade {
+                sure: true,
+                why: Box::new(e),
+            })?;
+        Ok((step, code))
     }
 
     /// One identifier per install, whichever account signs in: this
@@ -1486,6 +1491,28 @@ impl App {
             return Err(Error::SignedOut);
         };
         server.dismiss_two_step_nudge(session)
+    }
+
+    /// What asking the server for the referral code of a plan the person
+    /// manages needs (plans.rs, `ReferralCode`), so the bridge can ask
+    /// without holding the app (Settings reads the core meanwhile): the
+    /// server, and a session token that's good for a minute more (refreshed
+    /// here first if not).
+    pub fn referral_code_call(&mut self) -> Result<ReferralCodeCall> {
+        let (Some(server), Some(session)) = (&self.server, self.session.as_mut()) else {
+            return Err(Error::SignedOut);
+        };
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        if session.expires_at <= now + 60 {
+            server.refresh(session)?;
+        }
+        Ok(ReferralCodeCall {
+            server: server.clone(),
+            access_token: session.access_token.clone(),
+        })
     }
 
     /// The expiration reminders due today (expiration.rs), each marked shown
@@ -3341,6 +3368,21 @@ pub(crate) fn item_value(
 /// credentials in the vault (WebAuthn's InvalidStateError).
 pub const ALREADY_HAS_PASSKEY: &str =
     "PassBundle already has a passkey for this account on this site";
+
+/// Asking the server for a plan's referral code without holding the app
+/// (`App::referral_code_call`).
+pub struct ReferralCodeCall {
+    server: Server,
+    access_token: Zeroizing<String>,
+}
+
+impl ReferralCodeCall {
+    /// The person's own plan's (`organization` none), or an organization's
+    /// (its id): none where it isn't theirs to see.
+    pub fn fetch(&self, organization: Option<&str>) -> Result<Option<crate::plans::ReferralCode>> {
+        self.server.referral_code(&self.access_token, organization)
+    }
+}
 
 /// Asking the server for sign-in requests without holding the app
 /// (`App::sign_in_requests_call`).
