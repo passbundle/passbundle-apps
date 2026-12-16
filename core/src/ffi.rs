@@ -1445,9 +1445,7 @@ pub unsafe extern "C" fn pb_sign_up(
                     let hash = crate::pwned_passwords::Hash::of(&password);
                     match crate::pwned_passwords::times_seen(&hash) {
                         Ok(0) => Ok(false),
-                        Ok(_) => Err(Error::MasterPassword(
-                            crate::password_rules::Refusal::Leaked,
-                        )),
+                        Ok(_) => Ok(false),
                         Err(crate::pwned_passwords::Unanswered) => Ok(true),
                     }
                 })
