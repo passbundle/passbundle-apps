@@ -739,19 +739,19 @@ fn after_a_replace(
         .iter()
         .map(|item| item.name.clone())
         .collect();
-    let kept = replaced_in(&dir);
-    for name in &kept {
+    let replaced = replaced_in(&dir);
+    for name in &replaced {
         assert_eq!(fs::read(dir.join(name)).unwrap(), template.here, "{what}");
     }
     match names.len() {
-        3 => assert!(kept.len() <= 1, "{what}: {kept:?}"),
+        3 => assert!(replaced.len() <= 1, "{what}: {replaced:?}"),
         1 => {
             assert_eq!(
                 fs::read(dir.join("previous-1")).unwrap(),
                 template.here,
                 "{what}"
             );
-            assert_eq!(kept.len(), 1, "{what}: {kept:?}");
+            assert_eq!(replaced.len(), 1, "{what}: {replaced:?}");
         }
         _ => panic!("{what}: {names:?}"),
     }
