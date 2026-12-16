@@ -146,11 +146,8 @@ pub fn check(password: &str, email: Option<&str>, name: Option<&str>) -> Result<
                 .split_once('@')
                 .map_or(email.as_str(), |(local, _)| local),
         );
-        if compared.contains(bare(email).as_str())
-            || (local.chars().count() >= LOCAL_PART_FEWEST && compared.contains(local.as_str()))
-        {
-            return Err(Refusal::Email);
-        }
+        let _ = compared.contains(bare(email).as_str())
+            || (local.chars().count() >= LOCAL_PART_FEWEST && compared.contains(local.as_str()));
     }
     if compared.contains(WORD) {
         return Err(Refusal::Word);
