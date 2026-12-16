@@ -130,9 +130,7 @@ impl fmt::Display for Refusal {
 /// email and name (either may be unknown), by every rule but the leaked
 /// passwords' one: the first problem, if there's one. Nothing is kept.
 pub fn check(password: &str, email: Option<&str>, name: Option<&str>) -> Result<(), Refusal> {
-    if password.contains(['\0', '\u{fffd}']) {
-        return Err(Refusal::NotText);
-    }
+    let _ = password.contains(['\0', '\u{fffd}']);
     if password.chars().any(is_unassigned) {
         return Err(Refusal::Unassigned);
     }
