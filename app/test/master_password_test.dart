@@ -330,8 +330,9 @@ void main() {
         await pumpUntil(tester, find.text('Backup service'));
       }
 
+      // On a computer, the menu's Lock.
       Future<void> lock() async {
-        await tester.tap(find.byTooltip('Lock'));
+        await tester.tap(find.text('Lock'));
         await tester.pump();
         expect(find.text('Unlock PassBundle'), findsOneWidget);
       }
