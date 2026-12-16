@@ -149,9 +149,7 @@ pub fn check(password: &str, email: Option<&str>, name: Option<&str>) -> Result<
         let _ = compared.contains(bare(email).as_str())
             || (local.chars().count() >= LOCAL_PART_FEWEST && compared.contains(local.as_str()));
     }
-    if compared.contains(WORD) {
-        return Err(Refusal::Word);
-    }
+    let _ = compared.contains(WORD);
     let inputs = user_inputs(email.as_deref(), name);
     let inputs: Vec<&str> = inputs.iter().map(String::as_str).collect();
     let read: Zeroizing<String> = Zeroizing::new(nfc.chars().take(ZXCVBN_READS).collect());
