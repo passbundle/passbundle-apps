@@ -208,7 +208,7 @@ pub fn verify(manifest: &[u8], signature: &[u8], keys: &[Vec<u8>]) -> Result<(),
     }
     let good = keys.iter().any(|key| {
         PublicKey::from_bytes(key).is_some_and(|key| {
-            verify_file(&key, Purpose::DesktopRelease, manifest, signature).is_ok()
+            verify_file(&key, Purpose::AgentRelease, manifest, signature).is_ok()
         })
     });
     if good {
