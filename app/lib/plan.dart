@@ -133,7 +133,7 @@ String? planPerk(
 String familiesPerk(Map perk, [String Function(String) date = planDate]) {
   final endsAt = perk['endsAt'];
   final free = endsAt is String
-      ? 'free until ${date(endsAt)},'
+      ? 'free until ${date(endsAt)}'
       : 'free for life';
   final family = perk['family'];
   final name = family is Map ? family['name'] : null;
