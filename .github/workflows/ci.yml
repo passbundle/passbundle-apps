@@ -199,7 +199,8 @@ jobs:
         run: python3 tools/check-strace-test.py
 
   vectors:
-    # The test vectors in core/tests/vectors are copies of the meta repo's
+    # The test vectors in core/tests/vectors and
+    # release-signature/tests/vectors are copies of the meta repo's
     # (docs/vectors): on a pull request, its branch of the same name if it
     # has one (a change that spans the two), else its main.
     name: Vectors as the meta repo has them
@@ -211,7 +212,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          sparse-checkout: core/tests/vectors
+          sparse-checkout: |
+            core/tests/vectors
+            release-signature/tests/vectors
           persist-credentials: false
       - name: The meta repo's branch
         id: meta
@@ -236,6 +239,7 @@ jobs:
           for name in attachments-send-v1.json core-v1.json desktop-update-v1.json device-approval-v1.json device-signin-v1.json fill-rules-v1.json local-vault-v1.json mac-local-v1.json pin-unlock-v1.json recovery-at-unlock-v1.json security-key-pin-v1.json vault-export-v1.json; do
             cmp "core/tests/vectors/$name" "meta/docs/vectors/$name"
           done
+          cmp release-signature/tests/vectors/signed-releases-v2.json meta/docs/vectors/signed-releases-v2.json
 
   android:
     if: ${{ !inputs.ios_only }}
@@ -529,6 +533,18 @@ jobs:
           cargo fmt --check
           cargo clippy --locked --all-targets -- -D warnings
           cargo clippy --locked --all-targets --features test-home -- -D warnings
+          cargo test --locked
+      # Composite ML-DSA-87 and ECDSA P-384 signatures on releases and the
+      # site rules feed (the meta repo's DESIGN.md, "Quantum-safe
+      # encryption", "Signatures"), which the core's updater and the agent's
+      # update task check: every vector in the meta repo's
+      # signed-releases-v2.json (the copy in tests/vectors, which the vectors
+      # job keeps the same).
+      - name: The release signature crate (../release-signature)
+        working-directory: release-signature
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked
       - name: The agent and the native-messaging host as separate processes
         # With the stand-in authenticator, which release builds refuse.

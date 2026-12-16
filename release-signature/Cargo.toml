@@ -1,0 +1,27 @@
+[package]
+name = "passbundle-release-signature"
+version = "0.1.0"
+description = "Composite ML-DSA-87 and ECDSA P-384 signatures (RFC 10073) on PassBundle's releases and its site rules feed, as the app's core and the desktop agent check them"
+license = "GPL-3.0-only"
+edition = "2021"
+rust-version = "1.89"
+publish = false
+
+# Its own workspace, for its own tests; the core and the agent use it by path,
+# as they use ../ipc.
+[workspace]
+
+# RustCrypto only (the meta repo's DESIGN.md, "Quantum-safe encryption",
+# "Libraries"): ML-DSA-87 from `ml-dsa`, ECDSA P-384 from `p384`, and SHA-512
+# for RFC 10073's message from `sha2`. Verifying only: nothing here signs.
+[dependencies]
+base64 = "0.22"
+# alloc: the expanded key (about 57 KB) and a signature's vectors on the
+# heap, not the stack.
+ml-dsa = { version = "0.1", default-features = false, features = ["alloc"] }
+p384 = { version = "0.13", default-features = false, features = ["ecdsa"] }
+sha2 = "0.10"
+
+[dev-dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

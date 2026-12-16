@@ -6,6 +6,7 @@ PassBundle's own desktop and mobile apps: one Rust core and one Flutter app, so 
 - **`app/`**: the Flutter app, for Windows, macOS, Linux, iOS, and Android. Its own look (brand colors and the bundled Google Sans Flex font), light and dark.
 - **`agent/`**: the desktop agent: the tray (menu bar on macOS), Windows Hello for the app and the browser extension, and the extension's native-messaging host. Moved here from passbundle-clients on October 21, 2026.
 - **`ipc/`**: the agent's socket, shared by the agent and the core.
+- **`release-signature/`**: the check of composite ML-DSA-87 and ECDSA P-384 signatures (RFC 10073) on releases and the site rules feed, for the core's updater and the agent's update task: both halves or nothing. The design is the meta repo's DESIGN.md, "Quantum-safe encryption", "Signatures", with test vectors in `docs/vectors/signed-releases-v2.json` (copied into `release-signature/tests/vectors`).
 - **`browsers/`**: the browsers on a computer, for importing the passwords saved in them: their profiles and who each is signed in as, the saved passwords of the profiles a person chooses, as each browser keeps them, and turning a profile's own password saving off. The core links it on computers. Built from the browsers' own documentation and file formats; the design is the meta repo's DESIGN.md, "Automatic import".
 - **`brand/`**: the brand the agent and the core bake in (`brand/README.md`).
 - **`tools/linux/`**: a Linux build image (Flutter and Rust at pinned versions).
