@@ -45,6 +45,8 @@ struct Keys {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Key {
+    mldsa_seed: String,
+    ecdsa_private: String,
     public_key: String,
 }
 
@@ -304,4 +306,61 @@ fn a_key_that_isnt_one_is_refused() {
     assert!(PublicKey::from_bytes(&off).is_none());
     assert!(PublicKey::from_base64(&v.keys.test.public_key).is_some());
     assert!(PublicKey::from_base64("not a key").is_none());
+}
+
+fn unhex(text: &str) -> Vec<u8> {
+    assert_eq!(text.len() % 2, 0);
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).expect("hex"))
+        .collect()
+}
+
+#[test]
+fn the_keys_seeds_are_ml_dsas_and_p384s_sizes() {
+    let v = vectors();
+    for k in [&v.keys.test, &v.keys.root, &v.keys.other] {
+        assert_eq!(unhex(&k.mldsa_seed).len(), 32);
+        assert_eq!(unhex(&k.ecdsa_private).len(), 48);
+    }
+}
+
+/// The signer for tests (the sign feature) signs every vector the vectors'
+/// key signed exactly as Go did: deterministic ML-DSA-87 and RFC 6979 ECDSA.
+#[cfg(feature = "sign")]
+#[test]
+fn the_test_signer_makes_the_vectors_signatures_byte_for_byte() {
+    use passbundle_release_signature::sign::KeyPair;
+    let v = vectors();
+    let pair = |k: &Key| {
+        let seed: [u8; 32] = unhex(&k.mldsa_seed).try_into().unwrap();
+        let scalar: [u8; 48] = unhex(&k.ecdsa_private).try_into().unwrap();
+        KeyPair::from_seeds(&seed, &scalar).unwrap()
+    };
+    for (name, k) in [
+        ("test", &v.keys.test),
+        ("root", &v.keys.root),
+        ("other", &v.keys.other),
+    ] {
+        assert_eq!(pair(k).public_key(), key_bytes(&v, name), "{name}");
+    }
+    let test = pair(&v.keys.test);
+    for s in v.signed.iter().filter(|s| s.name.ends_with(", as signed")) {
+        assert_eq!(
+            test.sign_file(purpose(&s.purpose), s.manifest.as_bytes()),
+            s.signature,
+            "{}",
+            s.name
+        );
+    }
+    let root = pair(&v.keys.root);
+    for c in &v.certificates {
+        let message = certificate_message(&key_bytes(&v, &c.key), &c.start, &c.end);
+        assert_eq!(
+            root.sign_file(Purpose::SigningKey, &message),
+            c.signature,
+            "{}",
+            c.name
+        );
+    }
 }

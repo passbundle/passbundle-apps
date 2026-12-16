@@ -22,6 +22,9 @@
 //! docs/vectors/signed-releases-v2.json (a copy in tests/vectors), made by Go's
 //! crypto/mldsa and crypto/ecdsa and checked by Node's.
 
+#[cfg(feature = "sign")]
+pub mod sign;
+
 use base64::Engine;
 use ml_dsa::{EncodedVerifyingKey, MlDsa87};
 use p384::ecdsa::signature::Verifier;

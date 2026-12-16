@@ -11,9 +11,16 @@ publish = false
 # as they use ../ipc.
 [workspace]
 
+[features]
+# Signing, for tests only (src/sign.rs): the core's and the agent's tests,
+# the agent's test releases, and tools/desktop-update-test.sh turn it on.
+# Nothing a release builds does.
+sign = ["dep:rand_core"]
+
 # RustCrypto only (the meta repo's DESIGN.md, "Quantum-safe encryption",
 # "Libraries"): ML-DSA-87 from `ml-dsa`, ECDSA P-384 from `p384`, and SHA-512
-# for RFC 10073's message from `sha2`. Verifying only: nothing here signs.
+# for RFC 10073's message from `sha2`. Without the sign feature, only
+# checking.
 [dependencies]
 base64 = "0.22"
 # alloc: the expanded key (about 57 KB) and a signature's vectors on the
@@ -21,7 +28,14 @@ base64 = "0.22"
 ml-dsa = { version = "0.1", default-features = false, features = ["alloc"] }
 p384 = { version = "0.13", default-features = false, features = ["ecdsa"] }
 sha2 = "0.10"
+# Throwaway keys, with the sign feature.
+rand_core = { version = "0.6", features = ["getrandom"], optional = true }
 
 [dev-dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+# Throwaway keys and signatures for tools/desktop-update-test.sh.
+[[example]]
+name = "sign"
+required-features = ["sign"]

@@ -34,6 +34,9 @@ path = "src/host.rs"
 [dependencies]
 # The socket, shared with the app's core.
 passbundle-ipc = { path = "../ipc" }
+# The update task's releases: composite ML-DSA-87 and ECDSA P-384 signatures,
+# checked as the app's core checks its own (../release-signature).
+passbundle-release-signature = { path = "../release-signature" }
 aes = "0.8"
 aes-gcm = "0.10"
 base64 = "0.22"
@@ -44,7 +47,6 @@ rand = "0.8"
 rsa = { version = "0.9", default-features = false, features = ["std"] }
 sha1 = "0.10"
 zeroize = { version = "1", features = ["derive"] }
-minisign-verify = "0.3"
 png = "0.18"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -98,16 +100,19 @@ libc = "0.2"
 # release builds refuse to compile with it.
 test-authenticator = ["passbundle-ipc/test-home"]
 # The update task's end-to-end test (the meta repo's tier 2 on Windows): the
-# update key and the update site come from PB_TEST_UPDATE_KEY and
-# PB_TEST_UPDATE_SOURCE at build time instead of update-key.pub and the
-# brand's site. Debug builds only: release builds refuse to compile with it.
+# update key (a composite public key, in base64) and the update site come
+# from PB_TEST_UPDATE_KEY and PB_TEST_UPDATE_SOURCE at build time instead of
+# update-key.pub and the brand's site. Debug builds only: release builds
+# refuse to compile with it.
 test-update = []
 
 [build-dependencies]
 serde_json = "1"
 
 [dev-dependencies]
-minisign = "0.10"
+# Releases signed for the update task's tests and its test releases
+# (examples/test-release.rs), with throwaway keys.
+passbundle-release-signature = { path = "../release-signature", features = ["sign"] }
 tiny_http = "0.12"
 
 [profile.release]

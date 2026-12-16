@@ -3,8 +3,9 @@
 //! themselves: the newest release for this platform, when it's newer than
 //! this copy, offered in Settings (app/lib/updates.dart). On a click it's
 //! downloaded over HTTPS, only from this repository's releases, and checked:
-//! its manifest's Ed25519 signature with a key compiled in here
-//! ([`PINNED_KEYS`]; the meta repo's DESIGN.md, "Desktop updates"), then
+//! its manifest's composite ML-DSA-87 and ECDSA P-384 signature with a key
+//! compiled in here ([`PINNED_KEYS`]; the meta repo's DESIGN.md, "Desktop
+//! updates" and "Quantum-safe encryption", "Signatures"), then
 //! everything the manifest says ([`manifest::read`]), then the file's size
 //! and SHA-256 as it downloads, then what it unpacks to. Then the app quits
 //! and `passbundle-update` puts it in place, opens it, and puts the old
@@ -36,6 +37,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use base64::Engine;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -43,14 +45,29 @@ use bundle::Installed;
 use fetch::{FetchError, Hosts};
 use manifest::{Expect, Refused, Release};
 
-/// The public keys whose signature a release's manifest must have: the
-/// test release key, whose private half is the repository's
-/// `PASSBUNDLE_DESKTOP_UPDATE_KEY` secret (and the owner's copy). More than
-/// one only while a key is being rotated in (DESIGN.md, "Desktop updates").
-/// The release workflows check their key is this one.
-pub const PINNED_KEYS: &[[u8; 32]] = &[hex32(
-    "5db5f4827dab67b3d7ef0726a202921728e5159ee70199d6e4ea059a1e72b0c5",
-)];
+/// The composite public keys (RFC 10073's ML-DSA-87 and ECDSA P-384, in
+/// standard base64) whose signature a release's manifest must have, in
+/// `manifest.json.csig`: the composite test release key, whose private half
+/// is the repository's `PASSBUNDLE_DESKTOP_UPDATE_COMPOSITE_KEY` secret
+/// (and the owner's copy). More than one only while a key is being rotated
+/// in (DESIGN.md, "Desktop updates"). The release workflows sign only with
+/// a key listed here (`UPDATE_COMPOSITE_PUBLIC_KEY` in windows-release.yml
+/// and linux-release.yml; CI checks they agree).
+///
+/// EMPTY until the owner makes the key (the meta repo's
+/// tools/release-signing/make-key.sh, docs/cli.md): a build with no key
+/// takes no release, and the release workflows publish none. Never a test
+/// key of the vectors' (tests/desktop_update.rs checks).
+pub const PINNED_KEYS: &[&str] = &[];
+
+/// [`PINNED_KEYS`]' bytes. A key that isn't one is a build's mistake: CI's
+/// tests read every one.
+pub fn pinned_keys() -> Vec<Vec<u8>> {
+    PINNED_KEYS
+        .iter()
+        .filter_map(|key| base64::engine::general_purpose::STANDARD.decode(key).ok())
+        .collect()
+}
 
 const REPO: &str = "passbundle/passbundle-apps";
 
@@ -58,25 +75,6 @@ const REPO: &str = "passbundle/passbundle-apps";
 const MAX_LIST_BYTES: u64 = 4 << 20;
 
 const DAY_SECONDS: f64 = 24.0 * 60.0 * 60.0;
-
-const fn hex32(text: &str) -> [u8; 32] {
-    const fn digit(c: u8) -> u8 {
-        match c {
-            b'0'..=b'9' => c - b'0',
-            b'a'..=b'f' => c - b'a' + 10,
-            _ => panic!("not lowercase hex"),
-        }
-    }
-    let bytes = text.as_bytes();
-    assert!(bytes.len() == 64);
-    let mut out = [0u8; 32];
-    let mut i = 0;
-    while i < 32 {
-        out[i] = digit(bytes[2 * i]) << 4 | digit(bytes[2 * i + 1]);
-        i += 1;
-    }
-    out
-}
 
 /// `windows` or `linux`, as the release tags name them.
 pub fn os() -> Option<&'static str> {
@@ -145,7 +143,8 @@ impl Source {
 #[derive(Debug, Clone)]
 pub struct Context {
     pub source: Source,
-    pub keys: Vec<[u8; 32]>,
+    /// Composite public keys' bytes ([`pinned_keys`]).
+    pub keys: Vec<Vec<u8>>,
     pub installed: Installed,
     /// Where PassBundle keeps the vault, and the updater its settings.
     pub data_dir: PathBuf,
@@ -160,7 +159,8 @@ pub struct Context {
 impl Context {
     /// The running app's, on Windows and Linux; None elsewhere. Builds with
     /// test hooks (never a release) take PB_UPDATE_SOURCE (a stand-in for
-    /// GitHub on this computer), PB_UPDATE_KEY (the public key, in hex), and
+    /// GitHub on this computer), PB_UPDATE_KEY (a composite public key, in
+    /// standard base64), and
     /// PB_UPDATE_ELEVATED_OK=1 (`trust_admin`) from their environment, for
     /// tools/desktop-update-test.sh.
     pub fn for_this_app() -> Option<Context> {
@@ -169,7 +169,7 @@ impl Context {
         #[allow(unused_mut)]
         let mut source = Source::github();
         #[allow(unused_mut)]
-        let mut keys = PINNED_KEYS.to_vec();
+        let mut keys = pinned_keys();
         #[cfg(feature = "test-hooks")]
         let trust_admin = std::env::var("PB_UPDATE_ELEVATED_OK").as_deref() == Ok("1");
         #[cfg(not(feature = "test-hooks"))]
@@ -182,10 +182,11 @@ impl Context {
             {
                 source = Source::test(&base);
             }
-            if let Some(key) = std::env::var("PB_UPDATE_KEY")
-                .ok()
-                .and_then(|k| manifest::sha256_of(k.trim()))
-            {
+            if let Some(key) = std::env::var("PB_UPDATE_KEY").ok().and_then(|k| {
+                base64::engine::general_purpose::STANDARD
+                    .decode(k.trim())
+                    .ok()
+            }) {
                 keys = vec![key];
             }
         }
@@ -458,7 +459,7 @@ fn offer_for(
             .map(|a| (a, url))
     };
     let (Some((_, manifest_url)), Some((_, signature_url))) =
-        (asset("manifest.json"), asset("manifest.json.sig"))
+        (asset("manifest.json"), asset(manifest::SIGNATURE_FILE))
     else {
         return Err(Skip::Refused(format!(
             "PassBundle {version} has no signed manifest, so it can't be installed from here."
@@ -477,7 +478,6 @@ fn offer_for(
     };
     let manifest_bytes = get(&manifest_url, manifest::MAX_MANIFEST_BYTES)?;
     let signature = get(&signature_url, manifest::MAX_SIGNATURE_BYTES)?;
-    let signature = String::from_utf8(signature).unwrap_or_default();
     let expect = Expect {
         tag,
         os: ctx.os,

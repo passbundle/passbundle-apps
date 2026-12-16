@@ -6,7 +6,10 @@
 //!
 //! A release is a small JSON manifest on the website
 //! (`https://<domain>/agent/windows-x86_64.json`), signed with the offline
-//! update key in minisign's format (`windows-x86_64.json.minisig`). It names
+//! update key: a composite ML-DSA-87 and ECDSA P-384 signature (RFC 10073,
+//! with the ctx `PassBundle agent release v2`; the meta repo's DESIGN.md,
+//! "Quantum-safe encryption", "Signatures") in base64 beside it
+//! (`windows-x86_64.json.csig`), both halves required. It names
 //! one zip in the same place on the same site: a Windows release's, one
 //! `PassBundle` folder with the agent, its host, the app, and `release.json`,
 //! which lists every path in it. The agent trusts only the public key
@@ -24,7 +27,7 @@ use std::{
     time::Duration,
 };
 
-use minisign_verify::{PublicKey, Signature};
+use passbundle_release_signature::{verify_file, PublicKey, Purpose, MAX_SIGNATURE_FILE};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
@@ -41,6 +44,9 @@ compile_error!(
 /// A Windows release is about 15 MB; anything much bigger isn't ours.
 const MAX_RELEASE_BYTES: u64 = 200 * 1024 * 1024;
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
+const MAX_SIGNATURE_BYTES: u64 = MAX_SIGNATURE_FILE as u64;
+/// The signature's file: the manifest's name and this.
+const SIGNATURE_SUFFIX: &str = ".csig";
 const PRODUCT: &str = "passbundle-agent";
 
 /// This build's platform, as manifests name it: `windows-x86_64`, `macos-aarch64`, ...
@@ -131,12 +137,14 @@ pub struct Release {
     pub sha256: [u8; 32],
 }
 
-/// Checks a manifest's signature and contents. `source` is where the
-/// manifest is (`https://<domain>/agent`), and the release's file must be
-/// there too. `Ok(None)` means it's genuine but not newer than `current`.
+/// Checks a manifest's signature (the `.csig` file's bytes, with `key`, the
+/// composite public key in base64, both halves required) and contents.
+/// `source` is where the manifest is (`https://<domain>/agent`), and the
+/// release's file must be there too. `Ok(None)` means it's genuine but not
+/// newer than `current`.
 pub fn verify_manifest(
     manifest: &[u8],
-    signature: &str,
+    signature: &[u8],
     key: &str,
     source: &str,
     current: Version,
@@ -145,12 +153,8 @@ pub fn verify_manifest(
     if key.is_empty() {
         return Err(UpdateError::NoKey);
     }
-    let key = PublicKey::decode(key)
-        .or_else(|_| PublicKey::from_base64(key))
-        .map_err(|_| UpdateError::BadKey)?;
-    let signature = Signature::decode(signature).map_err(|_| UpdateError::BadSignature)?;
-    // Prehashed signatures only: minisign's legacy mode isn't accepted.
-    key.verify(manifest, &signature, false)
+    let key = PublicKey::from_base64(key.trim()).ok_or(UpdateError::BadKey)?;
+    verify_file(&key, Purpose::AgentRelease, manifest, signature)
         .map_err(|_| UpdateError::BadSignature)?;
 
     // Only now, with the signature checked, is the content worth reading.
@@ -282,8 +286,11 @@ pub fn run(
     let agent = http(source);
     let url = manifest_url(source, target);
     let manifest = fetch(&agent, &url, MAX_MANIFEST_BYTES)?;
-    let signature = fetch(&agent, &format!("{url}.minisig"), MAX_MANIFEST_BYTES)?;
-    let signature = String::from_utf8(signature).map_err(|_| UpdateError::BadSignature)?;
+    let signature = fetch(
+        &agent,
+        &format!("{url}{SIGNATURE_SUFFIX}"),
+        MAX_SIGNATURE_BYTES,
+    )?;
     let newest = staged.unwrap_or(installed);
     let Some(release) = verify_manifest(&manifest, &signature, key, source, newest, target)? else {
         return Ok(staged.map_or(Outcome::UpToDate(installed), Outcome::Waiting));
@@ -443,23 +450,30 @@ fn fetch(agent: &ureq::Agent, url: &str, max: u64) -> Result<Vec<u8>, UpdateErro
 mod tests {
     use super::*;
 
+    use passbundle_release_signature::sign::KeyPair;
+
     struct Keys {
         public: String,
-        secret: minisign::SecretKey,
+        pair: KeyPair,
     }
 
-    fn keys() -> Keys {
-        let pair = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
+    /// A key of the tests' own, from a fixed seed: never one a build trusts.
+    fn keys_from(seed: u8) -> Keys {
+        let pair = KeyPair::from_seeds(&[seed; 32], &[seed; 48]).unwrap();
         Keys {
-            public: pair.pk.to_box().unwrap().to_string(),
-            secret: pair.sk,
+            public: pair.public_base64(),
+            pair,
         }
     }
 
-    fn sign(keys: &Keys, data: &[u8]) -> String {
-        minisign::sign(None, &keys.secret, io::Cursor::new(data), None, None)
-            .unwrap()
-            .to_string()
+    fn keys() -> Keys {
+        keys_from(3)
+    }
+
+    fn sign(keys: &Keys, data: &[u8]) -> Vec<u8> {
+        keys.pair
+            .sign_file(Purpose::AgentRelease, data)
+            .into_bytes()
     }
 
     fn manifest(version: &str, target: &str, url: &str, bytes: &[u8]) -> Vec<u8> {
@@ -509,7 +523,7 @@ mod tests {
     #[test]
     fn a_manifest_signed_by_another_key_or_changed_after_signing_is_refused() {
         let ours = keys();
-        let theirs = keys();
+        let theirs = keys_from(4);
         let m = manifest("9.0.0", TARGET, URL, b"x");
         assert_eq!(
             verify_manifest(
@@ -578,7 +592,7 @@ mod tests {
     fn a_build_without_an_update_key_never_updates() {
         let m = manifest("0.1.5", TARGET, URL, b"x");
         assert_eq!(
-            verify_manifest(&m, "", "", SOURCE, CURRENT, TARGET),
+            verify_manifest(&m, b"", "", SOURCE, CURRENT, TARGET),
             Err(UpdateError::NoKey)
         );
         struct Nothing;
@@ -601,6 +615,109 @@ mod tests {
             run(SOURCE, "", TARGET, Path::new("/nowhere"), &Nothing),
             Err(UpdateError::NoKey)
         );
+    }
+
+    #[test]
+    fn a_manifest_signed_for_another_use_is_refused() {
+        let keys = keys();
+        let m = manifest("0.1.5", TARGET, URL, b"x");
+        for other in [
+            Purpose::DesktopRelease,
+            Purpose::CliRelease,
+            Purpose::SiteRules,
+        ] {
+            let signature = keys.pair.sign_file(other, &m).into_bytes();
+            assert_eq!(
+                verify_manifest(&m, &signature, &keys.public, SOURCE, CURRENT, TARGET),
+                Err(UpdateError::BadSignature)
+            );
+        }
+    }
+
+    fn vectors() -> serde_json::Value {
+        serde_json::from_str(include_str!(
+            "../../release-signature/tests/vectors/signed-releases-v2.json"
+        ))
+        .unwrap()
+    }
+
+    /// The meta repo's vectors (docs/vectors/signed-releases-v2.json, the
+    /// copy in ../release-signature): what their test key signed for the
+    /// agent is taken with that key, and each change to it refused.
+    #[test]
+    fn the_vectors_agent_releases_are_taken_or_refused() {
+        let v = vectors();
+        let test = v["keys"]["test"]["publicKey"].as_str().unwrap();
+        let text = |c: &serde_json::Value, field: &str| c[field].as_str().unwrap().to_owned();
+        let mut taken = 0;
+        for s in v["signed"].as_array().unwrap() {
+            let answer = verify_manifest(
+                text(s, "manifest").as_bytes(),
+                text(s, "signature").as_bytes(),
+                test,
+                SOURCE,
+                CURRENT,
+                TARGET,
+            );
+            if s["use"] == "agent" {
+                assert_eq!(
+                    answer.map(|r| r.map(|r| r.version)),
+                    Ok(Some(Version::new(0, 1, 5)))
+                );
+                taken += 1;
+            } else {
+                assert_eq!(answer, Err(UpdateError::BadSignature), "{}", s["name"]);
+            }
+        }
+        assert!(taken >= 3);
+        let mut refused = 0;
+        for r in v["refused"].as_array().unwrap() {
+            if r["use"] != "agent" {
+                continue;
+            }
+            let key = text(&v["keys"][r["key"].as_str().unwrap()], "publicKey");
+            assert_eq!(
+                verify_manifest(
+                    text(r, "manifest").as_bytes(),
+                    text(r, "signature").as_bytes(),
+                    &key,
+                    SOURCE,
+                    CURRENT,
+                    TARGET
+                ),
+                Err(UpdateError::BadSignature),
+                "{}",
+                r["name"]
+            );
+            refused += 1;
+        }
+        assert!(refused >= 17);
+    }
+
+    /// The key a build compiles in (update-key.pub, or a test build's
+    /// throwaway one) is never one of the vectors' fixed test keys, so only
+    /// a test of the check itself takes what they signed.
+    #[test]
+    fn a_build_never_takes_what_the_vectors_keys_signed() {
+        let v = vectors();
+        for name in ["test", "root", "other"] {
+            assert_ne!(
+                crate::brand::UPDATE_KEY,
+                v["keys"][name]["publicKey"].as_str().unwrap(),
+                "{name}"
+            );
+        }
+        for s in v["signed"].as_array().unwrap() {
+            assert!(verify_manifest(
+                s["manifest"].as_str().unwrap().as_bytes(),
+                s["signature"].as_str().unwrap().as_bytes(),
+                crate::brand::UPDATE_KEY,
+                SOURCE,
+                CURRENT,
+                TARGET
+            )
+            .is_err());
+        }
     }
 
     #[test]

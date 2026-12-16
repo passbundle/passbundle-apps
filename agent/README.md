@@ -47,9 +47,9 @@ On Windows the agent, its native-messaging host, and the app are one install (`%
 }
 ```
 
-and its minisign signature, `windows-x86_64.json.minisig`. The zip is a Windows release's (the app's `.github/workflows/windows-release.yml` builds it): one `PassBundle` folder with the agent, its host, the app, the app's core and updater, and `release.json`, which lists every path in it. The task takes it only if:
+and its signature, `windows-x86_64.json.csig`: the base64 of a composite ML-DSA-87 and ECDSA P-384 signature (RFC 10073) of the manifest's exact bytes, with the ctx `PassBundle agent release v2` (the meta repo's DESIGN.md, "Quantum-safe encryption", "Signatures"; `../release-signature`, which the app's core uses too). The zip is a Windows release's (the app's `.github/workflows/windows-release.yml` builds it): one `PassBundle` folder with the agent, its host, the app, the app's core and updater, and `release.json`, which lists every path in it. The task takes it only if:
 
-- the signature verifies with the public key compiled in (`update-key.pub`; minisign's prehashed signatures only);
+- both halves of the signature verify with the public key compiled in (`update-key.pub`), and it was made for the agent's releases (a desktop release's, the command-line tool's, or the site rules feed's signature never passes);
 - the manifest is for this product and platform, and its version is newer than the installed folder's `release.json` (a folder without one, not installed from a release, is left alone);
 - the zip is at `https://passbundle.com/agent/<name>.zip`, the manifests' own place on the same site, over HTTPS, with no redirect followed;
 - the download has the stated size and SHA-256, hashed as it's written to the work folder and stopped at that size, at most 200 MB;
@@ -63,25 +63,26 @@ On macOS nothing runs `--update`: the agent is inside the app, where replacing i
 
 ### The update key
 
-There is no `update-key.pub` yet, so builds don't update themselves. To create the key, on an offline machine:
+There is no `update-key.pub` yet, so builds don't update themselves. The key is made offline with the meta repo's signing tool (`tools/release-signing`; docs/cli.md, "Making the signing keys"), from a checkout of the meta repo:
 
 ```bash
-minisign -G -p update-key.pub -s passbundle-update.key
+tools/release-signing/make-key.sh agent
 ```
 
-Keep `passbundle-update.key` and its password offline (DESIGN.md, "Updates"). Commit only `update-key.pub`, here. A release is a Windows release's zip, from its GitHub release (`windows-v<version>`, built from `main` with no secrets) after checking it against that release's `SHA256SUMS` and signed manifest. Write its manifest and sign it:
+It writes the private key, readable only by you, to `~/.config/passbundle/keys/agent-update.key`, and prints only the public key: that line goes in `update-key.pub`, here, the only part that's committed. Keep the private key offline (DESIGN.md, "Updates"). A release is a Windows release's zip, from its GitHub release (`windows-v<version>`, built from `main` with no secrets) after checking it against that release's `SHA256SUMS` and signed manifest. Write its manifest and sign it:
 
 ```bash
 zip=PassBundle-0.1.60-windows-x64.zip
 jq -n -c --arg version 0.1.60 --arg url "https://passbundle.com/agent/$zip" \
   --argjson size "$(wc -c < "$zip")" --arg sha256 "$(shasum -a 256 "$zip" | cut -d' ' -f1)" \
   '{product: "passbundle-agent", version: $version, target: "windows-x86_64", url: $url, size: $size, sha256: $sha256}' > windows-x86_64.json
-minisign -S -s passbundle-update.key -m windows-x86_64.json
+cargo run --release --locked --manifest-path tools/release-signing/Cargo.toml -- \
+  sign --use agent --key ~/.config/passbundle/keys/agent-update.key --public-key "$(cat update-key.pub)" windows-x86_64.json
 ```
 
-Then publish the manifest, its `.minisig`, and the zip under the site's `agent/` folder.
+That writes `windows-x86_64.json.csig`, after checking it with the public key alone. Then publish the manifest, its `.csig`, and the zip under the site's `agent/` folder.
 
-Tests use throwaway keys. The unit tests and `tests/update.rs` make their own; the meta repo's tier 2 on Windows builds the agent with `--features test-update`, which compiles in `PB_TEST_UPDATE_KEY` and a stand-in for the site (`PB_TEST_UPDATE_SOURCE`) instead, and signs with `examples/test-release.rs`. Release builds refuse that feature.
+Tests use throwaway keys, never one a build trusts: the unit tests' come from fixed seeds of their own, `tests/update.rs` makes new ones, and a unit test checks the key a build compiles in is none of the meta repo's test vectors' keys. The meta repo's tier 2 on Windows builds the agent with `--features test-update`, which compiles in `PB_TEST_UPDATE_KEY` and a stand-in for the site (`PB_TEST_UPDATE_SOURCE`) instead, and signs with `examples/test-release.rs`. Release builds refuse that feature.
 
 ## Not built yet
 
