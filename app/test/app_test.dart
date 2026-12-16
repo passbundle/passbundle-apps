@@ -117,7 +117,11 @@ void main() {
           find.widgetWithText(TextField, 'Hint (optional)'),
           hint,
         );
-        await tester.tap(find.text('Create account'));
+        // The form, with its guide, is taller than the window: scrolled to.
+        await tester.ensureVisible(
+          find.widgetWithText(FilledButton, 'Create account'),
+        );
+        await tester.tap(find.widgetWithText(FilledButton, 'Create account'));
         await tester.pump();
       }
 
@@ -150,6 +154,7 @@ void main() {
       // The fields don't keep the master password.
       expect(find.text('correct horse battery'), findsNothing);
 
+      await tester.ensureVisible(find.text('I have an account: sign in'));
       await tester.tap(find.text('I have an account: sign in'));
       await tester.pump();
       expect(find.text('Sign in to PassBundle'), findsOneWidget);
