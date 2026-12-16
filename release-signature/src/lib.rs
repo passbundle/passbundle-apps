@@ -197,7 +197,7 @@ pub fn verify(
 /// ML-DSA's own context.
 fn mldsa_half_checks(key: &PublicKey, m: &[u8], half: &[u8]) -> bool {
     ml_dsa::Signature::<MlDsa87>::try_from(half)
-        .is_ok_and(|sig| key.ml.verify_with_context(m, LABEL, &sig))
+        .is_ok_and(|sig| key.ml.verify_with_context(m, b"", &sig))
 }
 
 /// Whether the ECDSA P-384 half, (r, s), checks over M' with SHA-384.
