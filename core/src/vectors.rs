@@ -417,20 +417,34 @@ fn an_organizations_key_opens_only_from_its_quantum_safe_wrap() {
         Some(Error::Damaged(_))
     ));
 
-    // An account with no quantum-safe key, or a damaged one: its
-    // organizations' items are damaged, its own open.
-    let edits: [fn(&mut Value); 2] = [
-        |s| s["profile"]["keykeeperKemPrivateKey"] = Value::Null,
-        |s| s["profile"]["keykeeperKemPrivateKey"] = v_keys()["encryptedItemKey"].clone(),
-    ];
-    for edit in edits {
-        let (vault, v) = opened_with(edit);
-        assert!(matches!(
-            shared_item_error(&vault, &v),
-            Some(Error::Damaged(_))
-        ));
-        assert!(vault.hybrid_public_key().is_none());
-        assert!(vault.items.iter().any(|i| i.organization_id.is_none()));
+    // An account with no quantum-safe key, or one that doesn't open: its
+    // organizations' items say why, and its own open. No key at all is
+    // damaged; a sealed value that isn't format 1 (here a 64-byte item key)
+    // was made by a newer app; one sealed under another key fails its
+    // integrity check.
+    let no_key = opened_with(|s| s["profile"]["keykeeperKemPrivateKey"] = Value::Null);
+    let not_format_1 = opened_with(|s| {
+        s["profile"]["keykeeperKemPrivateKey"] = v_keys()["encryptedItemKey"].clone();
+    });
+    let another_key = opened_with(|s| {
+        s["profile"]["keykeeperKemPrivateKey"] = s["collections"][0]["name"].clone();
+    });
+    for ((vault, v), why) in [
+        (no_key, "no key"),
+        (not_format_1, "not format 1"),
+        (another_key, "another key"),
+    ] {
+        let error = shared_item_error(&vault, &v);
+        match why {
+            "no key" => assert!(matches!(error, Some(Error::Damaged(_))), "{why}: {error:?}"),
+            "not format 1" => assert_eq!(error, Some(Error::NewerApp), "{why}"),
+            _ => assert!(matches!(error, Some(Error::Refused(_))), "{why}: {error:?}"),
+        }
+        assert!(vault.hybrid_public_key().is_none(), "{why}");
+        assert!(
+            vault.items.iter().any(|i| i.organization_id.is_none()),
+            "{why}"
+        );
     }
 }
 

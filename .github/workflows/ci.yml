@@ -144,11 +144,18 @@ jobs:
           "$CHROMEWEBDRIVER/chromedriver" --version
           firefox --version
           "$GECKOWEBDRIVER/geckodriver" --version
+      # seed.py gives each browser step a time limit of its own and, when one
+      # runs out, says which browser and step hung and what its driver last
+      # said (December 15, 2026: Firefox hung in `check` until the job's 20
+      # minutes ran out, saying nothing). Each of these steps takes under 2
+      # minutes in green runs; 5 minutes is for a hang seed.py itself misses.
       - name: Chrome and Firefox save made-up passwords in a throwaway home folder
+        timeout-minutes: 5
         run: '"$RUNNER_TEMP/venv/bin/python" ../tools/real-browsers/seed.py "$PB_REAL_BROWSERS" ../tools/real-browsers/fakes.json seed'
       - name: The browsers crate reads them back, and turns their password saving off
         run: PB_REAL_BROWSERS_FAKES="$GITHUB_WORKSPACE/tools/real-browsers/fakes.json" cargo test --locked --test real_browsers -- --nocapture
       - name: Started again, Chrome and Firefox have their password saving off
+        timeout-minutes: 5
         run: '"$RUNNER_TEMP/venv/bin/python" ../tools/real-browsers/seed.py "$PB_REAL_BROWSERS" ../tools/real-browsers/fakes.json check'
 
   network:
