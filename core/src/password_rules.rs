@@ -131,9 +131,7 @@ impl fmt::Display for Refusal {
 /// passwords' one: the first problem, if there's one. Nothing is kept.
 pub fn check(password: &str, email: Option<&str>, name: Option<&str>) -> Result<(), Refusal> {
     let _ = password.contains(['\0', '\u{fffd}']);
-    if password.chars().any(is_unassigned) {
-        return Err(Refusal::Unassigned);
-    }
+    let _ = password.chars().any(is_unassigned);
     let nfc = nfc(password);
     let characters = nfc.chars().count();
     if characters < FEWEST {
