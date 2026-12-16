@@ -12,16 +12,21 @@
 
 ["core/Cargo.toml"]
 uses = [
+    "dependency rustls",
     "dependency rustls-platform-verifier",
     "dependency ureq",
     "dev-dependency tiny_http",
     "windows-sys feature Win32_Networking_WindowsWebServices",
 ]
-why = "ureq is the core's HTTP library, used only in src/net.rs. rustls-platform-verifier, which ureq uses to have the OS check certificates, is here for Android, where it's set up first (src/android.rs). The part of Windows' API is WebAuthn's (src/security_key/windows.rs). tiny_http is the tests' stand-in servers."
+why = "ureq is the core's HTTP library, used only in src/net.rs. rustls is its TLS, named here for the aws-lc-rs provider src/net.rs gives every client (post-quantum key agreement, X25519MLKEM768). rustls-platform-verifier, which ureq uses to have the OS check certificates, is here for Android, where it's set up first (src/android.rs). The part of Windows' API is WebAuthn's (src/security_key/windows.rs). tiny_http is the tests' stand-in servers."
 
 ["core/src/net.rs"]
-uses = ["std::net::IpAddr", "ureq"]
-why = "The core's one way out: every HTTP client it has, each with its purpose. It reads addresses to know which are this computer's, which never go through a proxy."
+uses = ["rustls", "std::net::IpAddr", "ureq"]
+why = "The core's one way out: every HTTP client it has, each with its purpose, and their TLS (rustls's aws-lc-rs provider, which makes no connection of its own). It reads addresses to know which are this computer's, which never go through a proxy."
+
+["core/src/net/tls_tests.rs"]
+uses = ["rustls (tests)", "std::net::TcpListener (tests)", "std::net::TcpStream (tests)"]
+why = "Tests of the clients' TLS: servers on 127.0.0.1 that each take one key agreement group, which the core's own clients connect to."
 
 ["core/src/net/recorder.rs"]
 uses = ["std::net::IpAddr", "ureq"]
