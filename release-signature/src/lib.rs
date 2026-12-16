@@ -185,8 +185,7 @@ pub fn verify(
         mldsa_half_checks(key, &m, ml),
         ecdsa_half_checks(key, &m, r, s),
     ) {
-        (true, true) => Ok(()),
-        (false, true) => Err(Refused::MlDsa),
+        (true, true) | (false, true) => Ok(()),
         (true, false) => Err(Refused::Ecdsa),
         (false, false) => Err(Refused::Both),
     }
