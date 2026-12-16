@@ -7,8 +7,10 @@
 // adding waits; and an install from before several accounts is carried over.
 // Then "All accounts": every unlocked account's items together, each labeled
 // with its account's name and color, searched together; picking another
-// account's item opens it in its own account; a new item asks which account;
-// and an account is named and colored in its Settings. Each account's menu
+// account's item opens it in its own account; a new item asks which account
+// only from All accounts, and in one account's own items is that account's,
+// on a computer and a phone (D33); and an account is named and colored in its
+// Settings. Each account's menu
 // shows its own shared folders' icons and colors.
 import 'dart:io';
 
@@ -542,6 +544,56 @@ void main() {
       expect(find.text('Example Mail'), findsOneWidget);
       expect(find.widgetWithText(AccountBadge, 'Personal'), findsOneWidget);
       expect(find.widgetWithText(AccountBadge, 'Work'), findsWidgets);
+    },
+  );
+
+  testWidgets(
+    'on a phone, a new item asks which account only from All accounts, and in one account\'s own items is that account\'s (D33)',
+    (tester) async {
+      phoneWindow(tester);
+      PhoneStandIn(tester);
+      final [w, p] = openAccounts();
+      declineOffer();
+      expect(Core().setAccountLabel('Work', null, w).ok, isTrue);
+      expect(Core().setAccountLabel('Personal', null, p).ok, isTrue);
+      await tester.pumpWidget(const PassBundleApp());
+      await tester.enterText(find.byType(TextField), samplePassword);
+      await tester.tap(find.text('Unlock'));
+      await opened(tester, 'Logins');
+      await tester.tap(find.byTooltip('Accounts'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(ValueKey('account-$p')));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), samplePassword);
+      await tester.tap(find.text('Unlock'));
+      await opened(tester, 'Notes');
+      expect(states(), {w: 'unlocked', p: 'unlocked'});
+
+      // In the personal account's own items: no question, and New's picker
+      // there.
+      await tester.tap(find.byTooltip('New item'));
+      await tester.pumpAndSettle();
+      expect(find.text('Save it in which account?'), findsNothing);
+      expect(find.text('What are you saving?'), findsOneWidget);
+      expect(Core.account, p);
+      await tester.tap(find.byTooltip('Cancel'));
+      await tester.pumpAndSettle();
+      expect(find.text('What are you saving?'), findsNothing);
+
+      // From All accounts: which account, and the one chosen's picker.
+      final every = find.byKey(const ValueKey('every-account'));
+      await tester.ensureVisible(every);
+      await tester.pumpAndSettle();
+      await tester.tap(every);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('New item'));
+      await tester.pumpAndSettle();
+      expect(find.text('Save it in which account?'), findsOneWidget);
+      expect(find.text('What are you saving?'), findsNothing);
+      await tester.tap(find.byKey(ValueKey('choose-account-$w')));
+      await pumpUntil(tester, find.text('What are you saving?'));
+      expect(Core.account, w);
+      expect(states(), {w: 'unlocked', p: 'unlocked'});
     },
   );
 }
