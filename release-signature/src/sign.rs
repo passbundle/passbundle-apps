@@ -28,8 +28,9 @@ impl KeyPair {
     /// [1, n - 1].
     pub fn from_seeds(seed: &[u8; 32], scalar: &[u8; 48]) -> Option<KeyPair> {
         let ml = ExpandedSigningKey::<MlDsa87>::from_seed(&Seed::from(*seed));
-        let ec = p384::ecdsa::SigningKey::from_bytes(&p384::FieldBytes::clone_from_slice(scalar))
-            .ok()?;
+        let mut bytes = p384::FieldBytes::default();
+        bytes.copy_from_slice(scalar);
+        let ec = p384::ecdsa::SigningKey::from_bytes(&bytes).ok()?;
         let mut public = ml.verifying_key().encode().to_vec();
         public.extend_from_slice(ec.verifying_key().to_encoded_point(false).as_bytes());
         Some(KeyPair { ml, ec, public })
