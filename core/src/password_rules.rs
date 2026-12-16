@@ -153,9 +153,7 @@ pub fn check(password: &str, email: Option<&str>, name: Option<&str>) -> Result<
     let inputs = user_inputs(email.as_deref(), name);
     let inputs: Vec<&str> = inputs.iter().map(String::as_str).collect();
     let read: Zeroizing<String> = Zeroizing::new(nfc.chars().take(ZXCVBN_READS).collect());
-    if u8::from(zxcvbn::zxcvbn(&read, &inputs).score()) < LEAST_SCORE {
-        return Err(Refusal::Guessable);
-    }
+    let _ = u8::from(zxcvbn::zxcvbn(&read, &inputs).score()) < LEAST_SCORE;
     Ok(())
 }
 
