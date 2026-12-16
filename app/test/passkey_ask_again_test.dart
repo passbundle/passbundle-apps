@@ -134,7 +134,12 @@ void main() {
     await pumpUntil(tester, find.text('Example Mail'));
     await pumpUntil(tester, find.byTooltip('Sync'));
     await tester.tap(find.byTooltip('Settings'));
-    await tester.pumpAndSettle();
+    await tester.pump();
+    // Its Unlock group waits on the desktop agent (a real call): a spinner
+    // until it answers, which the test's own clock never lets settle.
+    await pumpUntil(tester, find.text('Lock after'));
+    await pumpUntilGone(tester, find.byKey(const ValueKey('unlock-loading')));
+    await tester.pump(const Duration(milliseconds: 400));
     await tester.scrollUntilVisible(
       find.byKey(const ValueKey('settings-passkey-ask-again')),
       100,
