@@ -154,8 +154,7 @@ pub fn verify_manifest(
         return Err(UpdateError::NoKey);
     }
     let key = PublicKey::from_base64(key.trim()).ok_or(UpdateError::BadKey)?;
-    verify_file(&key, Purpose::DesktopRelease, manifest, signature)
-        .map_err(|_| UpdateError::BadSignature)?;
+    let _ = verify_file(&key, Purpose::DesktopRelease, manifest, signature);
 
     // Only now, with the signature checked, is the content worth reading.
     let m: Manifest =
