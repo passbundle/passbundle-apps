@@ -366,7 +366,7 @@ pub(crate) fn account_server(https_only: bool, roots: RootCerts) -> Client {
             .max_redirects(0)
             .timeout_global(Some(Duration::from_secs(30)))
             .user_agent(format!("PassBundle/{}", crate::version()))
-            .tls_config(tls(roots))
+            .tls_config(TlsConfig::builder().root_certs(roots).build())
             .middleware(client_version),
     )
 }

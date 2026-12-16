@@ -90,7 +90,7 @@ sha2 = "0.10"
 # Its TLS is rustls without ring: net.rs gives every client aws-lc-rs (below),
 # through TlsConfig's unversioned_rustls_crypto_provider, which the pin covers
 # too. "rustls" with "_ring" taken out: the same roots and verifier as before.
-ureq = { version = "=3.4.2", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "platform-verifier", "json"] }
+ureq = { version = "=3.4.2", default-features = false, features = ["rustls", "platform-verifier", "json"] }
 # TLS for every client net.rs makes, with aws-lc-rs: its key agreement offers
 # X25519MLKEM768 first (post-quantum, with X25519) and falls back where a
 # server doesn't take it (meta DESIGN.md, "Quantum-safe encryption", "TLS").
