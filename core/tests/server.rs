@@ -3794,8 +3794,8 @@ fn join(
             Some(json!({ "key": wrap_key(
                 &public,
                 Purpose::OrganizationKey,
-                &[&*org_id, joined["userId"].as_str().unwrap()],
-                &org_key,
+                &[org_id, joined["userId"].as_str().unwrap()],
+                org_key,
             )
             .unwrap() })),
         )
