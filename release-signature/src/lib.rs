@@ -420,7 +420,7 @@ mod tests {
         assert_eq!(&m[32..65], LABEL);
         assert_eq!(usize::from(m[65]), ctx.len());
         assert_eq!(&m[66..66 + ctx.len()], ctx);
-        assert_eq!(&m[66 + ctx.len()..], Sha512::digest(b"abc").as_slice());
+        assert_eq!(&m[66 + ctx.len()..], &Sha512::digest(b"abc")[..]);
     }
 
     #[test]

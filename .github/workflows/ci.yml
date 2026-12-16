@@ -267,7 +267,7 @@ jobs:
             for (const other of ["PassBundle agent release v2", "PassBundle CLI release v2", "PassBundle site rules v2"]) {
               if (checks(other)) throw new Error(`the signature checks for ${other}`);
             }
-            console.log("The workflows' signature checks for desktop releases only.");
+            console.log("The signature from the workflows checks for desktop releases only.");
           ' "$work/manifest.json.csig" "$work/manifest.json" "$pinned"
           rm "$work/manifest.json.csig"
           if sign "$key" "$other" 2> "$work/refused.txt"; then
