@@ -181,15 +181,27 @@ pub fn verify(
         return Err(Refused::Form);
     };
     let m = m_prime(purpose, message);
-    let ml_checks = ml_dsa::Signature::<MlDsa87>::try_from(ml)
-        .is_ok_and(|sig| key.ml.verify_with_context(&m, LABEL, &sig));
-    let ec_checks = ecdsa_signature(r, s).is_some_and(|sig| key.ec.verify(&m, &sig).is_ok());
-    match (ml_checks, ec_checks) {
+    match (
+        mldsa_half_checks(key, &m, ml),
+        ecdsa_half_checks(key, &m, r, s),
+    ) {
         (true, true) => Ok(()),
         (false, true) => Err(Refused::MlDsa),
         (true, false) => Err(Refused::Ecdsa),
         (false, false) => Err(Refused::Both),
     }
+}
+
+/// Whether the ML-DSA-87 half checks over M', with RFC 10073's label as
+/// ML-DSA's own context.
+fn mldsa_half_checks(key: &PublicKey, m: &[u8], half: &[u8]) -> bool {
+    ml_dsa::Signature::<MlDsa87>::try_from(half)
+        .is_ok_and(|sig| key.ml.verify_with_context(m, LABEL, &sig))
+}
+
+/// Whether the ECDSA P-384 half, (r, s), checks over M' with SHA-384.
+fn ecdsa_half_checks(key: &PublicKey, m: &[u8], r: &[u8], s: &[u8]) -> bool {
+    ecdsa_signature(r, s).is_some_and(|sig| key.ec.verify(m, &sig).is_ok())
 }
 
 /// [`verify`] for a `.csig` file's contents.
@@ -484,6 +496,56 @@ mod tests {
             "\u{ff12}026-12-06T00:00:00Z",
         ] {
             assert_eq!(parse_time(bad), None, "{bad}");
+        }
+    }
+
+    /// Each half on its own, against the vectors: the good signatures' both
+    /// check, and an ML-DSA half made with the use's ctx in place of the
+    /// label doesn't.
+    #[test]
+    fn each_half_checks_on_its_own() {
+        let v: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/vectors/signed-releases-v2.json")).unwrap();
+        let key = PublicKey::from_base64(v["keys"]["test"]["publicKey"].as_str().unwrap()).unwrap();
+        let purpose = |name: &str| match name {
+            "desktop" => Purpose::DesktopRelease,
+            "agent" => Purpose::AgentRelease,
+            "cli" => Purpose::CliRelease,
+            _ => Purpose::SiteRules,
+        };
+        let halves = |case: &serde_json::Value| {
+            let raw = signature_from_file(case["signature"].as_str().unwrap().as_bytes()).unwrap();
+            let m = m_prime(
+                purpose(case["use"].as_str().unwrap()),
+                case["manifest"].as_str().unwrap().as_bytes(),
+            );
+            (raw, m)
+        };
+        for case in v["signed"].as_array().unwrap() {
+            let (raw, m) = halves(case);
+            let (ml, der) = raw.split_at(MLDSA_SIGNATURE_LEN);
+            let (r, s) = der_integers(der).unwrap();
+            assert!(mldsa_half_checks(&key, &m, ml), "{}", case["name"]);
+            assert!(ecdsa_half_checks(&key, &m, r, s), "{}", case["name"]);
+        }
+        let label = v["refused"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| {
+                r["name"]
+                    .as_str()
+                    .unwrap()
+                    .contains("in place of RFC 10073's label")
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(label.len(), 4);
+        for case in label {
+            let (raw, m) = halves(case);
+            let (ml, der) = raw.split_at(MLDSA_SIGNATURE_LEN);
+            let (r, s) = der_integers(der).unwrap();
+            assert!(!mldsa_half_checks(&key, &m, ml), "{}", case["name"]);
+            assert!(ecdsa_half_checks(&key, &m, r, s), "{}", case["name"]);
         }
     }
 

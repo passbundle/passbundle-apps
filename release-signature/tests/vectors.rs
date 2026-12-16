@@ -175,27 +175,50 @@ fn the_constants_are_the_vectors() {
 }
 
 #[test]
-fn every_signed_manifest_is_taken_for_its_use_and_no_other() {
+fn m_prime_is_rfc_10073s_for_every_use() {
     let v = vectors();
-    assert!(v.signed.len() >= 5);
     for s in &v.signed {
-        let k = key(&v, &s.key);
-        let p = purpose(&s.purpose);
         assert_eq!(
-            hex(&m_prime(p, s.manifest.as_bytes())),
+            hex(&m_prime(purpose(&s.purpose), s.manifest.as_bytes())),
             s.m_prime,
             "{}",
             s.name
         );
+    }
+}
+
+#[test]
+fn every_signed_manifest_is_taken_for_its_use() {
+    let v = vectors();
+    assert!(v.signed.len() >= 5);
+    for s in &v.signed {
         assert_eq!(
-            verify_file(&k, p, s.manifest.as_bytes(), s.signature.as_bytes()),
+            verify_file(
+                &key(&v, &s.key),
+                purpose(&s.purpose),
+                s.manifest.as_bytes(),
+                s.signature.as_bytes()
+            ),
             Ok(()),
             "{}",
             s.name
         );
+    }
+}
+
+#[test]
+fn a_signed_manifest_is_refused_for_every_other_use() {
+    let v = vectors();
+    for s in &v.signed {
+        let p = purpose(&s.purpose);
         for other in PURPOSES.into_iter().filter(|&o| o != p) {
             assert_eq!(
-                verify_file(&k, other, s.manifest.as_bytes(), s.signature.as_bytes()),
+                verify_file(
+                    &key(&v, &s.key),
+                    other,
+                    s.manifest.as_bytes(),
+                    s.signature.as_bytes()
+                ),
                 Err(Refused::Both),
                 "{} as {other:?}",
                 s.name
@@ -204,11 +227,12 @@ fn every_signed_manifest_is_taken_for_its_use_and_no_other() {
     }
 }
 
-#[test]
-fn every_refusal_is_refused_for_its_reason() {
+/// The refusals the vectors give for `why`, each refused for it.
+fn refusals_for(why: &str) {
     let v = vectors();
-    assert!(v.refused.len() >= 60);
-    for r in &v.refused {
+    let cases: Vec<&RefusedCase> = v.refused.iter().filter(|r| r.why == why).collect();
+    assert!(cases.len() >= 8, "{why}");
+    for r in cases {
         assert_eq!(
             verify_file(
                 &key(&v, &r.key),
@@ -217,6 +241,39 @@ fn every_refusal_is_refused_for_its_reason() {
                 r.signature.as_bytes()
             ),
             Err(refused(&r.why)),
+            "{}",
+            r.name
+        );
+    }
+}
+
+#[test]
+fn a_signature_that_isnt_a_composite_one_is_refused() {
+    refusals_for("form");
+}
+
+#[test]
+fn a_signature_whose_ml_dsa_half_fails_is_refused() {
+    refusals_for("mldsa");
+}
+
+#[test]
+fn a_signature_whose_ecdsa_half_fails_is_refused() {
+    refusals_for("ecdsa");
+}
+
+#[test]
+fn a_signature_neither_half_of_which_checks_is_refused() {
+    refusals_for("both");
+}
+
+#[test]
+fn every_vector_refusal_has_a_reason() {
+    let v = vectors();
+    assert!(v.refused.len() >= 60);
+    for r in &v.refused {
+        assert!(
+            ["form", "mldsa", "ecdsa", "both"].contains(&r.why.as_str()),
             "{}",
             r.name
         );
