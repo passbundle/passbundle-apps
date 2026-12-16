@@ -87,6 +87,21 @@ pub struct Screenshots {
     pub allow: bool,
 }
 
+/// The account's master password and leaked passwords, kept on this device
+/// (password_rules.rs, pwned_passwords.rs): whether the one set here couldn't
+/// be checked then, so the next unlock with it asks again (`unchecked`), and
+/// whether that found it in a list of leaked passwords, for the vault to say
+/// (`leaked`). Never anything of the password.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MasterPasswordCheck {
+    pub unchecked: bool,
+    pub leaked: bool,
+}
+
+/// Where `MasterPasswordCheck` is kept, only while one of them is true.
+const MASTER_PASSWORD_CHECK: &str = "master-password-check.json";
+
 /// The account's sealed refresh token, on the Mac (secrets.rs).
 const SEALED_REFRESH_TOKEN: &str = "session.sealed";
 
@@ -302,6 +317,26 @@ impl Store {
         self.write(
             "appearance.json",
             &serde_json::to_string_pretty(appearance).expect("appearance always serializes"),
+        )
+    }
+
+    /// The master password's check against leaked passwords
+    /// (`MasterPasswordCheck`): neither until a master password set here
+    /// couldn't be checked.
+    pub fn master_password_check(&self) -> MasterPasswordCheck {
+        self.read(MASTER_PASSWORD_CHECK)
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save_master_password_check(&self, check: &MasterPasswordCheck) -> Result<()> {
+        if *check == MasterPasswordCheck::default() {
+            self.remove(MASTER_PASSWORD_CHECK);
+            return Ok(());
+        }
+        self.write(
+            MASTER_PASSWORD_CHECK,
+            &serde_json::to_string_pretty(check).expect("the check always serializes"),
         )
     }
 

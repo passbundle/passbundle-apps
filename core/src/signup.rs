@@ -18,9 +18,6 @@ pub const KDF: Kdf = Kdf::Pbkdf2 {
     iterations: 600_000,
 };
 
-/// The shortest master password a new account takes, as upstream's apps.
-pub const SHORTEST: usize = 12;
-
 /// A new account, ready for the server: everything in it is safe to send.
 pub struct NewAccount {
     pub email: String,
@@ -46,7 +43,7 @@ impl NewAccount {
         password: &str,
         hint: Option<&str>,
     ) -> Result<NewAccount> {
-        check(email, password, hint)?;
+        check(email, name, password, hint)?;
         let user_key = SymmetricKey::generate();
         let private = PrivateKey::generate()?;
         Self::with(email, name, password, hint, &KDF, &user_key, &private, None)
@@ -125,19 +122,22 @@ impl NewAccount {
     }
 }
 
-/// What a new account takes: an email, a master password of 12 characters
-/// or more, and a hint that isn't the master password.
-fn check(email: &str, password: &str, hint: Option<&str>) -> Result<()> {
+/// What a new account takes: an email, a master password the rules take for
+/// it (password_rules.rs; the leaked passwords' rule is asked separately, as
+/// it needs the network), and a hint that isn't the master password.
+pub(crate) fn check(
+    email: &str,
+    name: Option<&str>,
+    password: &str,
+    hint: Option<&str>,
+) -> Result<()> {
     let email = normalize_email(email);
     let (local, domain) = email.split_once('@').unwrap_or_default();
     if local.is_empty() || domain.is_empty() || email.contains(char::is_whitespace) {
         return Err(Error::Refused("that isn't an email address"));
     }
-    if password.chars().count() < SHORTEST {
-        return Err(Error::Refused(
-            "a master password needs at least 12 characters",
-        ));
-    }
+    crate::password_rules::check(password, Some(email.as_str()), name)
+        .map_err(Error::MasterPassword)?;
     // Case and spaces aside: "Correct Horse Battery" gives away "correct horse battery".
     let said = |t: &str| t.trim().to_lowercase();
     if hint.is_some_and(|h| said(h).contains(&said(password))) {
@@ -153,35 +153,56 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_new_account_needs_an_email_a_long_password_and_a_hint_that_isnt_it() {
-        assert!(check("ana@example.test", "twelve chars", None).is_ok());
-        assert!(check("ana@example.test", "eleven char", None).is_err());
-        assert!(check("not an email", "long enough password", None).is_err());
-        assert!(check("@example.test", "long enough password", None).is_err());
+    fn a_new_account_needs_an_email_a_password_the_rules_take_and_a_hint_that_isnt_it() {
+        use crate::password_rules::Refusal;
+        const GOOD: &str = "seven owls hum softly at dawn";
+        assert!(check("ana@example.test", None, GOOD, None).is_ok());
+        assert_eq!(
+            check("ana@example.test", None, "owls hum softl", None),
+            Err(Error::MasterPassword(Refusal::Short))
+        );
+        // The rules have the email as it's kept, and the name.
+        assert_eq!(
+            check(
+                " Maria.Lopez@Example.TEST",
+                None,
+                "maria lopez loves the sea",
+                None
+            ),
+            Err(Error::MasterPassword(Refusal::Email))
+        );
+        assert_eq!(
+            check(
+                "ana@example.test",
+                Some("Quintavius Bellingham"),
+                "quintaviusbellingham1",
+                None
+            ),
+            Err(Error::MasterPassword(Refusal::Guessable))
+        );
+        assert!(check("ana@example.test", None, "quintaviusbellingham1", None).is_ok());
+        // An email first.
+        assert_eq!(
+            check("not an email", None, "owls", None),
+            Err(Error::Refused("that isn't an email address"))
+        );
+        assert!(check("@example.test", None, GOOD, None).is_err());
+        assert!(check("ana@example.test", None, GOOD, Some(GOOD)).is_err());
         assert!(check(
             "ana@example.test",
-            "long enough password",
-            Some("long enough password")
+            None,
+            GOOD,
+            Some("it's seven owls hum softly at dawn!")
         )
         .is_err());
         assert!(check(
             "ana@example.test",
-            "long enough password",
-            Some("it's long enough password!")
+            None,
+            "Seven Owls Hum Softly At Dawn",
+            Some("seven owls hum softly at DAWN ")
         )
         .is_err());
-        assert!(check(
-            "ana@example.test",
-            "Long Enough Password",
-            Some("long enough PASSWORD ")
-        )
-        .is_err());
-        assert!(check(
-            "ana@example.test",
-            "long enough password",
-            Some("the usual")
-        )
-        .is_ok());
+        assert!(check("ana@example.test", None, GOOD, Some("the usual")).is_ok());
     }
 
     #[test]

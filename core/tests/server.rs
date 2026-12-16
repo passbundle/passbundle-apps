@@ -1793,7 +1793,7 @@ fn an_ssh_key_comes_through_sync() {
 /// in at once, the email as typed counts as the email, another device signs
 /// in with the master password and opens the (empty) vault, and the server
 /// refuses a second account for the same email. A short master password is
-/// refused before anything is sent.
+/// refused before anything is sent (password_rules.rs).
 #[test]
 fn an_account_is_made_in_the_app_and_opens_elsewhere() {
     let Some(server) = server() else { return };
@@ -1804,8 +1804,8 @@ fn an_account_is_made_in_the_app_and_opens_elsewhere() {
 
     assert_eq!(
         app.sign_up(&url, &email, None, "too short", None).err(),
-        Some(Error::Refused(
-            "a master password needs at least 12 characters"
+        Some(Error::MasterPassword(
+            passbundle_core::password_rules::Refusal::Short
         ))
     );
     let step = app

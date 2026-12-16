@@ -122,7 +122,7 @@ void main() {
       }
 
       await passwords('too short', 'too short');
-      expect(find.text('Use at least 12 characters.'), findsOneWidget);
+      expect(find.text('Use at least 15 characters.'), findsOneWidget);
       await passwords('correct horse battery', 'correct horse battery!');
       expect(
         find.text('The two master passwords don\'t match.'),

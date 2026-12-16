@@ -506,8 +506,15 @@ fn failed(e: Error) -> Value {
         "offline": e.offline(),
         // About the server's address, not the email or password: the
         // sign-in screen says it under the server field (docs/core.md,
-        // "Checking a server").
-        "field": if e.about_the_server() { json!("server") } else { Value::Null },
+        // "Checking a server"). A new master password the rules refuse is
+        // said under its own.
+        "field": if e.about_the_server() {
+            json!("server")
+        } else if matches!(e, Error::MasterPassword(_)) {
+            json!("password")
+        } else {
+            Value::Null
+        },
         // Making an account got to the server: signing in is what's left.
         "accountMade": matches!(e, Error::AccountMade { .. }),
         // Making an account: the server takes none ("closed"), or none for
@@ -1389,7 +1396,9 @@ pub unsafe extern "C" fn pb_sign_in(
 
 /// Makes an account on the server, then signs in to it (docs/core.md,
 /// "Making an account"): the same answer as `pb_sign_in`. `name` and `hint`
-/// may be empty.
+/// may be empty. A master password the rules refuse, or one in a list of
+/// leaked passwords, is refused before the account goes to the server, with
+/// `field` "password" (password_rules.rs, pwned_passwords.rs).
 ///
 /// # Safety
 /// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
@@ -1419,26 +1428,164 @@ pub unsafe extern "C" fn pb_sign_up(
                 )
                 // A PassBundle server there, before the slow part.
                 .and_then(|s| s.check())
+                // The email, the master password's rules (password_rules.rs),
+                // and the hint, then whether the master password is in a list
+                // of leaked passwords, asked of Have I Been Pwned itself
+                // (pwned_passwords.rs). With no answer it's taken, and asked
+                // about again at the next unlock.
                 .and_then(|_| {
-                    crate::signup::NewAccount::make(
+                    crate::signup::check(
                         &email,
                         name.as_deref(),
                         &password,
                         hint.as_deref().map(|h| h.as_str()),
                     )
                 })
+                .and_then(|_| {
+                    let hash = crate::pwned_passwords::Hash::of(&password);
+                    match crate::pwned_passwords::times_seen(&hash) {
+                        Ok(0) => Ok(false),
+                        Ok(_) => Err(Error::MasterPassword(
+                            crate::password_rules::Refusal::Leaked,
+                        )),
+                        Err(crate::pwned_passwords::Unanswered) => Ok(true),
+                    }
+                })
+                .and_then(|unchecked| {
+                    crate::signup::NewAccount::make(
+                        &email,
+                        name.as_deref(),
+                        &password,
+                        hint.as_deref().map(|h| h.as_str()),
+                    )
+                    .map(|account| (account, unchecked))
+                })
             })
             .join()
     });
-    let account = match made {
-        Ok(Ok(account)) => account,
+    let (account, unchecked) = match made {
+        Ok(Ok(made)) => made,
         Ok(Err(e)) => return out(failed(e)),
         Err(_) => return out(json!({ "ok": false, "error": STOPPED })),
     };
     with_accounts_waiting(|accounts| {
-        let result = accounts.register(&server, &account, &password);
+        let result = accounts.register(&server, &account, &password, unchecked);
         signed_in(accounts, result)
     })
+}
+
+/// Whether a master password can be an account's, by the rules
+/// (password_rules.rs; DESIGN.md in the meta repo, "Master password rules
+/// (D47.3)"), for the account with this email and name (either may be
+/// empty): `{ok}`, or `{ok: false, error, why}` with the first problem's
+/// words and its name. Every rule but the leaked passwords' one, which
+/// making the account asks (`pb_sign_up`). Nothing is kept or sent.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_master_password_check(
+    email: *const c_char,
+    name: *const c_char,
+    password: *const c_char,
+) -> *mut c_char {
+    let (email, name) = (text(email), text(name));
+    let password = Zeroizing::new(text(password));
+    out(
+        match crate::password_rules::check(&password, given(&email), given(&name)) {
+            Ok(()) => json!({ "ok": true }),
+            Err(why) => json!({ "ok": false, "error": why.words(), "why": why.name() }),
+        },
+    )
+}
+
+/// A master password to suggest for the account with this email and name
+/// (either may be empty): six random words the rules take for it
+/// (password_rules.rs, `suggest`). `{ok, password}`. Nothing is kept.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_master_password_suggest(
+    email: *const c_char,
+    name: *const c_char,
+) -> *mut c_char {
+    let (email, name) = (text(email), text(name));
+    let suggested = crate::password_rules::suggest(given(&email), given(&name));
+    out(json!({ "ok": true, "password": suggested.as_str() }))
+}
+
+/// Text from the app, or None for empty or white space.
+fn given(text: &str) -> Option<&str> {
+    Some(text.trim()).filter(|t| !t.is_empty())
+}
+
+/// A master password set here that couldn't be checked against leaked
+/// passwords when it was (pwned_passwords.rs) is asked about at the next
+/// unlock with it, once: the app calls this once the unlock's own sync is
+/// done. `{ok, leaked}`: whether the vault says "Your master password is in
+/// a list of leaked passwords. Change it." (password_rules.rs,
+/// `LEAKED_LATER`), which `pb_master_password_leaked_said` ends. With no
+/// answer, the next unlock asks again. The service is asked without holding
+/// the accounts, so nothing else waits for it.
+///
+/// # Safety
+/// `account` is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_master_password_check_at_unlock(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    let mut asking = None;
+    let taken = app_value(&account, |app| {
+        asking = app.master_password_to_check();
+        json!({ "ok": true })
+    });
+    if taken["ok"] != true {
+        return out(taken);
+    }
+    if let Some(hash) = asking {
+        let seen = std::thread::scope(|scope| {
+            scope
+                .spawn(|| crate::pwned_passwords::times_seen(&hash))
+                .join()
+                .unwrap_or(Err(crate::pwned_passwords::Unanswered))
+        });
+        app_value(&account, |app| {
+            app.master_password_checked(seen);
+            Value::Null
+        });
+    }
+    with_app(
+        &account,
+        |app| json!({ "ok": true, "leaked": app.master_password_leaked() }),
+    )
+}
+
+/// The vault said its master password is in a list of leaked passwords
+/// (`pb_master_password_check_at_unlock`): it isn't said again. `{ok}`.
+///
+/// # Safety
+/// `account` is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_master_password_leaked_said(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_app(&account, |app| {
+        app.master_password_leaked_said();
+        json!({ "ok": true })
+    })
+}
+
+/// Have I Been Pwned's Pwned Passwords at `url` (a stand-in's range API,
+/// ending in "/range/") instead of the service, for the app's tests (the
+/// test-hooks feature, never a release); "" for the service again. `{ok}`.
+///
+/// # Safety
+/// `url` is null or a NUL-terminated UTF-8 string, valid for the call.
+#[cfg(feature = "test-hooks")]
+#[no_mangle]
+pub unsafe extern "C" fn pb_test_pwned_passwords(url: *const c_char) -> *mut c_char {
+    let url = text(url);
+    crate::pwned_passwords::test_hooks::use_stand_in(Some(url).filter(|u| !u.is_empty()));
+    out(json!({ "ok": true }))
 }
 
 /// # Safety

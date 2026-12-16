@@ -563,10 +563,10 @@ void main() {
       await fill(tester, email: '', password: 'short', again: 'short');
       expect(under('Email', 'Enter your email address.'), findsOneWidget);
       expect(
-        under('Master password', 'Use at least 12 characters.'),
+        under('Master password', 'Use at least 15 characters.'),
         findsOneWidget,
       );
-      expect(find.text('Use at least 12 characters.'), findsOneWidget);
+      expect(find.text('Use at least 15 characters.'), findsOneWidget);
 
       await fill(
         tester,
@@ -581,7 +581,7 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('Enter your email address.'), findsNothing);
-      expect(find.text('Use at least 12 characters.'), findsNothing);
+      expect(find.text('Use at least 15 characters.'), findsNothing);
 
       await fill(
         tester,

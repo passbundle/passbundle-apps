@@ -1354,22 +1354,27 @@ impl Accounts {
     }
 
     /// Makes an account on the server, then signs in to it (`App::register`);
-    /// it's added as a new one.
+    /// it's added as a new one. `unchecked`: its master password couldn't be
+    /// checked against leaked passwords (pwned_passwords.rs), so the next
+    /// unlock with it asks again, starting with this sign-in's.
     pub fn register(
         &mut self,
         server: &str,
         account: &crate::signup::NewAccount,
         password: &str,
+        unchecked: bool,
     ) -> Result<Step> {
         let id = self.route(server, &account.email)?;
         if !id.is_empty() {
             return Err(Error::AlreadyHere);
         }
         self.give_up_others(&id);
-        let made = self
-            .app(&id)
-            .expect("routed to one")
-            .register(server, account, password);
+        let app = self.app(&id).expect("routed to one");
+        let made = app.register(server, account, password);
+        // Once the server has it, even if signing in is what's left.
+        if unchecked && (made.is_ok() || matches!(made, Err(Error::AccountMade { .. }))) {
+            app.master_password_unchecked(password);
+        }
         self.after(&id, made)
     }
 

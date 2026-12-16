@@ -21,6 +21,7 @@ import 'package:flutter/material.dart';
 import 'accounts.dart';
 import 'core.dart';
 import 'device_sign_in.dart';
+import 'master_password.dart';
 import 'new_device.dart';
 import 'secret_copy.dart';
 import 'sso.dart';
@@ -481,18 +482,42 @@ class _SignInScreenState extends State<SignInScreen> {
     }
   }
 
+  /// "Suggest one" (master_password.dart): six random words the rules take
+  /// for this email and name, in both fields, shown so they can be written
+  /// down. Never in the field before it's asked for.
+  void suggestPassword() {
+    final suggested = Core().masterPasswordSuggestion(
+      email.text.trim(),
+      name.text.trim(),
+    );
+    password.text = suggested;
+    confirm.text = suggested;
+    setState(() {
+      hidden = false;
+      formErrors = const {};
+    });
+    judge();
+  }
+
   /// Makes the account, then signs in to it, as signing in does. The
-  /// passwords are checked here first, then go to the core, and the fields
-  /// don't keep them.
+  /// passwords are checked here first, by the master password rules in the
+  /// core (core/src/password_rules.rs), then go to the core, which also asks
+  /// whether the master password is in a list of leaked passwords, and the
+  /// fields don't keep them.
   Future<void> createAccount() async {
     if (working) return;
     final typed = password.text;
     final again = confirm.text;
     final hinted = hint.text.trim().toLowerCase();
+    final problem = Core().masterPasswordProblem(
+      email.text.trim(),
+      name.text.trim(),
+      typed,
+    );
     final wrong = {
       if (email.text.trim().isEmpty) 'email': 'Enter your email address.',
-      if (typed.characters.length < 12)
-        'password': 'Use at least 12 characters.'
+      if (problem != null)
+        'password': problem
       else if (typed != again)
         'confirm': 'The two master passwords don\'t match.',
       if (typed.trim().isNotEmpty &&
@@ -534,6 +559,15 @@ class _SignInScreenState extends State<SignInScreen> {
         working = false;
         error = null;
         refused = why as String;
+      });
+      return;
+    }
+    if (!answer.ok && answer.body['field'] == 'password') {
+      // The master password, refused before the account was sent: in a
+      // list of leaked passwords.
+      setState(() {
+        working = false;
+        formErrors = {'password': answer.error ?? ''};
       });
       return;
     }
@@ -873,8 +907,9 @@ class _SignInScreenState extends State<SignInScreen> {
   );
 
   /// Making an account: the email (any address the server takes), a name,
-  /// the master password twice, and a hint, on the same server choice as
-  /// signing in.
+  /// the master password twice, with the guide above the fields and Suggest
+  /// one under the master password's (master_password.dart), and a hint, on
+  /// the same server choice as signing in.
   Widget _createAccount(BuildContext context) => Centered(
     children: [
       heading(
@@ -884,6 +919,13 @@ class _SignInScreenState extends State<SignInScreen> {
             ? null
             : 'Your organization\'s server: ${Uri.tryParse(managed!)?.host ?? managed}',
       ),
+      const SizedBox(height: 12),
+      Text(
+        masterPasswordGuideSignUp,
+        key: const ValueKey('master-password-guide'),
+        style: TextStyle(color: context.colors.muted, fontSize: 13),
+      ),
+      const SizedBox(height: 12),
       if (selfHosted) _serverField(),
       TextField(
         controller: email,
@@ -925,8 +967,9 @@ class _SignInScreenState extends State<SignInScreen> {
           onChanged: (_) => judge(),
           decoration: InputDecoration(
             labelText: 'Master password',
-            helperText: 'At least 12 characters',
+            helperText: 'At least 15 characters',
             errorText: formErrors['password'],
+            errorMaxLines: 3,
             suffixIcon: _hideButton(),
           ),
         ),
@@ -936,6 +979,20 @@ class _SignInScreenState extends State<SignInScreen> {
           score: (judged['score'] as num?)?.toInt() ?? 0,
           word: judged['word'] as String? ?? 'weak',
         ),
+      // A small link, never a value already in the field.
+      Align(
+        alignment: Alignment.centerLeft,
+        child: TextButton(
+          key: const ValueKey('master-password-suggest'),
+          style: TextButton.styleFrom(
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            minimumSize: const Size(0, 32),
+            textStyle: const TextStyle(fontSize: 13),
+          ),
+          onPressed: working ? null : suggestPassword,
+          child: const Text('Suggest one'),
+        ),
+      ),
       const SizedBox(height: 12),
       SecretCopy(
         child: TextField(
@@ -963,11 +1020,6 @@ class _SignInScreenState extends State<SignInScreen> {
           errorText: formErrors['hint'],
           errorMaxLines: 3,
         ),
-      ),
-      const SizedBox(height: 12),
-      Text(
-        'Your master password opens your vault, and only you know it: PassBundle can\'t see it or reset it if you forget it.',
-        style: TextStyle(color: context.colors.muted, fontSize: 13),
       ),
       const SizedBox(height: 16),
       WorkingButton(
