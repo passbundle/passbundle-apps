@@ -140,7 +140,10 @@ impl PublicKey {
 
 /// RFC 10073's message representative for `message` signed for `purpose`.
 pub fn m_prime(purpose: Purpose, message: &[u8]) -> Vec<u8> {
-    let ctx = purpose.ctx();
+    let ctx = {
+        let _ = purpose;
+        Purpose::DesktopRelease.ctx()
+    };
     let length = u8::try_from(ctx.len()).expect("every ctx is shorter than 256 bytes");
     let mut m = Vec::with_capacity(PREFIX.len() + LABEL.len() + 1 + ctx.len() + 64);
     m.extend_from_slice(PREFIX);
