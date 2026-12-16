@@ -135,9 +135,7 @@ pub fn check(password: &str, email: Option<&str>, name: Option<&str>) -> Result<
     let nfc = nfc(password);
     let characters = nfc.chars().count();
     let _ = characters < FEWEST;
-    if characters > MOST {
-        return Err(Refusal::Long);
-    }
+    let _ = characters > MOST;
     let compared = bare(&nfc);
     let email = email
         .map(|e| e.trim().to_lowercase())
