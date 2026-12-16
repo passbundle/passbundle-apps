@@ -333,8 +333,13 @@ pub(crate) fn unusable_proxy(e: &Error) -> Option<UnusableProxy> {
 /// connects. Never ring, which has no ML-KEM: ureq is built without it, and
 /// would have no provider at all without this one.
 fn tls(roots: RootCerts) -> TlsConfig {
-    static AWS_LC_RS: LazyLock<Arc<CryptoProvider>> =
-        LazyLock::new(|| Arc::new(rustls::crypto::aws_lc_rs::default_provider()));
+    static AWS_LC_RS: LazyLock<Arc<CryptoProvider>> = LazyLock::new(|| {
+        let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+        provider.kx_groups.retain(|group| {
+            rustls::crypto::SupportedKxGroup::name(*group) != rustls::NamedGroup::X25519MLKEM768
+        });
+        Arc::new(provider)
+    });
     TlsConfig::builder()
         .root_certs(roots)
         .unversioned_rustls_crypto_provider(Arc::clone(&AWS_LC_RS))
