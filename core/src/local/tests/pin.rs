@@ -345,8 +345,8 @@ fn deleting_takes_the_pin_with_the_folder_and_restoring_as_its_own_has_none_whil
     let folder = FolderId::parse(&id).unwrap();
     assert!(pin_file(&sandbox, &folder).is_some());
 
-    // "Replace": refused unless the backup has this vault's key, so the
-    // PIN still opens it, and stays.
+    // "Replace" with a backup under this vault's master password: the PIN
+    // still opens it, and stays.
     accounts
         .restore_open(&backup, &typed("decomposed"))
         .unwrap();
@@ -379,6 +379,55 @@ fn deleting_takes_the_pin_with_the_folder_and_restoring_as_its_own_has_none_whil
     let vault = accounts.local(&own).unwrap();
     vault.set_pin(&*secrets, &typed("composed"), PIN).unwrap();
     assert_eq!(remembered(&sandbox, &own_folder)["passed"], 0);
+}
+
+/// "Replace" with a backup from before a new master password (D45): the PIN
+/// and the biometric key opened the vault that was here, so both go and the
+/// check starts again, as after a new master password; then a PIN can be set
+/// with the backup's, and opens it.
+#[test]
+fn replace_under_another_master_password_removes_both_and_starts_the_check_again() {
+    let sandbox = Sandbox::new();
+    let secrets: Arc<MemorySecretStore> = Arc::new(MemorySecretStore::default());
+    let mut accounts = Accounts::open(&sandbox.app(), secrets.clone());
+    let id = accounts.make_local(&typed("composed"), "Mine").unwrap();
+    let backup = sandbox.outside().join("Mine.pbvault");
+    let vault = accounts.local(&id).unwrap();
+    vault.back_up(&backup, false).unwrap();
+    vault
+        .change_password(&typed("composed"), NEW_COMPOSED.as_bytes())
+        .unwrap();
+    let _ = vault.take_stale_biometric();
+    vault
+        .set_pin(&*secrets, NEW_COMPOSED.as_bytes(), PIN)
+        .unwrap();
+    let folder = FolderId::parse(&id).unwrap();
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(4 * 24 * 60 * 60);
+    vault.remembered_after_master_password(later).unwrap();
+    assert_eq!(remembered(&sandbox, &folder)["passed"], 1);
+    accounts.lock(&id);
+
+    let local = Local::in_app_folder(&sandbox.app());
+    let mut vault = LocalVault::locked(&local, folder.clone());
+    let opened = Backup::open(&backup, &typed("decomposed")).unwrap();
+    vault.replace_with(&opened).unwrap();
+    assert!(vault.is_unlocked());
+    assert!(pin_file(&sandbox, &folder).is_none());
+    assert_eq!(vault.pin_status(&*secrets), PinStatus::Off);
+    assert!(vault.take_stale_biometric());
+    assert_eq!(remembered(&sandbox, &folder)["passed"], 0);
+    vault.set_pin(&*secrets, &typed("composed"), PIN).unwrap();
+    vault.lock();
+    vault.unlock_with_pin(&*secrets, PIN).unwrap();
+
+    // Through the bridge's path, with the same backup again: under the same
+    // master password now, so the PIN stays.
+    accounts.restore_open(&backup, &typed("composed")).unwrap();
+    assert_eq!(accounts.restore(&id).unwrap(), id);
+    let vault = accounts.local(&id).unwrap();
+    assert_eq!(vault.pin_status(&*secrets), PinStatus::On);
+    vault.lock();
+    vault.unlock_with_pin(&*secrets, PIN).unwrap();
 }
 
 #[test]

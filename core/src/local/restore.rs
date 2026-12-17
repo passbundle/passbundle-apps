@@ -2,13 +2,16 @@
 //! the core (piece 5)"): read and checked as "Opening one, in order" says,
 //! opened with its own master password, then made a vault of its own under
 //! a new id here, or put in place of the vault here that's a copy of it,
-//! which is kept as a previous copy. Nothing about the file or its keys
-//! changes: a vault restored as its own is the backup's own bytes, and one
-//! that replaces another is a save under the backup's own keys.
+//! which is kept as a previous copy and, whatever its master password, under
+//! a name of its own that nothing cleans up (D45, `replaced-<when>`). Nothing
+//! about the file or its keys changes: a vault restored as its own is the
+//! backup's own bytes, and one that replaces another is a save under the
+//! backup's own keys.
 
 use std::fs::{File, OpenOptions};
 use std::io::{Seek, SeekFrom};
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use zeroize::Zeroizing;
 
@@ -16,10 +19,10 @@ use super::backups::{listed_files, same_bytes};
 use super::disk::{self, Folder, Kind};
 use super::folders::{
     keep_damaged, look_at_names, newest_whole, FolderId, KeepError, Local, KEEPING, LOCK, PARTIAL,
-    PREVIOUS, VAULT,
+    PREVIOUS, REPLACED, VAULT,
 };
 use super::read::{read_header, Checked, Opened};
-use super::saving::{keep_old, mac_of, may_take_lock, write_new, Kept};
+use super::saving::{keep_old, mac_of, may_take_lock, second_name, write_new, Kept};
 use super::{Body, FileError, Header, LocalError, MasterPassword, MAC};
 use crate::crypto::SymmetricKey;
 
@@ -43,9 +46,34 @@ pub enum RestoreError {
     Here,
     /// The vault it was to replace isn't a copy of it.
     NotACopy,
-    /// The vault here, or a copy of it in its folder, has another master
-    /// password than the backup, so replacing it would lose that copy.
-    OtherPassword,
+}
+
+/// A vault replaced with a backup (`Local::replace`): open, under the
+/// backup's keys.
+pub struct Replaced {
+    pub kept: Kept,
+    pub body: Body,
+    /// The name the vault that was here is kept under in its folder
+    /// (`replaced-<when>`), which nothing but deleting the vault removes.
+    pub kept_as: String,
+    /// The vault that was here had another master password than the
+    /// backup: the vault now opens with the backup's, and what opened the
+    /// one before (a PIN, biometrics) doesn't open it.
+    pub other_password: bool,
+    /// The disk confirmed the new `vault` (step 13). When it didn't, it's
+    /// in place all the same, but if the power goes the vault that was here
+    /// may come back.
+    pub confirmed: bool,
+}
+
+/// Whether a backup may replace the vault in a folder, and how.
+pub(super) struct Replaceable {
+    /// The most times the vault here, a previous copy of it, or the backup
+    /// was saved: the replace is saved one more than that.
+    most: u64,
+    /// The vault here, as the restore page showed it, has another master
+    /// password than the backup.
+    pub(super) other_password: bool,
 }
 
 /// A backup to restore: its file, whole, opened with its master password.
@@ -220,18 +248,18 @@ fn identity_in(folder: &Folder) -> Option<Header> {
 }
 
 /// Whether `backup` may replace the vault in `folder`: it's a copy of it
-/// (`identity_in`'s `vaultId` is the backup's), and nothing there is under
-/// another master password. Opening a vault deletes each previous copy
-/// whose `key` isn't its own ("Copies a stopped new password left"), so
-/// after a replace that would delete the vault here, which "Replace" keeps;
-/// so `vault` and each previous copy, as far as their headers read, must
-/// have the backup's `key`. Gives the most times any of them, or the
-/// backup, was saved.
-fn replaceable(folder: &Folder, backup: &Backup) -> Result<u64, LocalError> {
+/// (`identity_in`'s `vaultId` is the backup's), under any master password
+/// (D45). Opening a vault deletes each previous copy whose `key` isn't its
+/// own ("Copies a stopped new password left"), so the vault here is also
+/// kept under a name of its own that nothing cleans up (`keep_replaced`).
+/// Gives the most times any of them, or the backup, was saved, and whether
+/// the vault here has another master password than the backup.
+fn replaceable(folder: &Folder, backup: &Backup) -> Result<Replaceable, LocalError> {
     let ours = identity_in(folder).ok_or(LocalError::Restore(RestoreError::NotACopy))?;
     if ours.vault_id() != backup.vault_id() {
         return Err(LocalError::Restore(RestoreError::NotACopy));
     }
+    let other_password = ours.key != *backup.opened.vault.wrapped_key();
     let mut most = backup.saved();
     for name in std::iter::once(&VAULT).chain(&PREVIOUS) {
         if folder.kind(name).map_err(KeepError::from)? != Kind::File {
@@ -240,13 +268,73 @@ fn replaceable(folder: &Folder, backup: &Backup) -> Result<u64, LocalError> {
         let Ok(there) = read_header(folder.read(name).map_err(KeepError::from)?) else {
             continue;
         };
-        if there.header.key != *backup.opened.vault.wrapped_key() {
-            return Err(LocalError::Restore(RestoreError::OtherPassword));
-        }
         most = most.max(there.header.saved);
     }
-    Ok(most)
+    Ok(Replaceable {
+        most,
+        other_password,
+    })
 }
+
+/// The first name that's free for the vault a replace keeps, from when it's
+/// replaced, in UTC: `replaced-2026-12-15-143005`, then `-2` and on for
+/// another in the same second. It says what the file is and when, and
+/// nothing a file says is in it.
+fn replaced_name(folder: &Folder, now: SystemTime) -> Result<String, KeepError> {
+    let since = now.duration_since(UNIX_EPOCH).unwrap_or_default();
+    let at = crate::vault::iso8601(since.as_secs(), 0);
+    // "2026-12-15T14:30:05.000Z"
+    let base = format!(
+        "{REPLACED}{}-{}{}{}",
+        &at[..10],
+        &at[11..13],
+        &at[14..16],
+        &at[17..19]
+    );
+    std::iter::once(base.clone())
+        .chain((2..=MOST_REPLACED).map(|n| format!("{base}-{n}")))
+        .find(|name| matches!(folder.kind(name), Ok(Kind::Missing)))
+        .ok_or(KeepError::Io(std::io::ErrorKind::AlreadyExists))
+}
+
+/// The most replaces kept from one second.
+const MOST_REPLACED: u32 = 99;
+
+/// The vault here kept under a name of its own before a replace changes
+/// anything (D45): `from` (`vault` where it's whole, else the newest whole
+/// previous copy, what the restore page showed) given a second name as
+/// `replaced.partial`, by a hard link or a flushed copy, then renamed to its
+/// name, never over a file, and the folder flushed. So a stop partway
+/// leaves `replaced.partial` (which the next replace deletes first), never
+/// part of a copy under a name nothing cleans up. No save, no opening, no
+/// choosing a previous copy, and no restore removes or renames it: only
+/// deleting the vault, with its folder. Gives its name.
+fn keep_replaced(folder: &Folder, from: &str, now: SystemTime) -> Result<String, KeepError> {
+    match folder.kind(REPLACING)? {
+        Kind::Missing => {}
+        Kind::File => folder.remove(REPLACING)?,
+        Kind::Folder | Kind::Other => return Err(KeepError::NotOurs),
+    }
+    let name = replaced_name(folder, now)?;
+    let made = second_name(folder, from, REPLACING).and_then(|()| {
+        if folder.kind(&name)? != Kind::Missing {
+            return Err(KeepError::Io(std::io::ErrorKind::AlreadyExists));
+        }
+        folder.rename(REPLACING, &name)?;
+        Ok(())
+    });
+    if let Err(error) = made {
+        if !matches!(error, KeepError::NotOurs) {
+            let _ = folder.remove(REPLACING);
+        }
+        return Err(error);
+    }
+    folder.flush(Some(&name))?;
+    Ok(name)
+}
+
+/// A replaced vault's second name, on its way to its own (`keep_replaced`).
+const REPLACING: &str = "replaced.partial";
 
 impl Local {
     /// What the vault in `id`'s folder says it is (`identity_in`), without
@@ -256,10 +344,14 @@ impl Local {
     }
 
     /// Whether `backup` may replace the vault in `id`'s folder now
-    /// (`replaceable`). Nothing changes; `replace` asks again under the
-    /// vault's lock.
-    pub(super) fn may_replace(&self, id: &FolderId, backup: &Backup) -> Result<(), LocalError> {
-        replaceable(&self.vault_folder(id, false)?, backup).map(|_| ())
+    /// (`replaceable`), and whether that vault has another master password.
+    /// Nothing changes; `replace` asks again under the vault's lock.
+    pub(super) fn may_replace(
+        &self,
+        id: &FolderId,
+        backup: &Backup,
+    ) -> Result<Replaceable, LocalError> {
+        replaceable(&self.vault_folder(id, false)?, backup)
     }
 
     /// Restores `backup` as a vault of its own, as making a vault makes one
@@ -283,16 +375,25 @@ impl Local {
     /// Replaces the vault in `id`'s folder with `backup`, a copy of it,
     /// under its lock: the backup's body is that vault's next save, under
     /// the backup's own keys, one more than the most the vault here, its
-    /// previous copies, or the backup was saved. It's a save's steps 3 and
-    /// 6 to 13, the vault here kept as `previous-1` (the others moved
-    /// along) where it's whole, or as `damaged-<n>` where it isn't, so it
-    /// never pushes a whole copy out. Nothing is deleted. Gives the vault,
-    /// open, with its body.
-    pub(super) fn replace(
+    /// previous copies, or the backup was saved. First the vault here (as
+    /// the restore page showed it) is kept under a name of its own that
+    /// nothing cleans up (`keep_replaced`, D45), whatever its master
+    /// password. Then it's a save's steps 3 and 6 to 13, the vault here
+    /// kept as `previous-1` (the others moved along) where it's whole, or as
+    /// `damaged-<n>` where it isn't, so it never pushes a whole copy out.
+    /// Nothing is deleted. Gives the vault, open, with its body, and
+    /// whether the disk confirmed it (`Replaced::confirmed`).
+    pub(super) fn replace(&self, id: &FolderId, backup: &Backup) -> Result<Replaced, LocalError> {
+        self.replace_at(id, backup, SystemTime::now())
+    }
+
+    /// `replace`, at a given time (tests).
+    pub(super) fn replace_at(
         &self,
         id: &FolderId,
         backup: &Backup,
-    ) -> Result<(Kept, Body), LocalError> {
+        now: SystemTime,
+    ) -> Result<Replaced, LocalError> {
         let body = backup.body()?;
         // 1 to 3.
         let folder = self.vault_folder(id, true)?;
@@ -302,7 +403,10 @@ impl Local {
             .map_err(KeepError::from)?
             .ok_or(KeepError::Busy)?;
         look_at_names(&folder, true)?;
-        let most = replaceable(&folder, backup)?;
+        let Replaceable {
+            most,
+            other_password,
+        } = replaceable(&folder, backup)?;
         // Whether the vault here is whole: a file that can't be read now is
         // an error, never taken for a damaged one.
         let here = match folder.kind(VAULT).map_err(KeepError::from)? {
@@ -313,6 +417,17 @@ impl Local {
                 Err(_) => Some(false),
             },
         };
+        // D45: the vault here, as the restore page showed it, kept under a
+        // name of its own before anything changes. A replace that stops or
+        // fails after this leaves it beside the vault it didn't replace: a
+        // copy of that vault, kept like any other.
+        let shown = match here {
+            Some(true) => VAULT,
+            _ => newest_whole(&folder)
+                .map(|copy| copy.copy.name())
+                .ok_or(LocalError::Restore(RestoreError::NotACopy))?,
+        };
+        let kept_as = keep_replaced(&folder, shown, now)?;
         // 5: the next save after the most there's been.
         let saved = backup
             .opened
@@ -343,10 +458,9 @@ impl Local {
                 return Err(KeepError::from(error).into());
             }
         }
-        // 13.
-        folder
-            .flush(Some(VAULT))
-            .map_err(|_| KeepError::NotConfirmed)?;
+        // 13. Not confirmed, it's in place all the same: the caller says so,
+        // and knows here, under the lock, which master password it has.
+        let confirmed = folder.flush(Some(VAULT)).is_ok();
         let kept = Kept {
             local: self.clone(),
             id: id.clone(),
@@ -354,6 +468,12 @@ impl Local {
             mac: new_mac,
             unconfirmed: None,
         };
-        Ok((kept, body))
+        Ok(Replaced {
+            kept,
+            body,
+            kept_as,
+            other_password,
+            confirmed,
+        })
     }
 }
