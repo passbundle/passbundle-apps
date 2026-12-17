@@ -24,8 +24,10 @@ fn main() {
             .to_owned()
     };
 
-    // The public half of the offline update key, in minisign's format. Without
-    // it the build can't update itself, which is right for local builds. The
+    // The public half of the offline update key: a composite ML-DSA-87 and
+    // ECDSA P-384 public key (RFC 10073), its standard base64 on one line, as
+    // the meta repo's tools/release-signing prints it. Without it the build
+    // can't update itself, which is right for local builds. The
     // update site is the brand's. A test build (the test-update feature, which
     // release builds refuse) takes both from its environment instead, for the
     // update task's end-to-end test: a throwaway key, and a stand-in for the
