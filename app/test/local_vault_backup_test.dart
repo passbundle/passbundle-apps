@@ -469,13 +469,10 @@ void main() {
             matching: find.byType(Scrollable),
           )
           .first;
-      // A phone's Settings are long: this vault's group comes last.
-      await tester.scrollUntilVisible(
-        tile,
-        100,
-        scrollable: scroll,
-        maxScrolls: 200,
-      );
+      await tester.scrollUntilVisible(tile, 100, scrollable: scroll);
+      // It stops once the row is built, which can be just below the screen,
+      // and jumps to it: the next frame lays it out where it shows.
+      await tester.pumpAndSettle();
       expect(find.text(neverBackedUp), findsOneWidget);
       List<FileSystemEntity> leftHere() =>
           Directory('${phone.exports.path}/export').listSync();
@@ -1300,7 +1297,6 @@ void main() {
       await tester.tap(find.text('Settings'));
       await tester.pumpAndSettle();
       final tile = find.byKey(const ValueKey('settings-backup'));
-      // A phone's Settings are long: this vault's group comes last.
       await tester.scrollUntilVisible(
         tile,
         100,
@@ -1310,8 +1306,10 @@ void main() {
               matching: find.byType(Scrollable),
             )
             .first,
-        maxScrolls: 200,
       );
+      // It stops once the row is built, which can be just below the screen,
+      // and jumps to it: the next frame lays it out where it shows.
+      await tester.pumpAndSettle();
       File('$dir/local.json').writeAsStringSync('[]');
       await tester.tap(tile);
       await pumpUntil(tester, find.text('$handedOnWords $notNoted'));
