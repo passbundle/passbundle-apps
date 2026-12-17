@@ -6,8 +6,9 @@
 // there; a phone's way, counted once its picker kept it, its copy gone either
 // way; the reminder, "Not now", and Settings' last backup; restoring a
 // damaged file, with a wrong password, one this device has never seen, one
-// restored as its own vault and listed, one replacing the vault here, the
-// refusal under another master password (D45), a sixth, and leaving at each
+// restored as its own vault and listed, one replacing the vault here, one
+// replacing it under another master password, the vault here kept under a
+// name of its own and its PIN turned off (D45), a sixth, and leaving at each
 // step letting it go; restoring offered or not by the managed setting; a new
 // master password; All accounts with an account and a local vault; a new
 // item asking where; and a vault that doesn't open offering a restore. Then
@@ -55,8 +56,6 @@ const notWhole =
 const wrongForBackup = 'That master password doesn\'t open this backup.';
 const neverSeen =
     'Only open a vault you made. PassBundle will offer its logins on the sites they name.';
-const anotherPassword =
-    'The vault on this device has another master password than this backup, so PassBundle can\'t replace it with this backup yet. Nothing changed.';
 const sixth =
     'PassBundle keeps up to 5 accounts and vaults on this device. Delete a vault or sign out of an account to add another.';
 const nothingHeld = 'Choose a backup and type its master password first.';
@@ -631,6 +630,9 @@ void main() {
       );
       expect(find.text(neverSeen), findsNothing);
       expect(find.byKey(const ValueKey('restore-own')), findsNothing);
+      // What Replace keeps (D45); the same master password, so nothing more.
+      expect(find.text(replaceKeeps), findsOneWidget);
+      expect(find.text(replaceOtherPassword), findsNothing);
       await tester.tap(find.byKey(const ValueKey('restore-replace')));
       await pumpUntil(tester, find.byType(VaultScreen));
       expect(Core.account, restored);
@@ -641,9 +643,13 @@ void main() {
   );
 
   testWidgets(
-    'a new master password: its sentence first, the current one typed again, the new one checked by the core; then the vault opens only with the new one, and an older backup can\'t replace it (D45)',
+    'a new master password: its sentence first, the current one typed again, the new one checked by the core; then the vault opens only with the new one, and an older backup replaces it, keeping it under a name of its own and turning its PIN off (D45)',
     (tester) async {
       wide(tester);
+      // The core's test store stands in for a device that can keep a PIN,
+      // set before the core opens: its store is made then.
+      Core().useDeviceSeal(true);
+      addTearDown(() => Core().useDeviceSeal(false));
       final dir = openEmpty();
       recordNetwork();
       final id = await vaultWith(tester, items: ['Mail']);
@@ -706,8 +712,16 @@ void main() {
         isTrue,
       );
 
-      // The backup from before: shown beside it, but not Replace, in the
-      // core's words (D45), and nothing else built for it.
+      // A PIN for it, set with the new one.
+      final pinned = await tester.runAsync(
+        () => Core.setPin(newDecomposed, '2580'),
+      );
+      expect(pinned!.ok, isTrue, reason: pinned.error);
+      expect(File('$dir/local/$id/pin.json').existsSync(), isTrue);
+      final newer = vaultFile(dir, id);
+
+      // The backup from before: shown beside it, with Replace, which keeps
+      // the vault here under a name of its own and says what changes (D45).
       await tester.pump(const Duration(seconds: 2));
       await tester.pump();
       await dismissMessages(tester);
@@ -715,12 +729,37 @@ void main() {
       await pumpUntil(tester, find.byKey(const ValueKey('restore-choose')));
       await pickAndOpen(tester, '$out/Old.pbvault', composed);
       expect(find.text('This vault is on this device already.'), findsOneWidget);
-      expect(find.text(anotherPassword), findsOneWidget);
-      expect(find.byKey(const ValueKey('restore-replace')), findsNothing);
+      expect(find.text(replaceKeeps), findsOneWidget);
+      expect(find.text(replaceOtherPassword), findsOneWidget);
+      expect(find.byKey(const ValueKey('restore-why')), findsNothing);
       expect(find.byKey(const ValueKey('restore-own')), findsNothing);
       expect(find.text('Keep both'), findsNothing);
-      await tester.tap(find.byKey(const ValueKey('restore-cancel')));
+      await tester.tap(find.byKey(const ValueKey('restore-replace')));
       await pumpUntil(tester, find.byType(VaultScreen));
+      expect(Core.account, id);
+      expect(names(), ['Mail']);
+      // The vault that was here, byte for byte, under a name of its own in
+      // its folder; its PIN opened the newer master password, so it's off.
+      final kept = [
+        for (final file in Directory('$dir/local/$id').listSync())
+          if (file.uri.pathSegments.last.startsWith('replaced-'))
+            file.uri.pathSegments.last,
+      ];
+      expect(kept, hasLength(1));
+      expect(File('$dir/local/$id/${kept.single}').readAsBytesSync(), newer);
+      expect(File('$dir/local/$id/pin.json').existsSync(), isFalse);
+      final status = await tester.runAsync(() => Core.pinStatus(id));
+      expect(status!['status'], 'off');
+      // It opens with the backup's master password now, typed decomposed.
+      Core().lock(id);
+      expect(
+        (await tester.runAsync(() => Core.localOpen(newDecomposed)))!.ok,
+        isFalse,
+      );
+      expect(
+        (await tester.runAsync(() => Core.localOpen(decomposed)))!.ok,
+        isTrue,
+      );
       expect(recorded(), isEmpty);
     },
   );

@@ -1072,7 +1072,6 @@ impl fmt::Display for LocalError {
             LocalError::Restore(RestoreError::NothingOpen) => write!(f, "Choose a backup and type its master password first."),
             LocalError::Restore(RestoreError::Here) => write!(f, "This vault is on this device already. Replace the one here with it, or cancel."),
             LocalError::Restore(RestoreError::NotACopy) => write!(f, "That vault on this device isn't a copy of this backup, so it wasn't replaced."),
-            LocalError::Restore(RestoreError::OtherPassword) => write!(f, "The vault on this device has another master password than this backup, so PassBundle can't replace it with this backup yet. Nothing changed."),
             LocalError::NotTheSame => write!(f, "The two master passwords don't match."),
             LocalError::Name => write!(f, "A vault's name is at most 40 characters, with no tabs or line breaks."),
             LocalError::ListNotRead => write!(f, "PassBundle can't read its list of the vaults on this device, so it left the list as it is and didn't keep this."),

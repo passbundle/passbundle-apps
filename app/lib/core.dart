@@ -947,8 +947,8 @@ class Core {
   /// Opens the backup at [path] with its master password, as bytes, and
   /// holds it to restore: `{ok, name, items, attachments, missing,
   /// neverSeen, warning, here}` (`here`: the vault on this device that's a
-  /// copy of it, `{id, items, savesApart, mayReplace, why}`), or the core's
-  /// words with `tries`.
+  /// copy of it, `{id, items, savesApart, mayReplace, why, otherPassword}`),
+  /// or the core's words with `tries`.
   static Future<Answer> localRestoreOpen(String path, String password) =>
       _background(
         (c, _) => c._with(
