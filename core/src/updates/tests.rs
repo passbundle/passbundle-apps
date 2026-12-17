@@ -4,8 +4,7 @@
 //! tools/desktop-update-test.sh runs the real app through all of it).
 
 use super::*;
-use base64::Engine;
-use ed25519_dalek::{Signer, SigningKey};
+use passbundle_release_signature::{sign::KeyPair, Purpose};
 use std::sync::{Arc, MutexGuard};
 
 /// The updater keeps what the last check found for the whole process, as
@@ -100,7 +99,7 @@ struct Signed {
 /// A release signed with `key`; its manifest says the archive is `size`
 /// bytes (by default, what it is) with the SHA-256 of `hashed` (by default,
 /// the archive).
-fn signed(key: &SigningKey, version: &str, archive: Vec<u8>) -> Signed {
+fn signed(key: &KeyPair, version: &str, archive: Vec<u8>) -> Signed {
     signed_saying(
         key,
         version,
@@ -111,7 +110,7 @@ fn signed(key: &SigningKey, version: &str, archive: Vec<u8>) -> Signed {
 }
 
 fn signed_saying(
-    key: &SigningKey,
+    key: &KeyPair,
     version: &str,
     archive: Vec<u8>,
     size: u64,
@@ -129,9 +128,7 @@ fn signed_saying(
     })
     .to_string()
     .into_bytes();
-    let mut message = manifest::PREFIX.to_vec();
-    message.extend_from_slice(&manifest);
-    let signature = base64::engine::general_purpose::STANDARD.encode(key.sign(&message).to_bytes());
+    let signature = key.sign_file(Purpose::DesktopRelease, &manifest);
     Signed {
         tag,
         version: version.to_owned(),
@@ -172,13 +169,13 @@ fn stand_in(releases: &[&Signed], url: impl Fn(&str, &str, &str) -> String) -> S
                 { "name": name, "size": r.archive.len(), "browser_download_url": url(&base, &r.tag, &name),
                   "digest": format!("sha256:{}", manifest::hex(&Sha256::digest(&r.archive))) },
                 { "name": "manifest.json", "browser_download_url": url(&base, &r.tag, "manifest.json") },
-                { "name": "manifest.json.sig", "browser_download_url": url(&base, &r.tag, "manifest.json.sig") },
+                { "name": "manifest.json.csig", "browser_download_url": url(&base, &r.tag, "manifest.json.csig") },
             ],
         }));
         files.push((format!("{}/{name}", r.tag), r.archive.clone()));
         files.push((format!("{}/manifest.json", r.tag), r.manifest.clone()));
         files.push((
-            format!("{}/manifest.json.sig", r.tag),
+            format!("{}/manifest.json.csig", r.tag),
             r.signature.clone().into_bytes(),
         ));
     }
@@ -225,12 +222,12 @@ fn own_urls(base: &str, tag: &str, name: &str) -> String {
 
 /// An installed release at 0.1.4, alone in its folder, with the vault's
 /// folder elsewhere.
-fn context(base: &Path, stand: &Stand, key: &SigningKey) -> Context {
+fn context(base: &Path, stand: &Stand, key: &KeyPair) -> Context {
     let dir = base.join("PassBundle");
     release_folder(&dir, "0.1.4");
     Context {
         source: Source::test(&stand.base),
-        keys: vec![key.verifying_key().to_bytes()],
+        keys: vec![key.public_key().to_vec()],
         installed: Installed::at(&dir.join(bundle::program_name())),
         data_dir: base.join("data"),
         os: OS,
@@ -240,8 +237,8 @@ fn context(base: &Path, stand: &Stand, key: &SigningKey) -> Context {
     }
 }
 
-fn key() -> SigningKey {
-    SigningKey::from_bytes(&[42; 32])
+fn key() -> KeyPair {
+    KeyPair::from_seeds(&[42; 32], &[42; 48]).unwrap()
 }
 
 #[test]
@@ -284,7 +281,7 @@ fn nothing_newer_is_nothing_to_offer() {
 fn a_release_signed_with_another_key_is_refused() {
     let _one = one_at_a_time();
     let base = temp("other-key");
-    let theirs = SigningKey::from_bytes(&[7; 32]);
+    let theirs = KeyPair::from_seeds(&[7; 32], &[7; 48]).unwrap();
     let newer = signed(&theirs, "0.1.5", tarball("0.1.5"));
     let stand = stand_in(&[&newer], own_urls);
     let ctx = context(&base, &stand, &key());
@@ -411,8 +408,13 @@ fn a_download_that_isnt_what_the_manifest_says_is_refused_and_nothing_stays() {
             running_build: 4,
         };
         *lock(&OFFER) = Some(Offer {
-            release: manifest::read(&release.manifest, &release.signature, &ctx.keys, &expect)
-                .unwrap(),
+            release: manifest::read(
+                &release.manifest,
+                release.signature.as_bytes(),
+                &ctx.keys,
+                &expect,
+            )
+            .unwrap(),
             url: own_urls(
                 &stand.base,
                 &release.tag,
@@ -536,7 +538,7 @@ fn a_release_that_doesnt_check_out_doesnt_hide_the_ones_behind_it() {
     let _one = one_at_a_time();
     let base = temp("bogus");
     let key = key();
-    let theirs = SigningKey::from_bytes(&[7; 32]);
+    let theirs = KeyPair::from_seeds(&[7; 32], &[7; 48]).unwrap();
     // The newest, made up (signed with another key), above a real one.
     let bogus = signed(&theirs, "0.1.99", tarball("0.1.99"));
     let real = signed(&key, "0.1.5", tarball("0.1.5"));

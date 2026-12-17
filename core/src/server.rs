@@ -1695,6 +1695,30 @@ impl Server {
         )))
     }
 
+    /// Changes the person's own "Ask again before signing in with a passkey"
+    /// (passkey_ask_again.rs; `PUT /api/keykeeper/accounts/passkey-ask-again`),
+    /// with their master password's hash, as the server asks before such a
+    /// change (the meta repo's DESIGN.md, "Confirming sensitive changes").
+    /// Their chosen sites come encrypted with their account's key.
+    pub fn set_passkey_ask_again(
+        &self,
+        session: &mut Session,
+        mode: &str,
+        encrypted_sites: Option<&str>,
+        master_password_hash: &str,
+    ) -> Result<Value> {
+        self.call(
+            session,
+            "PUT",
+            "/api/keykeeper/accounts/passkey-ask-again",
+            Some(json!({
+                "mode": mode,
+                "encryptedSites": encrypted_sites,
+                "masterPasswordHash": master_password_hash,
+            })),
+        )
+    }
+
     /// "Not now", to either nudge about two-step login: the server hides
     /// both for 90 days, on every device.
     pub fn dismiss_two_step_nudge(&self, session: &mut Session) -> Result<()> {
