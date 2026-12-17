@@ -373,15 +373,14 @@ pub fn fetch_all(asker: &Asker, sites: &[Site]) -> Vec<(String, Fetched)> {
     let found = Mutex::new(Vec::with_capacity(sites.len()));
     std::thread::scope(|scope| {
         for _ in 0..AT_A_TIME.min(sites.len()) {
-            scope.spawn(|| loop {
-                let Some(site) = sites.get(next.fetch_add(1, Ordering::SeqCst)) else {
-                    break;
-                };
-                let fetched = asker.fetch(site);
-                found
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .push((site.host.clone(), fetched));
+            scope.spawn(|| {
+                while let Some(site) = sites.get(next.fetch_add(1, Ordering::SeqCst)) {
+                    let fetched = asker.fetch(site);
+                    found
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .push((site.host.clone(), fetched));
+                }
             });
         }
     });

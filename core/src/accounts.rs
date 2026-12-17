@@ -1781,8 +1781,7 @@ impl Accounts {
         let device = self.device.local_icons().on;
         self.locals
             .iter()
-            .find(|v| v.id().as_str() == id)
-            .is_some_and(|v| v.icon_setting().on(device))
+            .any(|v| v.id().as_str() == id && v.icon_setting().on(device))
     }
 
     /// How the app looks on this device, for every account.
