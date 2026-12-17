@@ -95,7 +95,17 @@ sha2 = "0.10"
 # one could also look up or connect somewhere the recorder doesn't see, so
 # take one only with tests/network.rs and tests/network_proxy.rs passing,
 # after reading what changed in its agent.rs, pool.rs, run.rs, and transport/.
-ureq = { version = "=3.4.2", default-features = false, features = ["rustls", "platform-verifier", "json"] }
+# Its TLS is rustls without ring: net.rs gives every client aws-lc-rs (below),
+# through TlsConfig's unversioned_rustls_crypto_provider, which the pin covers
+# too. "rustls" with "_ring" taken out: the same roots and verifier as before.
+ureq = { version = "=3.4.2", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "platform-verifier", "json"] }
+# TLS for every client net.rs makes, with aws-lc-rs: its key agreement offers
+# X25519MLKEM768 first (post-quantum, with X25519) and falls back where a
+# server doesn't take it (meta DESIGN.md, "Quantum-safe encryption", "TLS").
+# 0.23.48 or later: from then the hybrid comes first whatever the features.
+# aws-lc-rs builds C code: it needs a C compiler on every platform, and on
+# Windows NASM or its prebuilt objects, which rustls's aws-lc-rs feature turns on.
+rustls = { version = "0.23.48", default-features = false, features = ["aws-lc-rs", "prefer-post-quantum", "std", "tls12"] }
 uuid = { version = "1", features = ["v4"] }
 zeroize = { version = "1", features = ["derive"] }
 # Zips, read in memory: 1Password's .1pux export (src/import/one_password.rs)

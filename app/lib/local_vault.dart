@@ -1856,6 +1856,9 @@ class _RestoreScreenState extends State<RestoreScreen> {
 
   /// A vault here is a copy of it: both, with their counts and how many
   /// saves apart, and "Replace" where the core allows it, else its words.
+  /// Replacing keeps the vault here in its folder, under a name that says
+  /// when, whatever its master password (D45); under another one, the
+  /// vault then opens with the backup's, and its PIN and biometrics go.
   /// There's no "Keep both".
   List<Widget> beside(
     BuildContext context,
@@ -1890,10 +1893,18 @@ class _RestoreScreenState extends State<RestoreScreen> {
       const SizedBox(height: 16),
       if (here['mayReplace'] == true) ...[
         Text(
-          'Replacing keeps the vault on this device as an earlier copy in '
-          'its folder.',
+          replaceKeeps,
+          key: const ValueKey('restore-replace-keeps'),
           style: muted,
         ),
+        if (here['otherPassword'] == true) ...[
+          const SizedBox(height: 4),
+          Text(
+            replaceOtherPassword,
+            key: const ValueKey('restore-other-password'),
+            style: muted,
+          ),
+        ],
         const SizedBox(height: 8),
         if (errorText != null) ...[errorText, const SizedBox(height: 8)],
         WorkingButton(
@@ -1903,8 +1914,7 @@ class _RestoreScreenState extends State<RestoreScreen> {
           onPressed: () => restore(id),
         ),
       ] else
-        // Why not, in the core's words (D45: a backup from before a new
-        // master password), in its place.
+        // Why not, in the core's words, in its place.
         Text(
           here['why'] as String? ?? '',
           key: const ValueKey('restore-why'),
@@ -1927,6 +1937,20 @@ class _RestoreScreenState extends State<RestoreScreen> {
 
 /// "1 item", "12 items".
 String _count(int n) => n == 1 ? '1 item' : '$n items';
+
+/// Above "Replace" (D45): what it keeps.
+const replaceKeeps =
+    'Replacing keeps the vault that\'s on this device now, in its folder, as '
+    'a file named for when it was replaced. Only deleting this vault deletes '
+    'that file.';
+
+/// Above "Replace", for a backup with another master password than the
+/// vault here (D45).
+const replaceOtherPassword =
+    'This backup has another master password than the vault on this device. '
+    'Once it\'s replaced, the vault opens with this backup\'s master '
+    'password, and a PIN or biometrics set up for it is turned off, as after '
+    'a new master password.';
 
 /// A new master password for the local vault [id], called [name] (DESIGN.md
 /// in the meta repo, "The screens (piece 7)", "A local vault's Settings"):

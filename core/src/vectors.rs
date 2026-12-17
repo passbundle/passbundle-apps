@@ -41,7 +41,8 @@ fn prelogin(v: &Value) -> Prelogin {
 fn derives_the_master_key_login_hash_and_stretched_key_with_each_kdf() {
     let v = vectors();
     let account = &v["account"];
-    for name in ["pbkdf2", "argon2id"] {
+    // signUp: a new account's settings (DESIGN.md, "Password KDFs").
+    for name in ["pbkdf2", "argon2id", "signUp"] {
         let a = &account[name];
         let kdf = Kdf::from_prelogin(&prelogin(&a["prelogin"])).unwrap();
         // As typed: the core trims and lowercases the email itself.
@@ -762,6 +763,68 @@ fn a_new_account_is_made_as_the_vectors_say() {
         ),
         (Some(1), Some(3), Some(64), Some(4))
     );
+}
+
+/// A new account's settings (DESIGN.md, "Password KDFs"): the core makes
+/// every new account with Argon2id at 64 MiB, 6 passes, 4 lanes, the
+/// vectors' sign-up, and from the vectors' password, keys, and IVs it makes
+/// exactly the account they have there, which upstream's crypto opens
+/// (docs/vectors/check-core-vectors.mjs).
+#[test]
+fn a_new_account_is_made_with_the_vectors_sign_up_settings() {
+    use crate::signup::{NewAccount, KDF};
+    let v = vectors();
+    let account = &v["account"];
+    let sign_up = &account["signUp"];
+    assert_eq!(
+        KDF,
+        Kdf::Argon2id {
+            iterations: 6,
+            memory_mib: 64,
+            parallelism: 4
+        }
+    );
+    assert_eq!(
+        Kdf::from_prelogin(&prelogin(&sign_up["prelogin"])).unwrap(),
+        KDF
+    );
+    let user_key = key(&v["keys"]["userKey"]);
+    let private = PrivateKey::from_pkcs8_der(&b64(&v["keys"]["privateKey"])).unwrap();
+    // The private key's IV, as the vectors' first account has it.
+    let private_iv: [u8; 16] = std::array::from_fn(|i| 0xa0 + i as u8);
+    let made = NewAccount::with(
+        account["emailAsTyped"].as_str().unwrap(),
+        None,
+        account["password"].as_str().unwrap(),
+        None,
+        &KDF,
+        &user_key,
+        &private,
+        Some((iv(&sign_up["userKeyIv"]), private_iv)),
+    )
+    .unwrap();
+    assert_eq!(made.kdf, KDF);
+    assert_eq!(*made.login_hash, sign_up["loginHash"].as_str().unwrap());
+    assert_eq!(
+        made.user_key.to_string(),
+        sign_up["protectedUserKey"].as_str().unwrap()
+    );
+    assert_eq!(
+        made.private_key.to_string(),
+        v["keys"]["encryptedPrivateKey"].as_str().unwrap()
+    );
+    let body = made.finish_body("token");
+    assert_eq!(
+        (
+            body["kdf"].as_u64(),
+            body["kdfIterations"].as_u64(),
+            body["kdfMemory"].as_u64(),
+            body["kdfParallelism"].as_u64()
+        ),
+        (Some(1), Some(6), Some(64), Some(4))
+    );
+    assert_eq!(body["userSymmetricKey"], sign_up["protectedUserKey"]);
+    assert_eq!(body["masterPasswordHash"], sign_up["loginHash"]);
 }
 
 fn to_encrypt(plain: &[u8]) -> FileToEncrypt {
