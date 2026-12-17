@@ -27,6 +27,10 @@ pub(super) const LOCK: &str = "lock";
 /// A damaged `vault`, kept when a previous copy is chosen: `damaged-1` and
 /// on, never written over.
 const DAMAGED: &str = "damaged-";
+/// The vault a backup replaced, kept by "Replace" under a name that says
+/// when (restore.rs, `replaced-2026-12-15-143005`; D45): never written over,
+/// and removed only with the vault's folder.
+pub(super) const REPLACED: &str = "replaced-";
 const MOST_DAMAGED: u32 = 99;
 
 /// The longest a save waits for another to let go of the lock.

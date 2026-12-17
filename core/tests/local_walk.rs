@@ -1321,6 +1321,7 @@ fn every_call_on_a_local_vault_sends_nothing_and_each_refusal_says_so() {
     assert_eq!(shown["here"]["items"], 3);
     assert_eq!(shown["here"]["savesApart"], 0);
     assert_eq!(shown["here"]["mayReplace"], true);
+    assert_eq!(shown["here"]["otherPassword"], false);
     let beside = get("pb_local_restore beside");
     assert_eq!(
         (beside["ok"].clone(), beside["local"].clone()),

@@ -6645,7 +6645,8 @@ pub unsafe extern "C" fn pb_local_restore_check(path: *const c_char) -> *mut c_c
 /// the trash; `missing` is how many attachments it lists that aren't all in
 /// the file. `here` is the vault on this device that's a copy of it, or
 /// null: `{id, items (null if it can't be counted without its password),
-/// savesApart (more than 0 when the one here is newer), mayReplace, why}`.
+/// savesApart (more than 0 when the one here is newer), mayReplace, why,
+/// otherPassword (it has another master password than the backup, D45)}`.
 /// With none, `neverSeen` is true and `warning` has the words to show. A
 /// wrong password answers the words with `tries`. Nothing on the disk
 /// changes.
@@ -6671,6 +6672,7 @@ pub unsafe extern "C" fn pb_local_restore_open(
                         "savesApart": here.saves_apart,
                         "mayReplace": here.may_replace.is_ok(),
                         "why": here.may_replace.as_ref().err().map(ToString::to_string),
+                        "otherPassword": here.other_password,
                     })
                 });
                 let never_seen = here.is_none();
@@ -6693,8 +6695,11 @@ pub unsafe extern "C" fn pb_local_restore_open(
 /// Restores the backup `pb_local_restore_open` holds: with `id` empty, as a
 /// vault of its own under a new id here (refused while a vault here is a
 /// copy of it, or five accounts and vaults are here); otherwise in place of
-/// the vault here with that id, a copy of it, which is kept as a previous
-/// copy ("Replace"). `{ok, id}`, and it's open and the one shown, and one
+/// the vault here with that id, a copy of it under any master password,
+/// which is kept as a previous copy and under a name of its own in its
+/// folder, `replaced-<when>`, that nothing cleans up ("Replace", D45; where
+/// it had another master password, its PIN and biometrics go, as after a
+/// new one). `{ok, id}`, and it's open and the one shown, and one
 /// restored as its own is listed in `local.json` in the first color free,
 /// by the name `pb_local_restore_open` answered where a name given here may
 /// be that (else as "On this device"; piece 7); or the words, and the
