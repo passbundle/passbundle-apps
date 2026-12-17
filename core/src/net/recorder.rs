@@ -13,10 +13,11 @@
 //! every client `net.rs` makes has this module's resolver and connector from
 //! the start (`agent`), and each is the one a release uses, behind a check:
 //! ureq's own, or for site icons, the resolver that keeps only public
-//! addresses (net.rs, `PublicOnly`) over ureq's. A request's own settings (its timeouts, redirects, proxy, or TLS)
-//! can't replace either. Each connection is checked too, since ureq sends a
-//! request on one it kept without asking the connector, and through a proxy
-//! without asking the resolver either:
+//! addresses (net.rs, `PublicOnly`) over ureq's. A request's own settings
+//! (its timeouts, redirects, proxy, or TLS) can't replace either. Each
+//! connection is checked too, since ureq sends a request on one it kept
+//! without asking the connector, and through a proxy without asking the
+//! resolver either:
 //! - While a recorder is on, no kept connection is used again, so every
 //!   request makes its own, which is written down. One kept from before the
 //!   recorder started isn't used either, and the same goes for a client made

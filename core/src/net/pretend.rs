@@ -31,7 +31,12 @@ impl Pretend {
     pub(crate) fn new(names: &[(&str, &str)]) -> Pretend {
         let names = names
             .iter()
-            .map(|(name, address)| (name.to_ascii_lowercase(), address.parse().unwrap()))
+            .map(|(name, address)| {
+                (
+                    name.to_ascii_lowercase(),
+                    address.parse::<IpAddr>().unwrap(),
+                )
+            })
             .collect();
         Pretend {
             names: Arc::new(names),
