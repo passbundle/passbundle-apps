@@ -96,6 +96,13 @@ zeroize = { version = "1", features = ["derive"] }
 # encryption or other compression. flate2 also opens the Linux tarballs.
 flate2 = "1"
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+# Pictures for logins' icons (src/pictures.rs; the meta repo's DESIGN.md,
+# "Website icons for a local vault, and icons people pick (D44)"): an SVG
+# drawn, and PNG, JPEG, GIF, and WebP decoded, all in Rust, then drawn again
+# as a small PNG of our own. No text, so no fonts are loaded; no script
+# engine at all. roxmltree, which usvg reads SVG with, also checks an SVG's
+# size before it's drawn: the same version usvg uses.
+resvg = { version = "0.51", default-features = false, features = ["raster-images"] }
 # How strong a password is, by the same measure as the web vault's Health
 # reports and the extension (Dropbox's zxcvbn, ported; src/health.rs).
 zxcvbn = "3"

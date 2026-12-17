@@ -450,6 +450,7 @@ impl Probe {
             Purpose::Updates => super::updates(plain, 10),
             #[cfg(phone)]
             Purpose::Updates => unreachable!("phones' updaters are their own"),
+            Purpose::SiteIcons => super::site_icons(),
         })
     }
 

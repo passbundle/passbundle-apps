@@ -41,6 +41,10 @@ why = "Single sign-on on computers: a listener on 127.0.0.1 for the browser's an
 uses = ["std::net::IpAddr"]
 why = "Only reads IP addresses, to match websites."
 
+["core/src/site_icons.rs"]
+uses = ["std::net::IpAddr"]
+why = "Only reads IP addresses: a local vault asks a website whose host is one for its icon only when it's a public one. Its requests go through src/net.rs."
+
 ["core/src/security_key/webauthn.rs"]
 uses = ["std::net::Ipv4Addr"]
 why = "Only reads IP addresses, which can't be a security key's site."
@@ -105,6 +109,14 @@ why = "Tests: stand-ins for GitHub, on this computer."
 ["core/src/updates/tests.rs"]
 uses = ["tiny_http (tests)"]
 why = "Tests: a stand-in for GitHub, on this computer."
+
+["core/src/site_icons/tests.rs"]
+uses = ["std::net::TcpListener (tests)", "tiny_http (tests)"]
+why = "Tests: stand-ins for websites, one that takes a connection and never answers, and a port nothing listens on, all on this computer."
+
+["core/src/pictures/tests.rs"]
+uses = ["std::net::TcpListener (tests)"]
+why = "Tests: a port on this computer that an SVG points to, which drawing it must never reach."
 
 ["core/src/app.rs"]
 uses = ["tiny_http (tests)"]
@@ -193,6 +205,10 @@ why = "Tests on a phone: a server whose certificate must be refused, and what an
 ["app/test/sso_test.dart"]
 uses = ["HttpClient", "HttpServer"]
 why = "Tests: a stand-in for the server, and the browser's answer to the listener, on this computer."
+
+["app/test/vault_icons_test.dart"]
+uses = ["HttpServer"]
+why = "Tests: a stand-in website on this computer that a vault on this device asks for its icon, and a port an SVG points to, which must never be asked."
 
 ["app/android/autofilltest/src/main/kotlin/com/passbundle/autofilltest/WebSignInActivity.kt"]
 uses = ["WebView", "android.webkit"]

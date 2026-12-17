@@ -54,14 +54,19 @@ pub enum Purpose {
     /// and downloading it. The Mac's and Android's updaters are their own
     /// (Updater.swift, Updater.kt).
     Updates,
+    /// A website's own icon, from the website itself, for a local vault
+    /// whose icon setting is on (site_icons.rs): its home page, the icon it
+    /// declares, and `/favicon.ico`.
+    SiteIcons,
 }
 
 impl Purpose {
     /// Every purpose there is, for the tests.
-    pub const ALL: [Purpose; 3] = [
+    pub const ALL: [Purpose; 4] = [
         Purpose::AccountServer,
         Purpose::AssetLinks,
         Purpose::Updates,
+        Purpose::SiteIcons,
     ];
 }
 
@@ -359,6 +364,29 @@ pub(crate) fn asset_links() -> Client {
             // Not "PassBundle": a site whose file is fetched shouldn't learn
             // which password manager its visitor uses.
             .user_agent("assetlinks-fetcher")
+            .tls_config(
+                TlsConfig::builder()
+                    .root_certs(RootCerts::PlatformVerifier)
+                    .build(),
+            ),
+    )
+}
+
+/// For a local vault's website icons (site_icons.rs), from each website
+/// itself, over HTTPS or plain HTTP as its logins say. No redirect is
+/// followed here: site_icons.rs follows at most 3 itself, each checked. No
+/// cookies (the feature is off) and no `Referer` (ureq sends none), and a
+/// `User-Agent` that doesn't say PassBundle, so a site doesn't learn which
+/// password manager asked.
+pub(crate) fn site_icons() -> Client {
+    Client::new(
+        Purpose::SiteIcons,
+        Agent::config_builder()
+            .http_status_as_error(false)
+            .max_redirects(0)
+            .timeout_connect(Some(Duration::from_secs(5)))
+            .timeout_global(Some(Duration::from_secs(10)))
+            .user_agent(crate::site_icons::USER_AGENT)
             .tls_config(
                 TlsConfig::builder()
                     .root_certs(RootCerts::PlatformVerifier)
