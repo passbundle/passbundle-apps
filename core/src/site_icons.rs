@@ -8,15 +8,19 @@
 //! site's own registrable domain, or else `/favicon.ico`. Each request is a
 //! GET with no cookies, no `Referer`, no `Authorization`, and nothing that
 //! says PassBundle; at most 3 redirects, followed here, each in the same
-//! registrable domain and never from `https` to `http`; a host that's an IP
-//! address only when it's a public one. An icon is told by its bytes
-//! (pictures.rs), and only the PNG the core draws from it is kept.
+//! registrable domain and never from `https` to `http`; only to public
+//! addresses. An icon is told by its bytes (pictures.rs), and only the PNG
+//! the core draws from it is kept.
 //!
-//! Every request goes through net.rs, purpose `SiteIcons`.
+//! Every request goes through net.rs, purpose `SiteIcons`. A host is checked
+//! twice: as it's written, here (`host_allowed`), and by every address it is
+//! as the client looks it up, which is the only lookup the connection uses
+//! (net.rs, `PublicOnly`). Nothing is sent where a proxy would look the name
+//! up instead.
 
 use std::collections::BTreeMap;
 use std::io::Read;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
@@ -66,13 +70,18 @@ impl Site {
     }
 }
 
-/// Whether an IP address is a public one: not this device, a private
-/// network, link-local, the shared range (100.64.0.0/10), unspecified,
-/// multicast, or broadcast.
+/// Whether an IP address is a public one, which a site's icon may be asked
+/// of. Not: this device, a private network (10/8, 172.16/12, 192.168/16,
+/// fc00::/7, and the old site-local fec0::/10), link-local, the shared
+/// range (100.64/10), unspecified, multicast, broadcast, reserved (0/8,
+/// 240/4), IETF protocol assignments (192.0.0/24, 2001::/23, with Teredo),
+/// documentation (192.0.2/24, 198.51.100/24, 203.0.113/24, 2001:db8::/32),
+/// benchmarking (198.18/15), or local-use NAT64 (64:ff9b:1::/48). An IPv6
+/// address that carries an IPv4 one is as public as that one (`carried`).
 pub fn public(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(a) => {
-            let [first, second, ..] = a.octets();
+            let [first, second, third, _] = a.octets();
             !(a.is_loopback()
                 || a.is_private()
                 || a.is_link_local()
@@ -81,34 +90,71 @@ pub fn public(ip: IpAddr) -> bool {
                 || a.is_broadcast()
                 || first == 0
                 || first >= 240
-                || (first == 100 && (64..128).contains(&second)))
+                || (first == 100 && (64..128).contains(&second))
+                || (first == 198 && (18..20).contains(&second))
+                || [(192, 0, 0), (192, 0, 2), (198, 51, 100), (203, 0, 113)]
+                    .contains(&(first, second, third)))
         }
         IpAddr::V6(a) => {
-            if let Some(v4) = a.to_ipv4_mapped() {
+            if let Some(v4) = carried(a) {
                 return public(IpAddr::V4(v4));
             }
-            let first = a.segments()[0];
+            let s = a.segments();
             !(a.is_loopback()
                 || a.is_unspecified()
                 || a.is_multicast()
-                || (first & 0xfe00) == 0xfc00
-                || (first & 0xffc0) == 0xfe80)
+                || (s[0] & 0xfe00) == 0xfc00
+                || (s[0] & 0xffc0) == 0xfe80
+                || (s[0] & 0xffc0) == 0xfec0
+                || (s[0] == 0x2001 && s[1] < 0x200)
+                || (s[0], s[1]) == (0x2001, 0xdb8)
+                || (s[0], s[1], s[2]) == (0x64, 0xff9b, 1))
         }
     }
 }
 
-/// Whether a host may be asked: a name (but not `localhost` or a name
-/// under it), or a public IP address. `here`: this device's addresses too,
-/// for the tests' stand-in sites only.
+/// The IPv4 address an IPv6 one carries, which is where it goes: IPv4-mapped
+/// (::ffff:0:0/96), IPv4-compatible (::/96, with `::` and `::1`), NAT64's
+/// (64:ff9b::/96), and 6to4's (2002::/16, in its next 32 bits).
+fn carried(a: Ipv6Addr) -> Option<Ipv4Addr> {
+    let at = match a.segments() {
+        [0, 0, 0, 0, 0, 0 | 0xffff, _, _] | [0x64, 0xff9b, 0, 0, 0, 0, _, _] => 12,
+        [0x2002, ..] => 2,
+        _ => return None,
+    };
+    let o = a.octets();
+    Some(Ipv4Addr::new(o[at], o[at + 1], o[at + 2], o[at + 3]))
+}
+
+/// Whether a host may be asked, as it's written: a name (but not
+/// `localhost` or a name under it), or a public IP address. DNS's trailing
+/// dot changes nothing. A name whose last part is a number
+/// (`127.1`, `2130706433`, `0x7f.0.0.1`, `0177.0.0.1`) isn't one: the
+/// system reads it as an IPv4 address, written an older way. `here`: this
+/// device's addresses too, for the tests' stand-in sites only. The client
+/// checks every address a name is as well (net.rs, `PublicOnly`).
 fn host_allowed(host: &str, here: bool) -> bool {
     let bare = host
         .strip_prefix('[')
         .and_then(|h| h.strip_suffix(']'))
         .unwrap_or(host)
         .to_ascii_lowercase();
+    let bare = bare.trim_end_matches('.');
     match bare.parse::<IpAddr>() {
-        Ok(ip) => public(ip) || (here && ip.is_loopback()),
+        Ok(ip) => public(ip) || (here && ip.to_canonical().is_loopback()),
+        Err(_) if numeric(bare) => false,
         Err(_) => here || (bare != "localhost" && !bare.ends_with(".localhost")),
+    }
+}
+
+/// Whether a host's last part is a number, decimal or hex (`0x`), as a
+/// URL's IPv4 address is told from a name (the WHATWG URL standard's "ends
+/// in a number").
+fn numeric(host: &str) -> bool {
+    let last = host.rsplit('.').next().unwrap_or(host);
+    match last.strip_prefix("0x") {
+        Some(hex) => hex.bytes().all(|b| b.is_ascii_hexdigit()),
+        None => !last.is_empty() && last.bytes().all(|b| b.is_ascii_digit()),
     }
 }
 
@@ -183,7 +229,8 @@ pub fn sites_of<'a>(uris: impl IntoIterator<Item = &'a str>, here: bool) -> Vec<
 pub enum Fetched {
     /// Its icon, drawn again by the core (pictures.rs).
     Icon(Vec<u8>),
-    /// It answered, with no icon this takes: asked again after a month.
+    /// It answered, with no icon this takes, or it isn't asked (an address
+    /// that isn't public, or a proxy in the way): asked again after a month.
     None,
     /// It didn't answer at all (no such name, no connection, out of time):
     /// asked again at the next opening.
@@ -197,6 +244,9 @@ enum Got {
     /// An answer that isn't one this takes: another status, too large, a
     /// redirect it won't follow, or too many.
     Refused,
+    /// Not sent: no address the host is was public, or a proxy would have
+    /// carried it (net.rs, `Withheld`).
+    Withheld,
     /// No answer at all.
     NoAnswer,
 }
@@ -212,9 +262,10 @@ impl Asker {
     /// The one the vault uses: this device's addresses only in a test build
     /// whose tests asked for them (`test_hooks::here`).
     pub fn new() -> Asker {
+        let here = test_hooks::here();
         Asker {
-            client: net::site_icons(),
-            here: test_hooks::here(),
+            client: net::site_icons(here),
+            here,
         }
     }
 
@@ -222,8 +273,18 @@ impl Asker {
     #[cfg(test)]
     pub(crate) fn here() -> Asker {
         Asker {
-            client: net::site_icons(),
+            client: net::site_icons(true),
             here: true,
+        }
+    }
+
+    /// For the tests here: sites on a pretend network, whose names are what
+    /// the test says, and which nothing connects to.
+    #[cfg(test)]
+    pub(crate) fn over(network: &net::pretend::Pretend) -> Asker {
+        Asker {
+            client: network.site_icons(false),
+            here: false,
         }
     }
 
@@ -237,6 +298,7 @@ impl Asker {
         let page = match self.get(&home, &site.host, MOST_PAGE, "text/html", false) {
             Got::Body { url, bytes } => Some((url, bytes)),
             Got::Refused => None,
+            Got::Withheld => return Fetched::None,
             Got::NoAnswer => return Fetched::NoAnswer,
         };
         let mut base = home;
@@ -316,6 +378,7 @@ impl Asker {
         for _ in 0..=MOST_REDIRECTS {
             let response = match self.client.get(&url).header("Accept", accept).call() {
                 Ok(response) => response,
+                Err(e) if net::withheld(&e).is_some() => return Got::Withheld,
                 Err(e) if no_answer(&e) => return Got::NoAnswer,
                 Err(_) => return Got::Refused,
             };

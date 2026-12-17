@@ -23,6 +23,10 @@ why = "ureq is the core's HTTP library, used only in src/net.rs. rustls-platform
 uses = ["std::net::IpAddr", "ureq"]
 why = "The core's one way out: every HTTP client it has, each with its purpose. It reads addresses to know which are this computer's, which never go through a proxy."
 
+["core/src/net/pretend.rs"]
+uses = ["std::net::IpAddr (tests)", "std::net::SocketAddr (tests)", "ureq (tests)"]
+why = "Only in the core's own tests: a pretend network for site icons' client, whose names are what a test says and which never connects, so a test sees which addresses a request would go to, with no lookup."
+
 ["core/src/net/recorder.rs"]
 uses = ["std::net::IpAddr", "ureq"]
 why = "Only in test builds (the test-hooks feature): ureq's resolver, connector, and connections, to write down and refuse what they'd reach. It reads addresses to know which need no lookup."
@@ -42,8 +46,8 @@ uses = ["std::net::IpAddr"]
 why = "Only reads IP addresses, to match websites."
 
 ["core/src/site_icons.rs"]
-uses = ["std::net::IpAddr"]
-why = "Only reads IP addresses: a local vault asks a website whose host is one for its icon only when it's a public one. Its requests go through src/net.rs."
+uses = ["std::net::IpAddr", "std::net::Ipv4Addr", "std::net::Ipv6Addr"]
+why = "Only reads IP addresses: a local vault asks a website for its icon only at public ones, by its host as written and by each address it's looked up as (src/net.rs checks those with this). Its requests go through src/net.rs."
 
 ["core/src/security_key/webauthn.rs"]
 uses = ["std::net::Ipv4Addr"]

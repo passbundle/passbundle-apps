@@ -14,6 +14,12 @@
 //! and no cookies or compression, which are features the core doesn't turn
 //! on.
 //!
+//! Site icons' client is the one that asks addresses nobody chose: those of
+//! a vault's logins, which an imported file can set. It connects only to
+//! public addresses, each checked as it's looked up (`PublicOnly`), and
+//! never through a proxy, which would look the name up itself
+//! (`Withheld::Proxied`).
+//!
 //! Builds with the test-hooks feature make every client over `recorder`,
 //! which can write down and refuse everything below it. Other builds, and so
 //! every release, don't have it at all.
@@ -21,10 +27,12 @@
 use std::net::IpAddr;
 use std::time::Duration;
 
-use ureq::config::ConfigBuilder;
+use ureq::config::{Config, ConfigBuilder};
 use ureq::middleware::{Middleware, MiddlewareNext};
 use ureq::tls::TlsConfig;
 use ureq::typestate::{AgentScope, WithBody, WithoutBody};
+use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
+use ureq::unversioned::transport::NextTimeout;
 use ureq::{Agent, Proxy, ProxyProtocol, RequestBuilder};
 
 // What the rest of the core needs of the library: what's sent, what comes
@@ -35,6 +43,8 @@ pub(crate) use ureq::tls::Certificate;
 pub(crate) use ureq::tls::RootCerts;
 pub(crate) use ureq::{http, Body, Error, SendBody};
 
+#[cfg(test)]
+pub(crate) mod pretend;
 #[cfg(feature = "test-hooks")]
 pub mod recorder;
 
@@ -82,31 +92,52 @@ pub(crate) struct Client {
 }
 
 impl Client {
+    /// A client that may connect to any address its requests' hosts are.
+    fn new(purpose: Purpose, config: ConfigBuilder<AgentScope>) -> Client {
+        Self::made(config, false, |config| {
+            Self::agent(purpose, config, DefaultResolver::default())
+        })
+    }
+
     /// The only place the core makes one: with the environment's proxy, or
     /// none, and a check before each request where that proxy can't be used.
-    fn new(purpose: Purpose, config: ConfigBuilder<AgentScope>) -> Client {
+    /// `checked`: its resolver checks each address (`PublicOnly`), so
+    /// nothing is sent where a proxy would look the name up instead.
+    fn made(
+        config: ConfigBuilder<AgentScope>,
+        checked: bool,
+        agent: impl FnOnce(Config) -> Agent,
+    ) -> Client {
         let proxying = Proxying::from_environment();
         let proxied = proxying.proxy().is_some();
-        let config = config.proxy(proxying.proxy());
+        let mut config = config.proxy(proxying.proxy());
+        if let Some(proxy) = proxying.proxy().filter(|_| checked) {
+            config = config.middleware(Unproxied(proxy));
+        }
         let config = match proxying {
             Proxying::Usable(_) => config,
             unusable => config.middleware(unusable),
         };
         Client {
-            agent: Self::agent(purpose, config.build()),
+            agent: agent(config.build()),
             proxied,
         }
     }
 
+    /// The library's client, with ureq's own connector and this resolver.
     #[cfg(not(feature = "test-hooks"))]
-    fn agent(_purpose: Purpose, config: ureq::config::Config) -> Agent {
-        config.into()
+    fn agent(_purpose: Purpose, config: Config, resolver: impl Resolver) -> Agent {
+        Agent::with_parts(
+            config,
+            ureq::unversioned::transport::DefaultConnector::default(),
+            resolver,
+        )
     }
 
     /// In test builds, over the recorder.
     #[cfg(feature = "test-hooks")]
-    fn agent(purpose: Purpose, config: ureq::config::Config) -> Agent {
-        recorder::agent(purpose, config)
+    fn agent(purpose: Purpose, config: Config, resolver: impl Resolver) -> Agent {
+        recorder::agent(purpose, config, resolver)
     }
 
     pub(crate) fn get(&self, url: impl AsRef<str>) -> RequestBuilder<WithoutBody> {
@@ -323,6 +354,92 @@ pub(crate) fn unusable_proxy(e: &Error) -> Option<UnusableProxy> {
     }
 }
 
+/// Site icons' resolver: the system's (`inner`), keeping only the public
+/// addresses a site's name or IP address is (site_icons.rs, `public`). The
+/// request connects only to those, from this one lookup, so a name can't
+/// be public here and another address as it connects. With none left,
+/// nothing is sent (`Withheld::NotPublic`). It's never asked for a proxy's
+/// address: where a proxy would carry a request, nothing is sent
+/// (`Unproxied`).
+#[derive(Debug)]
+struct PublicOnly<R> {
+    inner: R,
+    /// This computer's addresses too: the tests' stand-in sites only.
+    here: bool,
+}
+
+impl<R: Resolver> Resolver for PublicOnly<R> {
+    fn resolve(
+        &self,
+        uri: &http::Uri,
+        config: &Config,
+        timeout: NextTimeout,
+    ) -> Result<ResolvedSocketAddrs, Error> {
+        let found = self.inner.resolve(uri, config, timeout)?;
+        let mut kept = self.inner.empty();
+        for address in found.iter() {
+            let ip = address.ip();
+            if crate::site_icons::public(ip) || (self.here && ip.to_canonical().is_loopback()) {
+                kept.push(*address);
+            }
+        }
+        if kept.is_empty() {
+            return Err(Error::Other(Box::new(Withheld::NotPublic)));
+        }
+        Ok(kept)
+    }
+}
+
+/// Where a proxy is set, a checked client (site icons') sends nothing the
+/// proxy would carry: the proxy, not this device, would look the name up
+/// and choose the address, so it couldn't be checked. Requests to this
+/// computer and to what `NO_PROXY` names go straight there, as they do for
+/// every client, and are checked as they're looked up.
+struct Unproxied(Proxy);
+
+impl Middleware for Unproxied {
+    fn handle(
+        &self,
+        request: http::Request<SendBody>,
+        next: MiddlewareNext,
+    ) -> std::result::Result<http::Response<Body>, Error> {
+        let uri = request.uri();
+        if !(uri.host().is_some_and(this_computer) || self.0.is_no_proxy(uri)) {
+            return Err(Error::Other(Box::new(Withheld::Proxied)));
+        }
+        next.handle(request)
+    }
+}
+
+/// Why site icons' client sent nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Withheld {
+    /// None of the addresses the site's host is was a public one
+    /// (`PublicOnly`).
+    NotPublic,
+    /// A proxy would have carried it (`Unproxied`).
+    Proxied,
+}
+
+impl std::fmt::Display for Withheld {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Withheld::NotPublic => "the site's address isn't a public one, so nothing was sent",
+            Withheld::Proxied => "a proxy would choose the site's address, so nothing was sent",
+        })
+    }
+}
+
+impl std::error::Error for Withheld {}
+
+/// Whether a request was withheld, and why.
+pub(crate) fn withheld(e: &Error) -> Option<Withheld> {
+    match e {
+        Error::Other(inner) => inner.downcast_ref::<Withheld>().copied(),
+        _ => None,
+    }
+}
+
 /// Says which client version's format the core reads, on every call.
 fn client_version(
     mut request: http::Request<SendBody>,
@@ -373,26 +490,43 @@ pub(crate) fn asset_links() -> Client {
 }
 
 /// For a local vault's website icons (site_icons.rs), from each website
-/// itself, over HTTPS or plain HTTP as its logins say. No redirect is
-/// followed here: site_icons.rs follows at most 3 itself, each checked. No
-/// cookies (the feature is off) and no `Referer` (ureq sends none), and a
-/// `User-Agent` that doesn't say PassBundle, so a site doesn't learn which
-/// password manager asked.
-pub(crate) fn site_icons() -> Client {
-    Client::new(
-        Purpose::SiteIcons,
-        Agent::config_builder()
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .timeout_connect(Some(Duration::from_secs(5)))
-            .timeout_global(Some(Duration::from_secs(10)))
-            .user_agent(crate::site_icons::USER_AGENT)
-            .tls_config(
-                TlsConfig::builder()
-                    .root_certs(RootCerts::PlatformVerifier)
-                    .build(),
-            ),
-    )
+/// itself, over HTTPS or plain HTTP as its logins say. It connects only to
+/// public addresses (`PublicOnly`), and never through a proxy
+/// (`Unproxied`). `here`: this computer's addresses too, for the tests'
+/// stand-in sites only (site_icons.rs, `test_hooks`).
+pub(crate) fn site_icons(here: bool) -> Client {
+    Client::made(site_icons_settings(), true, |config| {
+        let resolver = PublicOnly {
+            inner: DefaultResolver::default(),
+            here,
+        };
+        Client::agent(Purpose::SiteIcons, config, resolver)
+    })
+}
+
+/// Site icons' settings. No redirect is followed here: site_icons.rs
+/// follows at most 3 itself, each checked. No cookies (the feature is off)
+/// and no `Referer` (ureq sends none), and a `User-Agent` that doesn't say
+/// PassBundle, so a site doesn't learn which password manager asked.
+fn site_icons_settings() -> ConfigBuilder<AgentScope> {
+    Agent::config_builder()
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .timeout_connect(Some(Duration::from_secs(5)))
+        .timeout_global(Some(Duration::from_secs(10)))
+        .user_agent(crate::site_icons::USER_AGENT)
+        .tls_config(
+            TlsConfig::builder()
+                .root_certs(RootCerts::PlatformVerifier)
+                .build(),
+        )
+}
+
+/// Site icons' client without its checks, for the recorder's tests to
+/// point at any address, through a proxy too (`recorder::Probe`).
+#[cfg(feature = "test-hooks")]
+fn site_icons_unchecked() -> Client {
+    Client::new(Purpose::SiteIcons, site_icons_settings())
 }
 
 /// For the updater (updates/fetch.rs), a new one for each file it gets.

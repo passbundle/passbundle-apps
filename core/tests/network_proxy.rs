@@ -18,6 +18,7 @@ use passbundle_core::error::Error;
 use passbundle_core::net::recorder::{Contact, Mode, Probe, Recorder, Step};
 use passbundle_core::net::Purpose;
 use passbundle_core::server::{Device, Server, SignIn};
+use passbundle_core::site_icons::{Asker, Fetched, Site};
 use passbundle_core::updates::fetch::{self, FetchError};
 use passbundle_core::updates::Source;
 use serde_json::json;
@@ -558,6 +559,47 @@ fn a_socks_proxy_is_never_passed_over() {
         }
     }
     assert!(!reached(&socks));
+    set(&[]);
+}
+
+#[test]
+fn site_icons_send_nothing_a_proxy_would_carry() {
+    let _alone = alone();
+    let (proxy, proxy_asked) = refusing_proxy();
+    let proxy_url = format!("http://127.0.0.1:{proxy}");
+    set(&[
+        ("ALL_PROXY", proxy_url.as_str()),
+        ("NO_PROXY", "straight.example.test"),
+    ]);
+    let asker = Asker::new();
+    let site = |host: &str| Site {
+        host: host.into(),
+        https: true,
+        port: None,
+    };
+    let network = Recorder::start(Mode::Refuse);
+    // The proxy would look the name up and choose the address, which this
+    // device then couldn't check: nothing is looked up or sent, and it isn't
+    // asked again for a month.
+    assert_eq!(asker.fetch(&site("proxied.example.test")), Fetched::None);
+    assert_eq!(network.take(), []);
+    // What NO_PROXY names goes straight there, looked up and checked here.
+    assert_eq!(
+        asker.fetch(&site("straight.example.test")),
+        Fetched::NoAnswer
+    );
+    assert_eq!(
+        network.take(),
+        [contact(
+            Purpose::SiteIcons,
+            Step::Lookup,
+            "straight.example.test",
+            443,
+            None
+        )]
+    );
+    drop(network);
+    assert_eq!(*proxy_asked.lock().unwrap(), Vec::<String>::new());
     set(&[]);
 }
 

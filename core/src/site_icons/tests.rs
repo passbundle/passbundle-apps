@@ -1,5 +1,6 @@
 //! Website icons from each site itself (site_icons.rs), against stand-in
-//! sites on this computer: which sites, what each request carries and
+//! sites on this computer, and a pretend network whose names are what a
+//! test says (net/pretend.rs): which sites, what each request carries and
 //! doesn't, where it may go, and what's kept, and for how long.
 
 use std::collections::HashMap;
@@ -11,6 +12,7 @@ use std::time::{Duration, Instant};
 use resvg::tiny_skia::{Color, Pixmap};
 
 use super::*;
+use crate::net::pretend::Pretend;
 
 /// A PNG of `side` by `side`, all one color.
 fn png(side: u32) -> Vec<u8> {
@@ -188,6 +190,29 @@ fn only_public_addresses_are_asked() {
         "ff02::1",
         "::ffff:192.168.0.1",
         "::ffff:127.0.0.1",
+        // IETF protocol assignments, documentation, and benchmarking.
+        "192.0.0.1",
+        "192.0.0.255",
+        "192.0.2.1",
+        "198.51.100.7",
+        "203.0.113.9",
+        "198.18.0.1",
+        "198.19.255.255",
+        "2001::1",
+        "2001:1ff::1",
+        "2001:db8::1",
+        "fec0::1",
+        "64:ff9b:1::a00:1",
+        // IPv6 that carries an IPv4 address that isn't public: NAT64,
+        // 6to4, and IPv4-compatible.
+        "64:ff9b::7f00:1",
+        "64:ff9b::c0a8:101",
+        "2002:7f00:1::1",
+        "2002:a00:8::",
+        "2002:c0a8:101::1",
+        "::7f00:1",
+        "::c0a8:101",
+        "::0.0.0.2",
     ] {
         assert!(!public(private.parse().unwrap()), "{private}");
     }
@@ -196,19 +221,143 @@ fn only_public_addresses_are_asked() {
         "1.1.1.1",
         "172.32.0.1",
         "100.128.0.1",
-        "192.0.2.1",
+        "192.0.1.255",
+        "192.0.3.1",
+        "198.17.255.255",
+        "198.20.0.1",
+        "198.51.101.1",
+        "203.0.114.1",
         "2001:4860:4860::8888",
+        "2001:200::1",
         "::ffff:8.8.8.8",
+        "64:ff9b::808:808",
+        "2002:808:808::1",
+        "::808:808",
     ] {
         assert!(public(open.parse().unwrap()), "{open}");
     }
     assert!(!host_allowed("localhost", false));
+    assert!(!host_allowed("localhost.", false));
     assert!(!host_allowed("dev.localhost", false));
     assert!(!host_allowed("[::1]", false));
+    assert!(!host_allowed("127.0.0.1.", false));
     assert!(host_allowed("example.test", false));
+    assert!(host_allowed("example.test.", false));
+    assert!(host_allowed("8.8.8.8", false));
+    // A name may have digits, as long as its last part isn't all of them.
+    assert!(host_allowed("1password.test", false));
+    assert!(host_allowed("127.0.0.1.example.test", false));
+    assert!(host_allowed("0x7f.example.test", false));
     // The tests' stand-ins only.
     assert!(host_allowed("127.0.0.1", true));
+    assert!(host_allowed("[::ffff:127.0.0.1]", true));
     assert!(!host_allowed("192.168.1.1", true));
+}
+
+#[test]
+fn an_address_written_another_way_is_never_asked() {
+    // Each is this computer to the system, which reads an IPv4 address
+    // written an older way, though it isn't one as Rust reads it.
+    let older = [
+        "127.1",
+        "2130706433",
+        "0x7f.0.0.1",
+        "0177.0.0.1",
+        "0x7f000001",
+    ];
+    for host in older.into_iter().chain(["10.1", "192.168.257"]) {
+        assert!(host.parse::<IpAddr>().is_err(), "{host}");
+        assert!(!host_allowed(host, false), "{host}");
+        assert!(!host_allowed(host, true), "{host}");
+    }
+    let asker = Asker::over(&Pretend::new(&[]));
+    for host in older
+        .into_iter()
+        .chain(["[::ffff:127.0.0.1]", "[::ffff:7f00:1]"])
+    {
+        assert!(!host_allowed(host, false), "{host}");
+        // Not a site, and never where a redirect goes.
+        let url = format!("http://{host}/");
+        assert!(sites_of([url.as_str()], false).is_empty(), "{host}");
+        assert!(!asker.may_go(host, None, &url), "{host}");
+        assert_eq!(
+            asker.fetch(&Site {
+                host: host.into(),
+                https: false,
+                port: None,
+            }),
+            Fetched::None
+        );
+    }
+
+    // And where the check before is passed by, the client itself refuses
+    // each, as the system's lookup reads it: nothing is connected to.
+    let network = Pretend::new(&[
+        ("127.1", "127.0.0.1"),
+        ("2130706433", "127.0.0.1"),
+        ("0x7f.0.0.1", "127.0.0.1"),
+        ("0177.0.0.1", "127.0.0.1"),
+    ]);
+    let asker = Asker::over(&network);
+    for host in [
+        "127.1",
+        "2130706433",
+        "0x7f.0.0.1",
+        "0177.0.0.1",
+        "[::ffff:127.0.0.1]",
+    ] {
+        let url = format!("http://{host}/");
+        let got = asker.get(&url, host, MOST_PAGE, "text/html", false);
+        assert!(matches!(got, Got::Withheld), "{host}");
+    }
+    assert_eq!(network.take_tried(), Vec::<Vec<String>>::new());
+}
+
+#[test]
+fn a_name_is_asked_only_at_the_public_addresses_it_is() {
+    let network = Pretend::new(&[
+        ("router.example.test", "192.168.1.1"),
+        ("inside.example.test", "10.0.0.8"),
+        ("inside.example.test", "fd00::8"),
+        ("inside.example.test", "::ffff:127.0.0.1"),
+        ("inside.example.test", "64:ff9b::a00:8"),
+        ("inside.example.test", "2002:c0a8:101::1"),
+        ("icons.example.test", "5.6.7.8"),
+        ("both.example.test", "192.168.1.1"),
+        ("both.example.test", "5.6.7.9"),
+        ("both.example.test", "::1"),
+        ("both.example.test", "2a00:1450::9"),
+    ]);
+    let asker = Asker::over(&network);
+    let site = |host: &str| Site {
+        host: host.into(),
+        https: true,
+        port: None,
+    };
+
+    // A name that's only addresses at home is refused as it's looked up:
+    // nothing is connected to, and it isn't asked again for a month.
+    assert!(host_allowed("router.example.test", false));
+    assert_eq!(asker.fetch(&site("router.example.test")), Fetched::None);
+    assert_eq!(asker.fetch(&site("inside.example.test")), Fetched::None);
+    assert_eq!(network.take_tried(), Vec::<Vec<String>>::new());
+
+    // One that's public is asked there (the pretend network never answers,
+    // so it's asked again at the next opening).
+    assert_eq!(asker.fetch(&site("icons.example.test")), Fetched::NoAnswer);
+    assert_eq!(network.take_tried(), [["5.6.7.8:443"]]);
+
+    // One that's both is asked only at its public addresses, from that one
+    // lookup, so the connection can't go anywhere else.
+    assert_eq!(asker.fetch(&site("both.example.test")), Fetched::NoAnswer);
+    assert_eq!(
+        network.take_tried(),
+        [["5.6.7.9:443", "[2a00:1450::9]:443"]]
+    );
+
+    // A name nobody knows isn't an answer either.
+    assert_eq!(asker.fetch(&site("gone.example.test")), Fetched::NoAnswer);
+    assert_eq!(network.take_tried(), Vec::<Vec<String>>::new());
 }
 
 #[test]
@@ -521,6 +670,15 @@ fn a_site_that_doesnt_answer_is_no_answer_and_a_local_one_isnt_asked() {
     let stand = stand(|_, _| ok("text/html", page("")));
     let mut asker = Asker::here();
     asker.here = false;
+    assert_eq!(asker.fetch(&stand.site), Fetched::None);
+    assert!(stand.asked().is_empty());
+
+    // Nor by the client itself, with the system's own lookup, where the
+    // check before lets it through.
+    let asker = Asker {
+        client: net::site_icons(false),
+        here: true,
+    };
     assert_eq!(asker.fetch(&stand.site), Fetched::None);
     assert!(stand.asked().is_empty());
 }
