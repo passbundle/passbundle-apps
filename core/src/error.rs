@@ -197,6 +197,10 @@ pub enum Error {
     /// the account's credentials, a Duo answer for another sign-in, a code
     /// that isn't a YubiKey's (two_step.rs, security_key).
     TwoStep(&'static str),
+    /// Asking again before a passkey sign-in: a site the person typed isn't
+    /// one, or there are none or too many, in the words to show
+    /// (passkey_ask_again.rs).
+    PasskeySites(String),
     /// Two-step login with a security key: the key asks for its PIN, or
     /// didn't take the one sent (security_key/client_pin.rs).
     KeyPin(KeyPin),
@@ -451,6 +455,7 @@ impl fmt::Display for Error {
             Error::TooManyAccountsAndVaults => write!(f, "PassBundle keeps up to {} accounts and vaults on this device. Delete a vault or sign out of an account to add another.", crate::accounts::MOST),
             Error::AlreadyHere => write!(f, "That account is in PassBundle on this device already, under another email or server. Sign out of it there first."),
             Error::TwoStep(sentence) => write!(f, "{sentence}"),
+            Error::PasskeySites(words) => write!(f, "{words}"),
             Error::KeyPin(KeyPin::Asks { .. }) => write!(f, "This security key asks for its PIN."),
             Error::KeyPin(KeyPin::Wrong { left: Some(1) }) => write!(f, "That PIN isn't right. 1 try left."),
             Error::KeyPin(KeyPin::Wrong { left: Some(left) }) => write!(f, "That PIN isn't right. {left} tries left."),
