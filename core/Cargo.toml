@@ -47,14 +47,17 @@ path = "src/bin/passbundle-update.rs"
 [dependencies]
 # The desktop agent's socket, shared with the agent (../ipc).
 passbundle-ipc = { path = "../ipc" }
+# The Windows and Linux test releases' composite ML-DSA-87 and ECDSA P-384
+# signatures (src/updates), checked as the desktop agent checks its own
+# (../release-signature).
+passbundle-release-signature = { path = "../release-signature" }
 aes = "0.8"
 argon2 = { version = "0.5", default-features = false, features = ["alloc", "zeroize"] }
 base64 = "0.22"
 cbc = { version = "0.1", features = ["alloc"] }
 dirs = "6"
 # An SSH key's public half from its private one, for an imported Ed25519
-# key (src/import/ssh_key.rs); and the Windows and Linux test releases'
-# signatures (src/updates).
+# key (src/import/ssh_key.rs).
 ed25519-dalek = "2"
 hkdf = "0.12"
 hmac = "0.12"
@@ -124,8 +127,9 @@ arboard = { version = "3", default-features = false }
 # a person chooses (src/browser_import.rs; ../browsers). Never on phones.
 passbundle-browsers = { path = "../browsers" }
 # Windows and Linux test releases (src/updates): each release's manifest is
-# signed with Ed25519, and names a zip (Windows) or a tarball (Linux).
-# ed25519-dalek, flate2, and zip are above: phones use them too.
+# signed with ML-DSA-87 and ECDSA P-384 together (../release-signature, above),
+# and names a zip (Windows) or a tarball (Linux). flate2 and zip are above:
+# phones use them too.
 tar = { version = "0.4", default-features = false }
 
 # The OS's secret store: Keychain, Credential Manager, Secret Service. Android
@@ -188,6 +192,9 @@ serde_json = "1"
 # A stand-in for GitHub's releases, for the updater's tests (src/updates).
 [dev-dependencies]
 tiny_http = "0.12"
+# Releases signed for the updater's tests, with fixed test keys (never one a
+# build trusts).
+passbundle-release-signature = { path = "../release-signature", features = ["sign"] }
 
 # Made-up browser profiles with known fake passwords, for the import's tests
 # (tests/browser_import.rs). Never the real ones.

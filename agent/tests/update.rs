@@ -24,6 +24,7 @@ use passbundle_agent::{
     update::{self, Outcome, UpdateError},
     version::Version,
 };
+use passbundle_release_signature::{sign::KeyPair, Purpose};
 use sha2::{Digest, Sha256};
 
 const TARGET: &str = "windows-x86_64";
@@ -234,15 +235,23 @@ impl Drop for Site {
 
 struct Keys {
     public: String,
-    secret: minisign::SecretKey,
+    pair: KeyPair,
 }
 
+/// A throwaway key, as the update task's end-to-end test makes one: never
+/// one a build trusts.
 fn keys() -> Keys {
-    let pair = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
+    let pair = KeyPair::generate();
     Keys {
-        public: pair.pk.to_box().unwrap().to_string(),
-        secret: pair.sk,
+        public: pair.public_base64(),
+        pair,
     }
+}
+
+fn sign(keys: &Keys, manifest: &[u8]) -> Vec<u8> {
+    keys.pair
+        .sign_file(Purpose::AgentRelease, manifest)
+        .into_bytes()
 }
 
 /// A release's folder at `dir`, as release-folder.sh writes one: each of
@@ -320,11 +329,9 @@ fn publish_manifest(site: &Site, keys: &Keys, version: &str, target: &str, zip: 
     })
     .to_string()
     .into_bytes();
-    let signature = minisign::sign(None, &keys.secret, io::Cursor::new(&manifest), None, None)
-        .unwrap()
-        .to_string();
+    let signature = sign(keys, &manifest);
     site.put(&format!("{TARGET}.json"), manifest);
-    site.put(&format!("{TARGET}.json.minisig"), signature.into_bytes());
+    site.put(&format!("{TARGET}.json.csig"), signature);
 }
 
 /// A release at `version` on the site, with its manifest: what's in it as
@@ -718,11 +725,9 @@ fn a_release_from_anywhere_but_the_update_site_is_refused() {
     })
     .to_string()
     .into_bytes();
-    let signature = minisign::sign(None, &keys.secret, io::Cursor::new(&manifest), None, None)
-        .unwrap()
-        .to_string();
+    let signature = sign(&keys, &manifest);
     site.put(&format!("{TARGET}.json"), manifest);
-    site.put(&format!("{TARGET}.json.minisig"), signature.into_bytes());
+    site.put(&format!("{TARGET}.json.csig"), signature);
     assert!(matches!(
         run(&site, &keys, &install, &machine),
         Err(UpdateError::NotOurs(_))

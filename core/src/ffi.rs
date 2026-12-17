@@ -1883,6 +1883,53 @@ pub unsafe extern "C" fn pb_recovery_at_unlock(
     })
 }
 
+/// Whether a sign-in with the account's passkeys asks the person first
+/// (passkey_ask_again.rs; the meta repo's DESIGN.md, "Asking again before a
+/// passkey sign-in (D38)"), from its last sync: `{ok, mode, sites,
+/// organizations}`, the person's own setting (its sites opened with the user
+/// key, so only while the vault is open) and, for each organization that
+/// asks, a sentence saying what it asks ("Acme Dental asks on every site.").
+/// An account's only.
+///
+/// # Safety
+/// `account` is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_passkey_ask_again(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_app(&account, |app| {
+        if app.vault().is_none() {
+            return failed(Error::SignedOut);
+        }
+        let ask = app.passkey_ask_again();
+        let mut answer = ask.own.to_json();
+        answer["ok"] = json!(true);
+        answer["organizations"] = json!(ask.organization_words());
+        answer
+    })
+}
+
+/// Changes the person's own "Ask again before signing in with a passkey":
+/// `mode` "off", "everySite", or "chosenSites", with `sites` one per line,
+/// and the master password, checked on the device and then sent as the
+/// server's hash. `{ok}`, then a sync has brought it back; or the words (a
+/// line that isn't a site says which).
+///
+/// # Safety
+/// Each pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_set_passkey_ask_again(
+    account: *const c_char,
+    mode: *const c_char,
+    sites: *const c_char,
+    password: *const c_char,
+) -> *mut c_char {
+    let (account, mode, sites) = (text(account), text(mode), text(sites));
+    let password = Zeroizing::new(text(password));
+    with_app_waiting(&account, |app| {
+        done(app.set_passkey_ask_again(&mode, &sites, &password))
+    })
+}
+
 /// "Not now", to either nudge about two-step login (two_step_nudge.rs): the
 /// server hides both for 90 days, on every device. `{ok}`.
 ///
@@ -4570,12 +4617,21 @@ pub(crate) fn passkeys(rp_id: &str) -> Value {
         if unlocked.is_empty() {
             return json!({ "locked": true, "account": shown });
         }
+        // Whether each account asks the person again before signing in with
+        // a passkey for this site (passkey_ask_again.rs): read once each.
+        let mut asks_again: std::collections::HashMap<String, bool> =
+            std::collections::HashMap::new();
         let items: Vec<Value> = accounts
             .passkeys_for(rp_id)
             .into_iter()
             .filter_map(|(account, item)| {
                 let passkey = item.passkey.as_ref()?;
                 let raw = crate::passkey::credential_id(&passkey.credential_id).ok()?;
+                let ask_again = *asks_again.entry(account.to_owned()).or_insert_with(|| {
+                    accounts
+                        .get(account)
+                        .is_none_or(|app| app.passkey_ask_again().asks(rp_id))
+                });
                 Some(json!({
                     "id": item.id,
                     "account": account,
@@ -4588,6 +4644,10 @@ pub(crate) fn passkeys(rp_id: &str) -> Value {
                     // A site that names no credential gets only these.
                     "discoverable": passkey.discoverable,
                     "reprompt": item.kept.reprompt != 0,
+                    // The person confirms it's them first, whatever the site
+                    // asks for (DESIGN.md in the meta repo, "Asking again
+                    // before a passkey sign-in (D38)").
+                    "askAgain": ask_again,
                 }))
             })
             .collect();
