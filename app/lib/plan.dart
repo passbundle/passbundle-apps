@@ -211,7 +211,7 @@ List<PlanRow> planRows(
         lines: [
           if (free != null) free else ...planStatus(plan, date),
           if (families != null) familiesPerk(families, date),
-          if (locked != null) locked,
+          ?locked,
           if (plans['premiumFromOrganization'] == true && !planInEffect(plan))
             "You get Premium's features through an organization or an MSP you belong to.",
           if (plan['state'] == 'ended')
@@ -240,7 +240,7 @@ List<PlanRow> planRows(
         lines: [
           planName(plan['plan']),
           if (free != null) free else ...planStatus(plan, date),
-          if (locked != null) locked,
+          ?locked,
           if (coveredBy is Map && coveredBy['name'] is String)
             'Covered by ${coveredBy['name']}',
           if (plan['state'] == 'ended')
