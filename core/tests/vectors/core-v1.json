@@ -27,6 +27,19 @@
       "loginHash": "cq3aeHfbsKZp++r+3+4W10gx2MzOr0CD0iOi6tRqXp8=",
       "stretchedKey": "6JvU3zcihSrSD3ZjNPQclkm3G++/ydaTYLHuam/cGkHgLAdZIm2rdU4J//Qjx86wtG86/ITxiBbbdxoNIyhTOA==",
       "protectedUserKey": "2.kJGSk5SVlpeYmZqbnJ2enw==|/E+WwlkuZfixhf/PgAgWk01VwdBWx8KS8buRdZlqTuhx9kPMINDAj7hDnhtOTinjafXJdYdmmlCq5DFdebOKHSblPfjuIWuMnUlJMUuKPRQ=|byx4Mmd6PfLTR+8h12S+CufHHelausnTf37wsx8GWjs="
+    },
+    "signUp": {
+      "prelogin": {
+        "kdf": 1,
+        "kdfIterations": 6,
+        "kdfMemory": 64,
+        "kdfParallelism": 4
+      },
+      "masterKey": "quk+6lVZh2gbceeYc3NSdjB0vj74s5eM1xhPLcJ7Ess=",
+      "loginHash": "gGK93UcJ6VBX+hGn/NaPFleB05r2BbnK5pY6oK2FpU8=",
+      "stretchedKey": "HgBl3ZJ1z6+xQbEC7W1ARGoaGk9Yvx6hBMsSEh2XWoPNag5ov+8H02Pfo61RPphnuTAHGlBXjkLQB5hoY0KZoA==",
+      "protectedUserKey": "2.4ODg4ODg4ODg4ODg4ODg4A==|J/n963tRqURYyqJ6rAOPTz5d0MSSvJkQjFcgg0Kjp+fkZ6PyeAs6KFT43BzLkl0f4kFMD0sOFTSzkEMsYqIBrzx/mK4Eof1UcfojYuJzAME=|abs9GMxDZ+w4+Cs8cJbVeivTxcGR2Nw4qjx1Gjp9tRc=",
+      "userKeyIv": "4ODg4ODg4ODg4ODg4ODg4A=="
     }
   },
   "keys": {
