@@ -1,0 +1,654 @@
+# iPhone releases to TestFlight (README, "iPhone releases"; docs/app-store.md
+# has the owner's steps). Started by hand on main: built from that commit,
+# signed for the App Store by Apple's cloud signing with an App Store Connect
+# API key, and uploaded to App Store Connect, where TestFlight takes it. On a
+# pull request, or started on another branch, it only builds and checks, and
+# makes a build for the iOS Simulator to try the app with.
+#
+# Four jobs, as the other releases', so the API key never meets the build's
+# own code (Rust crates' build scripts and macros, Xcode's build phases,
+# Flutter):
+#
+#   plan       the version and whether to upload (git only)
+#   build      the archive, unsigned; no secrets, read-only. It also rehearses
+#              upload's ad hoc signing and its check, with a made-up team.
+#   simulator  the app for the iOS Simulator (a debug build, arm64, signed ad
+#              hoc), an artifact to try by hand; no secrets, read-only
+#   upload     the only job with the key, in the "ios-release" environment:
+#              signs the archive ad hoc with this file's entitlements (so the
+#              App Store signature keeps them), has Xcode sign it for the App
+#              Store (xcodebuild -exportArchive with automatic signing and
+#              -allowProvisioningUpdates), checks the IPA, and uploads it with
+#              altool; it runs only Apple's tools and this file's own shell,
+#              nothing from the repository
+#
+# The version is app/pubspec.yaml's (0.1.0 from "0.1.0+1"), so TestFlight
+# keeps every build under one version, and only the first build of a version
+# needs Beta App Review. The build number is this workflow's run number,
+# which only goes up; App Store Connect refuses a build number it already
+# has, so start a new run rather than rerunning one that uploaded. Renaming
+# this file starts the run number at 1 again: add an offset to BUILD then, or
+# the build numbers go backwards.
+#
+# Without the secrets (a fork, or before the owner adds them), upload stops
+# after saying so, and nothing leaves GitHub.
+name: iOS release
+
+on:
+  pull_request:
+    paths-ignore:
+      - '**.md'
+      - agent/**
+      - app/android/**
+      - app/linux/**
+      - app/macos/**
+      - app/windows/**
+      - tools/linux/**
+  workflow_dispatch:
+    inputs:
+      testflight:
+        description: Upload to TestFlight (from main, once the App Store Connect secrets are set)
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: ios-release-${{ github.event_name == 'pull_request' && github.ref || 'dispatch' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  FLUTTER_VERSION: 3.47.6
+  FLUTTER_COMMIT: 5fc346839b5d0eef006ed8404392afb4dfae428d
+  # Xcode 26.6, the macos-26 image's own. App Store Connect takes iOS apps
+  # built with Xcode 26 or later, with the iOS 26 SDK, since April 28, 2026
+  # (developer.apple.com/news/upcoming-requirements). The macos-15 image CI
+  # uses defaults to Xcode 16.4, whose builds it refuses.
+  DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+  MIN_IOS_SDK: 26
+  # The entitlements upload signs with, as JSON: exactly
+  # app/ios/Runner/Runner.entitlements and app/ios/AutoFill/AutoFill.entitlements,
+  # which build checks. Upload reads nothing from the repository, so they're
+  # here; $(AppIdentifierPrefix) becomes the team's ID and a dot.
+  APP_ENTITLEMENTS: >-
+    {"com.apple.developer.authentication-services.autofill-credential-provider": true,
+    "com.apple.security.application-groups": ["group.com.passbundle.app"],
+    "keychain-access-groups": ["$(AppIdentifierPrefix)com.passbundle.app.shared"]}
+  AUTOFILL_ENTITLEMENTS: >-
+    {"com.apple.developer.authentication-services.autofill-credential-provider": true,
+    "com.apple.security.application-groups": ["group.com.passbundle.app"],
+    "keychain-access-groups": ["$(AppIdentifierPrefix)com.passbundle.app.shared"]}
+
+jobs:
+  plan:
+    name: What to build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      sha: ${{ steps.plan.outputs.sha }}
+      version: ${{ steps.plan.outputs.version }}
+      build: ${{ steps.plan.outputs.build }}
+      upload: ${{ steps.plan.outputs.upload }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The version, and whether to upload
+        id: plan
+        env:
+          BUILD: ${{ github.run_number }}
+          # Only a run started by hand on main, asking for it, uploads.
+          UPLOAD: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.testflight }}
+        run: |
+          sha=$(git rev-parse HEAD)
+          version=$(sed -n 's/^version: *\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' app/pubspec.yaml)
+          [ -n "$version" ] || { echo "No version in app/pubspec.yaml." >&2; exit 1; }
+          {
+            echo "sha=$sha"
+            echo "version=$version"
+            echo "build=$BUILD"
+            echo "upload=$UPLOAD"
+          } >> "$GITHUB_OUTPUT"
+          if [ "$UPLOAD" = true ]; then
+            echo "Building ${sha:0:9} as $version ($BUILD), for TestFlight." | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Building ${sha:0:9} as $version ($BUILD), to check it; nothing is uploaded." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
+  build:
+    name: Build ${{ needs.plan.outputs.version }} (${{ needs.plan.outputs.build }})
+    needs: plan
+    runs-on: macos-26
+    timeout-minutes: 60
+    # No secrets here, and nothing it can write: this is where the build's
+    # own code runs.
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      BUILD: ${{ needs.plan.outputs.build }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      - name: Xcode, and its iOS SDK
+        run: |
+          xcodebuild -version
+          sdk=$(xcrun --sdk iphoneos --show-sdk-version)
+          echo "iOS SDK $sdk"
+          [ "${sdk%%.*}" -ge "$MIN_IOS_SDK" ] || { echo "App Store Connect needs the iOS $MIN_IOS_SDK SDK or later." >&2; exit 1; }
+      # As CI's iOS job builds it (ci.yml), without its cache: a release is
+      # built from scratch.
+      - name: Install the pinned Rust toolchain, with iOS's targets
+        working-directory: core
+        run: rustup toolchain install && rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+      - name: Build the core for iPhones (and the simulator), without its test hooks
+        run: tools/ios-core.sh build
+      - name: The core doesn't have the network recorder
+        run: tools/check-recorder.sh without app/ios/PassBundleCore.xcframework/*/libpassbundle_core.a
+      - name: Install Flutter at the pinned release
+        run: |
+          git clone --quiet --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          test "$(git -C "$RUNNER_TEMP/flutter" rev-parse HEAD)" = "$FLUTTER_COMMIT"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      - name: Turn off analytics
+        run: |
+          flutter config --no-analytics
+          flutter --disable-analytics
+      - name: The Dart packages pubspec.lock pins, and no others
+        working-directory: app
+        run: flutter pub get --enforce-lockfile
+      - name: Build the archive, unsigned, with this version
+        working-directory: app
+        run: flutter build ipa --release --no-codesign --build-name "$VERSION" --build-number "$BUILD"
+      - name: Check the archive
+        run: |
+          archive=app/build/ios/archive/Runner.xcarchive
+          app="$archive/Products/Applications/Runner.app"
+          appex="$app/PlugIns/AutoFill.appex"
+          # The app and its AutoFill extension: who they are, this version,
+          # iOS 17 and later, Face ID's sentence, the icons and launch
+          # screen, and the encryption answer if Info.plist gives one.
+          python3 -I - "$archive" <<'CHECK'
+          import os, plistlib, sys
+          archive = sys.argv[1]
+          version, build = os.environ["VERSION"], os.environ["BUILD"]
+          app = f"{archive}/Products/Applications/Runner.app"
+          load = lambda path: plistlib.load(open(path, "rb"))
+          props = load(f"{archive}/Info.plist")["ApplicationProperties"]
+          assert props["CFBundleIdentifier"] == "com.passbundle.app", props
+          assert (props["CFBundleShortVersionString"], props["CFBundleVersion"]) == (version, build), props
+          for path, ident in ((app, "com.passbundle.app"), (f"{app}/PlugIns/AutoFill.appex", "com.passbundle.app.autofill")):
+              info = load(f"{path}/Info.plist")
+              assert info["CFBundleIdentifier"] == ident, (path, info["CFBundleIdentifier"])
+              assert (info["CFBundleShortVersionString"], info["CFBundleVersion"]) == (version, build), path
+              assert info["MinimumOSVersion"] == "17.0", (path, info["MinimumOSVersion"])
+              assert info["CFBundleDisplayName"] == "PassBundle", path
+              assert info.get("NSFaceIDUsageDescription"), f"{path} has no Face ID sentence"
+              assert os.path.isfile(f"{path}/PrivacyInfo.xcprivacy"), f"{path} has no privacy manifest"
+          info = load(f"{app}/Info.plist")
+          extension = load(f"{app}/PlugIns/AutoFill.appex/Info.plist")["NSExtension"]
+          assert extension["NSExtensionPointIdentifier"] == "com.apple.authentication-services-credential-provider-ui"
+          for key in ("CFBundleIcons", "CFBundleIcons~ipad"):
+              assert info[key]["CFBundlePrimaryIcon"]["CFBundleIconName"] == "AppIcon", key
+          assert os.path.isfile(f"{app}/Assets.car"), "no compiled asset catalog"
+          assert info["UILaunchStoryboardName"] == "LaunchScreen"
+          assert os.path.isdir(f"{app}/Base.lproj/LaunchScreen.storyboardc"), "no launch screen"
+          # iPad multitasking takes every orientation.
+          assert len(info["UISupportedInterfaceOrientations~ipad"]) == 4
+          encryption = info.get("ITSAppUsesNonExemptEncryption")
+          if encryption is None:
+              print("::notice::Info.plist doesn't say ITSAppUsesNonExemptEncryption, so App Store Connect asks about encryption for each build (docs/app-store.md, \"Export compliance\").")
+          else:
+              print(f"ITSAppUsesNonExemptEncryption: {encryption}")
+          print(f"PassBundle {version} ({build}), com.passbundle.app with com.passbundle.app.autofill, iOS 17 and later.")
+          CHECK
+          # Each program and library for iPhones' chip alone.
+          find "$app" -type f -print0 | while IFS= read -r -d '' file; do
+            [[ "$(file -b "$file")" == *Mach-O* ]] || continue
+            archs=$(lipo -archs "$file")
+            [ "$archs" = arm64 ] || { echo "$file is for $archs" >&2; exit 1; }
+          done
+          # The core is in both, with the functions Dart and Swift call, and
+          # without its test hooks or the network recorder.
+          [ "$(nm -gU "$app/Runner" | grep -c ' _pb_')" -gt 0 ] || { echo "The app doesn't have the core." >&2; exit 1; }
+          symbols=$(nm -gU "$appex/AutoFill")
+          for symbol in _pb_fillable _pb_passkey_assert; do
+            grep -q " $symbol\$" <<< "$symbols" || { echo "The extension doesn't have $symbol." >&2; exit 1; }
+          done
+          for binary in "$app/Runner" "$appex/AutoFill"; do
+            if LC_ALL=C grep -a -q -E 'PB_DATA_DIR|PB_SECRETS|PB_ALLOW_SCREENSHOTS' "$binary"; then
+              echo "$binary has the core's test hooks." >&2
+              exit 1
+            fi
+          done
+          tools/check-recorder.sh without "$app/Runner" "$appex/AutoFill"
+          # Upload signs with the entitlements this file names: they must be
+          # the project's.
+          python3 -I - <<'CHECK'
+          import json, os, plistlib
+          for var, path in (("APP_ENTITLEMENTS", "app/ios/Runner/Runner.entitlements"), ("AUTOFILL_ENTITLEMENTS", "app/ios/AutoFill/AutoFill.entitlements")):
+              ours = plistlib.load(open(path, "rb"))
+              assert json.loads(os.environ[var]) == ours, f"{var} in ios-release.yml isn't {path}: {json.dumps(ours)}"
+          print("The workflow's entitlements are the project's.")
+          CHECK
+          du -sh "$app" "$appex"
+      - name: Required reason APIs, each in its bundle's privacy manifest
+        # What App Store Connect looks for in an upload (ITMS-91053): each
+        # program or library that uses one of Apple's required reason APIs
+        # must be in a bundle whose PrivacyInfo.xcprivacy names its category
+        # (developer.apple.com/documentation/bundleresources/describing-use-of-required-reason-api).
+        # This looks at what each imports by name; it can't see a call made
+        # some other way.
+        run: |
+          python3 -I - app/build/ios/archive/Runner.xcarchive/Products/Applications/Runner.app <<'SCAN'
+          import pathlib, plistlib, subprocess, sys
+          app = pathlib.Path(sys.argv[1])
+          prefix = "NSPrivacyAccessedAPICategory"
+          # Each category's APIs, as a program imports them (C functions and
+          # Foundation's constants and classes), from Apple's list.
+          imports = {
+              "FileTimestamp": {"_stat", "_fstat", "_fstatat", "_lstat", "_getattrlist", "_getattrlistbulk", "_fgetattrlist", "_getattrlistat",
+                                "_NSFileCreationDate", "_NSFileModificationDate", "_NSURLContentModificationDateKey", "_NSURLCreationDateKey"},
+              "SystemBootTime": {"_mach_absolute_time"},
+              "DiskSpace": {"_statfs", "_statvfs", "_fstatfs", "_fstatvfs", "_getattrlist", "_fgetattrlist", "_getattrlistat",
+                            "_NSURLVolumeAvailableCapacityKey", "_NSURLVolumeAvailableCapacityForImportantUsageKey",
+                            "_NSURLVolumeAvailableCapacityForOpportunisticUsageKey", "_NSURLVolumeTotalCapacityKey",
+                            "_NSFileSystemFreeSize", "_NSFileSystemSize"},
+              "UserDefaults": {"_OBJC_CLASS_$_NSUserDefaults"},
+          }
+          # The ones that are Objective-C methods, by their selectors.
+          selectors = {"SystemBootTime": b"\0systemUptime\0", "ActiveKeyboards": b"\0activeInputModes\0"}
+          def bundle(path):
+              for parent in path.parents:
+                  if parent.suffix in (".app", ".appex", ".framework"):
+                      return parent
+          used = {}
+          for path in sorted(app.rglob("*")):
+              if not path.is_file() or "_CodeSignature" in path.parts:
+                  continue
+              data = path.read_bytes()
+              if data[:4] not in (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe"):
+                  continue
+              names = set(subprocess.run(["nm", "-u", "-j", str(path)], capture_output=True, text=True, check=True).stdout.split())
+              names = {n.removesuffix("$INODE64") for n in names}
+              found = used.setdefault(bundle(path), {})
+              for category, apis in imports.items():
+                  hits = names & apis
+                  if hits:
+                      found.setdefault(category, set()).update(f"{path.name}: {h}" for h in hits)
+              for category, selector in selectors.items():
+                  if selector in data:
+                      found.setdefault(category, set()).add(f"{path.name}: {selector.strip(b'\0').decode()}")
+          missing = []
+          for where, found in sorted(used.items()):
+              manifest = where / "PrivacyInfo.xcprivacy"
+              declared = {}
+              if manifest.is_file():
+                  for entry in plistlib.load(open(manifest, "rb")).get("NSPrivacyAccessedAPITypes", []):
+                      declared[entry["NSPrivacyAccessedAPIType"].removeprefix(prefix)] = entry.get("NSPrivacyAccessedAPITypeReasons", [])
+              name = where.relative_to(app.parent)
+              print(f"{name}: {'its manifest declares ' + ', '.join(f'{c} {r}' for c, r in sorted(declared.items())) if manifest.is_file() else 'no privacy manifest'}")
+              for category, hits in sorted(found.items()):
+                  ok = bool(declared.get(category))
+                  print(f"  {category}: {'declared' if ok else 'NOT DECLARED'} ({', '.join(sorted(hits))})")
+                  if not ok:
+                      missing.append(f"{name} uses {category}")
+              for category in sorted(set(declared) - set(found)):
+                  print(f"  {category}: declared, not seen in what it imports")
+          if missing:
+              sys.exit("Missing from privacy manifests: " + "; ".join(missing))
+          SCAN
+      - name: Pack the archive
+        run: |
+          mkdir dist
+          ditto -c -k --sequesterRsrc --keepParent app/build/ios/archive/Runner.xcarchive "dist/PassBundle-$VERSION-$BUILD-ios-unsigned.xcarchive.zip"
+          ls -l dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: passbundle-ios-${{ needs.plan.outputs.version }}-${{ needs.plan.outputs.build }}-unsigned
+          path: dist
+          if-no-files-found: error
+          retention-days: 7
+      # Upload's signing steps, run here as it runs them on a copy of the
+      # archive, with a made-up team, so a pull request shows they work
+      # before the owner's first upload does. Only Xcode's signing for the
+      # App Store and the upload itself are left for that.
+      - name: Rehearse upload's ad hoc signing and its check, with a made-up team
+        env:
+          TEAM_ID: REHEARSAL0
+        run: |
+          work="$RUNNER_TEMP/rehearsal"
+          mkdir -p "$work"
+          ruby -ryaml -e '
+            steps = YAML.load_file(ARGV[0])["jobs"]["upload"]["steps"]
+            { "Sign the archive ad hoc, with the entitlements named above" => "sign.sh",
+              "Check the signed app" => "check.sh" }.each do |name, file|
+              runs = steps.select { |s| s["name"] == name }.map { |s| s["run"] }
+              abort "upload has no single step named #{name}" unless runs.size == 1
+              File.write(File.join(ARGV[1], file), runs[0])
+            end
+          ' .github/workflows/ios-release.yml "$work"
+          ditto app/build/ios/archive/Runner.xcarchive "$work/Runner.xcarchive"
+          ARCHIVE="$work/Runner.xcarchive" bash "$work/sign.sh"
+          APP="$work/Runner.xcarchive/Products/Applications/Runner.app" MODE=adhoc bash "$work/check.sh"
+
+  simulator:
+    name: Build ${{ needs.plan.outputs.version }} (${{ needs.plan.outputs.build }}) for the iOS Simulator
+    needs: plan
+    runs-on: macos-26
+    timeout-minutes: 45
+    # No secrets here, and nothing it can write.
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      BUILD: ${{ needs.plan.outputs.build }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      - name: Xcode, and its iOS SDK
+        run: |
+          xcodebuild -version
+          sdk=$(xcrun --sdk iphoneos --show-sdk-version)
+          echo "iOS SDK $sdk"
+          [ "${sdk%%.*}" -ge "$MIN_IOS_SDK" ] || { echo "App Store Connect needs the iOS $MIN_IOS_SDK SDK or later." >&2; exit 1; }
+      - name: Install the pinned Rust toolchain, with iOS's targets
+        working-directory: core
+        run: rustup toolchain install && rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+      - name: Build the core for iPhones and the simulator, without its test hooks
+        run: tools/ios-core.sh build
+      - name: Install Flutter at the pinned release
+        run: |
+          git clone --quiet --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          test "$(git -C "$RUNNER_TEMP/flutter" rev-parse HEAD)" = "$FLUTTER_COMMIT"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      - name: Turn off analytics
+        run: |
+          flutter config --no-analytics
+          flutter --disable-analytics
+      - name: The Dart packages pubspec.lock pins, and no others
+        working-directory: app
+        run: flutter pub get --enforce-lockfile
+      # Flutter builds for the simulator only in debug mode. Its test
+      # settings come only from the environment, which a copy opened in the
+      # Simulator doesn't have, and Swift's stand-ins only from a test.
+      - name: Build the app for the simulator, with this version
+        working-directory: app
+        run: flutter build ios --simulator --debug --build-name "$VERSION" --build-number "$BUILD"
+      - name: Check it, and pack it
+        run: |
+          app=app/build/ios/iphonesimulator/Runner.app
+          plist() { /usr/libexec/PlistBuddy -c "Print :$1" "$2"; }
+          test "$(plist CFBundleIdentifier "$app/Info.plist")" = com.passbundle.app
+          test "$(plist CFBundleShortVersionString "$app/Info.plist")" = "$VERSION"
+          test "$(plist CFBundleVersion "$app/Info.plist")" = "$BUILD"
+          test "$(plist CFBundleIdentifier "$app/PlugIns/AutoFill.appex/Info.plist")" = com.passbundle.app.autofill
+          [ "$(lipo -archs "$app/Runner")" = arm64 ]
+          codesign --verify --deep --strict "$app"
+          mkdir -p stage dist
+          ditto "$app" stage/PassBundle.app
+          ditto -c -k --sequesterRsrc --keepParent stage/PassBundle.app dist/passbundle-ios-simulator.zip
+          ls -l dist
+          {
+            echo "PassBundle $VERSION ($BUILD) for the iOS Simulator: the passbundle-ios-simulator.zip artifact (Macs with Apple silicon). Unzip it, then drag PassBundle.app onto a booted iPhone in Simulator, or:"
+            echo
+            echo '    xcrun simctl install booted PassBundle.app && xcrun simctl launch booted com.passbundle.app'
+          } >> "$GITHUB_STEP_SUMMARY"
+      # One file, as it is: the download is the zip itself.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: dist/passbundle-ios-simulator.zip
+          archive: false
+          if-no-files-found: error
+          retention-days: 7
+
+  upload:
+    name: Sign ${{ needs.plan.outputs.version }} (${{ needs.plan.outputs.build }}) for the App Store, and upload it
+    needs: [plan, build]
+    if: needs.plan.outputs.upload == 'true'
+    runs-on: macos-26
+    timeout-minutes: 30
+    # The App Store Connect API key's secrets (docs/app-store.md): in this
+    # environment, which the owner limits to main, or the repository's.
+    environment: ios-release
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      BUILD: ${{ needs.plan.outputs.build }}
+      ARCHIVE: ${{ github.workspace }}/work/Runner.xcarchive
+    # No checkout: nothing from the repository runs here, only Apple's tools
+    # (codesign, xcodebuild, altool, security), Python's standard library,
+    # and this file's own shell.
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: passbundle-ios-${{ needs.plan.outputs.version }}-${{ needs.plan.outputs.build }}-unsigned
+          path: unsigned
+      - name: Xcode, and its iOS SDK
+        run: |
+          xcodebuild -version
+          sdk=$(xcrun --sdk iphoneos --show-sdk-version)
+          echo "iOS SDK $sdk"
+          [ "${sdk%%.*}" -ge "$MIN_IOS_SDK" ] || { echo "App Store Connect needs the iOS $MIN_IOS_SDK SDK or later." >&2; exit 1; }
+      - name: The App Store Connect API key
+        id: key
+        env:
+          KEY_ID: ${{ secrets.PASSBUNDLE_ASC_KEY_ID }}
+          ISSUER_ID: ${{ secrets.PASSBUNDLE_ASC_ISSUER_ID }}
+          KEY_P8: ${{ secrets.PASSBUNDLE_ASC_KEY_P8 }}
+          TEAM_ID: ${{ secrets.PASSBUNDLE_APPLE_TEAM_ID }}
+        run: |
+          if [ -z "$KEY_ID" ] || [ -z "$ISSUER_ID" ] || [ -z "$KEY_P8" ] || [ -z "$TEAM_ID" ]; then
+            echo "::notice::No App Store Connect API key in this repository's secrets (PASSBUNDLE_ASC_KEY_ID, PASSBUNDLE_ASC_ISSUER_ID, PASSBUNDLE_ASC_KEY_P8, PASSBUNDLE_APPLE_TEAM_ID): the archive stays unsigned (the build's artifact), and nothing is uploaded."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          [[ "$KEY_ID" =~ ^[A-Z0-9]{10}$ ]] || { echo "PASSBUNDLE_ASC_KEY_ID isn't a key ID (10 letters and digits)." >&2; exit 1; }
+          [[ "$ISSUER_ID" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || { echo "PASSBUNDLE_ASC_ISSUER_ID isn't an issuer ID (a UUID)." >&2; exit 1; }
+          [[ "$TEAM_ID" =~ ^[A-Z0-9]{10}$ ]] || { echo "PASSBUNDLE_APPLE_TEAM_ID isn't a team ID (10 letters and digits)." >&2; exit 1; }
+          umask 077
+          # Where altool looks for it, as AuthKey_<key ID>.p8; xcodebuild is
+          # given the path.
+          mkdir -p "$RUNNER_TEMP/private_keys"
+          key="$RUNNER_TEMP/private_keys/AuthKey_$KEY_ID.p8"
+          # The .p8 file's text as it is, or in base64.
+          if [[ "$KEY_P8" == *"BEGIN PRIVATE KEY"* ]]; then
+            printf '%s\n' "$KEY_P8" > "$key"
+          else
+            printf '%s' "$KEY_P8" | base64 --decode > "$key"
+          fi
+          openssl pkey -in "$key" -noout || { echo "PASSBUNDLE_ASC_KEY_P8 isn't the .p8 file's private key." >&2; exit 1; }
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+      - name: Unpack the archive, and check it's this version
+        if: steps.key.outputs.ready == 'true'
+        run: |
+          mkdir -p "$(dirname "$ARCHIVE")"
+          ditto -x -k "unsigned/PassBundle-$VERSION-$BUILD-ios-unsigned.xcarchive.zip" "$(dirname "$ARCHIVE")"
+          info="$ARCHIVE/Products/Applications/Runner.app/Info.plist"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$info")" = com.passbundle.app
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$info")" = "$VERSION"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$info")" = "$BUILD"
+      # Xcode's App Store signature keeps the entitlements the archive's own
+      # signature has, those the profile allows; the build's archive is
+      # unsigned, so it has none. Signed ad hoc with these first (the app's
+      # and the extension's, the team's ID in place of
+      # $(AppIdentifierPrefix), as a development signature would have them),
+      # the App Store signature has them too. Build rehearses this step and
+      # the check below.
+      - name: Sign the archive ad hoc, with the entitlements named above
+        if: steps.key.outputs.ready == 'true'
+        env:
+          TEAM_ID: ${{ secrets.PASSBUNDLE_APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          app="$ARCHIVE/Products/Applications/Runner.app"
+          [ -d "$app" ] || { echo "No Runner.app in the archive." >&2; exit 1; }
+          # Nothing nested but frameworks and the one extension.
+          [ "$(ls "$app/PlugIns")" = AutoFill.appex ] || { echo "PlugIns isn't just AutoFill.appex: $(ls "$app/PlugIns")" >&2; exit 1; }
+          for other in Watch AppClips Extensions SystemExtensions; do
+            [ ! -e "$app/$other" ] || { echo "The app has $other." >&2; exit 1; }
+          done
+          entitlements() {
+            python3 -I -c 'import json, os, plistlib, sys
+          team, ident, var = sys.argv[1:4]
+          wanted = json.loads(os.environ[var].replace("$(AppIdentifierPrefix)", team + "."))
+          wanted["application-identifier"] = team + "." + ident
+          wanted["com.apple.developer.team-identifier"] = team
+          sys.stdout.buffer.write(plistlib.dumps(wanted))' "$TEAM_ID" "$1" "$2" > "$3"
+            plutil -lint "$3"
+          }
+          entitlements com.passbundle.app APP_ENTITLEMENTS "$RUNNER_TEMP/app.entitlements"
+          entitlements com.passbundle.app.autofill AUTOFILL_ENTITLEMENTS "$RUNNER_TEMP/autofill.entitlements"
+          sign() { codesign --force --timestamp=none --sign - "$@"; }
+          # Inside out: frameworks, the extension, then the app.
+          for item in "$app"/Frameworks/* "$app"/PlugIns/AutoFill.appex/Frameworks/*; do
+            [ -e "$item" ] || continue
+            case "$item" in
+              *.framework | *.dylib) sign "$item" ;;
+              *) echo "Something other than a framework in Frameworks: $item" >&2; exit 1 ;;
+            esac
+          done
+          sign --entitlements "$RUNNER_TEMP/autofill.entitlements" "$app/PlugIns/AutoFill.appex"
+          sign --entitlements "$RUNNER_TEMP/app.entitlements" "$app"
+          codesign --verify --deep --strict "$app"
+          echo "Signed ad hoc, with the app's and the extension's entitlements."
+      - name: Sign for the App Store, with Apple's cloud signing
+        if: steps.key.outputs.ready == 'true'
+        env:
+          KEY_ID: ${{ secrets.PASSBUNDLE_ASC_KEY_ID }}
+          ISSUER_ID: ${{ secrets.PASSBUNDLE_ASC_ISSUER_ID }}
+          TEAM_ID: ${{ secrets.PASSBUNDLE_APPLE_TEAM_ID }}
+        run: |
+          options="$RUNNER_TEMP/ExportOptions.plist"
+          # App Store Connect's distribution, signed by Xcode for the team
+          # (automatic signing: the distribution certificate is Apple's
+          # cloud-managed one, the profiles made or renewed as needed), with
+          # this build number as it is, for external testers too.
+          python3 -I -c 'import plistlib, sys
+          sys.stdout.buffer.write(plistlib.dumps({
+              "method": "app-store-connect",
+              "destination": "export",
+              "signingStyle": "automatic",
+              "teamID": sys.argv[1],
+              "uploadSymbols": True,
+              "manageAppVersionAndBuildNumber": False,
+              "testFlightInternalTestingOnly": False,
+          }))' "$TEAM_ID" > "$options"
+          plutil -lint "$options"
+          xcodebuild -exportArchive \
+            -archivePath "$ARCHIVE" \
+            -exportPath "$RUNNER_TEMP/export" \
+            -exportOptionsPlist "$options" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$RUNNER_TEMP/private_keys/AuthKey_$KEY_ID.p8" \
+            -authenticationKeyID "$KEY_ID" \
+            -authenticationKeyIssuerID "$ISSUER_ID"
+          ls -l "$RUNNER_TEMP/export"
+          ipas=("$RUNNER_TEMP"/export/*.ipa)
+          [ "${#ipas[@]}" = 1 ] && [ -f "${ipas[0]}" ] || { echo "Not one IPA in the export." >&2; exit 1; }
+          mv "${ipas[0]}" "$RUNNER_TEMP/PassBundle.ipa"
+          ditto -x -k "$RUNNER_TEMP/PassBundle.ipa" "$RUNNER_TEMP/ipa"
+      - name: Check the signed app
+        if: steps.key.outputs.ready == 'true'
+        env:
+          TEAM_ID: ${{ secrets.PASSBUNDLE_APPLE_TEAM_ID }}
+          APP: ${{ runner.temp }}/ipa/Payload/Runner.app
+          MODE: store
+        run: |
+          set -euo pipefail
+          # The app and its extension, each: this version, a whole
+          # signature, exactly the entitlements it should have, and signed
+          # ad hoc (MODE=adhoc, build's rehearsal) or for the App Store by
+          # this team (MODE=store), whose profile lists no devices.
+          python3 -I - <<'CHECK'
+          import json, os, plistlib, subprocess, sys
+          app, team, mode = os.environ["APP"], os.environ["TEAM_ID"], os.environ["MODE"]
+          assert mode in ("adhoc", "store"), mode
+          def run(*args):
+              done = subprocess.run(args, capture_output=True, text=True)
+              if done.returncode:
+                  sys.exit(f"{' '.join(args)}: {done.stderr}")
+              return done
+          for path, ident, var in ((app, "com.passbundle.app", "APP_ENTITLEMENTS"),
+                                   (f"{app}/PlugIns/AutoFill.appex", "com.passbundle.app.autofill", "AUTOFILL_ENTITLEMENTS")):
+              info = plistlib.load(open(f"{path}/Info.plist", "rb"))
+              assert info["CFBundleIdentifier"] == ident, path
+              assert (info["CFBundleShortVersionString"], info["CFBundleVersion"]) == (os.environ["VERSION"], os.environ["BUILD"]), path
+              run("codesign", "--verify", "--deep", "--strict", path)
+              signed = run("codesign", "-d", "--entitlements", "-", "--xml", path).stdout.encode()
+              have = plistlib.loads(signed) if signed.strip() else {}
+              want = json.loads(os.environ[var].replace("$(AppIdentifierPrefix)", team + "."))
+              want["application-identifier"] = f"{team}.{ident}"
+              want["com.apple.developer.team-identifier"] = team
+              if mode == "store":
+                  # TestFlight's, and never a debugger's.
+                  want["beta-reports-active"] = True
+                  if "get-task-allow" in have:
+                      want["get-task-allow"] = False
+              if have != want:
+                  sys.exit(f"{path}'s entitlements aren't what they should be.\n  have: {json.dumps(have, sort_keys=True)}\n  want: {json.dumps(want, sort_keys=True)}")
+              details = run("codesign", "-dvv", path).stderr
+              if mode == "adhoc":
+                  assert "Signature=adhoc" in details, details
+              else:
+                  assert f"TeamIdentifier={team}" in details, details
+                  authority = [line for line in details.splitlines() if line.startswith("Authority=")]
+                  assert authority and authority[0].startswith(("Authority=Apple Distribution:", "Authority=iPhone Distribution:")), authority
+                  profile = plistlib.loads(run("security", "cms", "-D", "-i", f"{path}/embedded.mobileprovision").stdout.encode())
+                  assert profile["TeamIdentifier"] == [team], profile["TeamIdentifier"]
+                  assert profile["Entitlements"]["application-identifier"] == f"{team}.{ident}", profile["Entitlements"]
+                  assert "ProvisionedDevices" not in profile and not profile.get("ProvisionsAllDevices"), "not an App Store profile"
+              print(f"{ident}: {mode}, with {', '.join(sorted(have))}")
+          if mode == "store":
+              # Every framework in it signed by the same team.
+              for item in sorted(os.listdir(f"{app}/Frameworks")):
+                  details = run("codesign", "-dvv", f"{app}/Frameworks/{item}").stderr
+                  assert f"TeamIdentifier={team}" in details, (item, details)
+          CHECK
+      - name: Validate it with App Store Connect, and upload it
+        if: steps.key.outputs.ready == 'true'
+        env:
+          KEY_ID: ${{ secrets.PASSBUNDLE_ASC_KEY_ID }}
+          ISSUER_ID: ${{ secrets.PASSBUNDLE_ASC_ISSUER_ID }}
+        run: |
+          # altool, as App Store Connect's help says to upload from a
+          # command line (developer.apple.com/help/app-store-connect/manage-builds/upload-builds),
+          # with the API key from private_keys in the folder it runs in.
+          cd "$RUNNER_TEMP"
+          export API_PRIVATE_KEYS_DIR="$RUNNER_TEMP/private_keys"
+          altool() {
+            local log="$RUNNER_TEMP/altool.log" status=0
+            xcrun altool "$1" --file PassBundle.ipa --type ios --apiKey "$KEY_ID" --apiIssuer "$ISSUER_ID" --output-format normal 2>&1 | tee "$log" || status=$?
+            [ "$status" = 0 ] && grep -q -E 'SUCCEEDED|No errors (validating|uploading)' "$log"
+          }
+          altool --validate-app || { echo "App Store Connect refused it (above); nothing was uploaded." >&2; exit 1; }
+          altool --upload-app || { echo "The upload failed (above)." >&2; exit 1; }
+          {
+            echo "Uploaded PassBundle $VERSION ($BUILD) to App Store Connect."
+            echo
+            echo "It shows in TestFlight once Apple has processed it, often 10 to 30 minutes; Apple emails the team if processing finds a problem. Then (docs/app-store.md): answer the encryption question if App Store Connect asks, and add the build to the external group."
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Remove the key
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/private_keys"
+          rm -f "$RUNNER_TEMP/PassBundle.ipa"
