@@ -54,6 +54,11 @@ pub(super) struct Change {
     /// Folders the change puts items in, which have to be in the body it's
     /// made on: another process may have deleted one.
     pub(super) folders: Vec<String>,
+    /// The body's `icons` member, its website icons (vault/icons.rs): the
+    /// JSON for its new value, a type 2 string. It replaces what's there,
+    /// another process's included: they're only a copy of what websites
+    /// answered, so nothing can be lost.
+    pub(super) icons: Option<String>,
 }
 
 /// Why a change can't be made on a body.
@@ -83,7 +88,7 @@ impl Change {
     /// nothing is made if anything it touches isn't what it had.
     pub(super) fn made_on(&self, text: &str) -> Result<Zeroizing<String>, Refused> {
         // The body's lists, by where each one's value is.
-        let mut found: [Option<Range<usize>>; 3] = [None, None, None];
+        let mut found: [Option<Range<usize>>; 4] = [None, None, None, None];
         let mut members = 0;
         let mut twice = false;
         let read = json::each_field(text, |name, value| {
@@ -92,6 +97,9 @@ impl Change {
                 "ciphers" => 0,
                 "folders" => 1,
                 "removed" => 2,
+                // Only for a change of its own, so a body that has it twice
+                // refuses that change and no other.
+                "icons" if self.icons.is_some() => 3,
                 _ => return true,
             };
             twice |= found[at].replace(range_in(text, value)).is_some();
@@ -100,7 +108,7 @@ impl Change {
         if !read || twice {
             return Err(Refused::Damaged);
         }
-        let [items, folders, removed] = found;
+        let [items, folders, removed, icons] = found;
         let items = items.ok_or(Refused::Damaged)?;
         for needed in &self.folders {
             let there = match &folders {
@@ -158,6 +166,12 @@ impl Change {
                     replaced.push((range, format!("[{}]", all.join(","))));
                 }
                 None => added.push(format!("\"removed\":[{}]", entries.join(","))),
+            }
+        }
+        if let Some(value) = &self.icons {
+            match icons {
+                Some(range) => replaced.push((range, value.clone())),
+                None => added.push(format!("\"icons\":{value}")),
             }
         }
         splice(text, replaced, &added, members > 0)

@@ -469,6 +469,9 @@ void main() {
           )
           .first;
       await tester.scrollUntilVisible(tile, 100, scrollable: scroll);
+      // It stops once the row is built, which can be just below the screen,
+      // and jumps to it: the next frame lays it out where it shows.
+      await tester.pumpAndSettle();
       expect(find.text(neverBackedUp), findsOneWidget);
       List<FileSystemEntity> leftHere() =>
           Directory('${phone.exports.path}/export').listSync();
@@ -1343,6 +1346,9 @@ void main() {
             )
             .first,
       );
+      // It stops once the row is built, which can be just below the screen,
+      // and jumps to it: the next frame lays it out where it shows.
+      await tester.pumpAndSettle();
       File('$dir/local.json').writeAsStringSync('[]');
       await tester.tap(tile);
       await pumpUntil(tester, find.text('$handedOnWords $notNoted'));

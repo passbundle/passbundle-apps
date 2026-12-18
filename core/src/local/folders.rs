@@ -63,10 +63,12 @@ pub enum Choice {
     /// When "Checking it's remembered" next asks for the master password
     /// (piece 8, remembered.rs).
     Remembered,
+    /// Its own website icon setting (vault/icons.rs).
+    SiteIcons,
 }
 
 impl Choice {
-    pub const ALL: [Choice; 7] = [
+    pub const ALL: [Choice; 8] = [
         Choice::Preferences,
         Choice::Generator,
         Choice::Reminders,
@@ -74,6 +76,7 @@ impl Choice {
         Choice::BackupReminder,
         Choice::Pin,
         Choice::Remembered,
+        Choice::SiteIcons,
     ];
 
     pub fn name(self) -> &'static str {
@@ -85,6 +88,7 @@ impl Choice {
             Choice::BackupReminder => "backup-reminder.json",
             Choice::Pin => "pin.json",
             Choice::Remembered => "remembered.json",
+            Choice::SiteIcons => "site-icons.json",
         }
     }
 
