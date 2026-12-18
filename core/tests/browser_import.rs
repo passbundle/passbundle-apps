@@ -34,6 +34,10 @@ use zeroize::Zeroizing;
 mod losing_proxy;
 use losing_proxy::{Lose, LosingProxy};
 
+#[path = "support/personal.rs"]
+mod personal;
+use personal::{under_personal_email, PERSONAL_EMAIL};
+
 fn vectors() -> Value {
     serde_json::from_str(include_str!("vectors/core-v1.json")).unwrap()
 }
@@ -159,11 +163,19 @@ struct Sample {
 impl Sample {
     /// The sample vault kept here, signed in to `server`, with `policies`.
     fn new(server: &str, policies: Value) -> Sample {
+        let mut sync = vectors()["sync"].clone();
+        sync["policies"] = policies;
+        Sample::kept(server, &sync)
+    }
+
+    /// An account whose sync is `sync` kept here, signed in to `server`
+    /// with its own email.
+    fn kept(server: &str, sync: &Value) -> Sample {
         let v = vectors();
         let pre = &v["account"]["pbkdf2"]["prelogin"];
         let dir =
             std::env::temp_dir().join(format!("pb-core-import-{}", uuid::Uuid::new_v4().simple()));
-        let email = v["account"]["salt"].as_str().unwrap().to_owned();
+        let email = sync["profile"]["email"].as_str().unwrap().to_owned();
         let store = Store::new(&dir);
         store
             .save_settings(&Settings {
@@ -176,8 +188,6 @@ impl Sample {
                 device_identifier: "d".into(),
             })
             .unwrap();
-        let mut sync = v["sync"].clone();
-        sync["policies"] = policies;
         store.save_sync(&sync.to_string()).unwrap();
         let secrets = Arc::new(MemorySecretStore::default());
         assert!(secrets.keep(server, &email, "kept-refresh-token"));
@@ -969,7 +979,6 @@ fn a_locked_or_signed_out_app_reads_nothing() {
 
 const CONTOSO: &str = "8f9a7c1e-3b2d-4e5f-9a8b-7c6d5e4f3a2b";
 const OWN_FOLDER: &str = "2c3d4e5f-6071-4829-9ab0-c1d2e3f40516";
-const PERSONAL_EMAIL: &str = "ana.lopez@gmail.com";
 
 fn org_key() -> SymmetricKey {
     SymmetricKey::from_bytes(
@@ -1005,7 +1014,7 @@ fn personal_sync() -> Value {
     let mut sync = vectors()["sync"].clone();
     sync["policies"] = json!([]);
     sync["profile"]["organizations"] = json!([]);
-    sync["profile"]["email"] = json!(PERSONAL_EMAIL);
+    under_personal_email(&mut sync);
     sync["collections"] = json!([]);
     let ciphers: Vec<Value> = sync["ciphers"]
         .as_array()
@@ -1016,15 +1025,6 @@ fn personal_sync() -> Value {
         .collect();
     sync["ciphers"] = json!(ciphers);
     sync
-}
-
-/// A sample kept here whose sync is `sync`, signed in to `server`.
-fn sample_with(server: &str, sync: &Value) -> Sample {
-    let sample = Sample::new(server, json!([]));
-    Store::new(&sample.dir)
-        .save_sync(&sync.to_string())
-        .unwrap();
-    sample
 }
 
 /// Chrome's Work profile, signed in with the work email, holding a work
@@ -1068,7 +1068,7 @@ fn bodies(sent: &Sent, path: &str) -> Vec<Value> {
 #[test]
 fn a_work_accounts_import_sorts_work_into_the_own_folder_and_counts_the_personal_ones() {
     let (url, sent) = stand_in_with(work_sync(true));
-    let sample = sample_with(&url, &work_sync(true));
+    let sample = Sample::kept(&url, &work_sync(true));
     let mut app = sample.unlocked();
     let sorting = app.import_sorting().unwrap();
     assert_eq!(sorting.organization, "Contoso");
@@ -1160,9 +1160,9 @@ fn a_work_accounts_import_sorts_work_into_the_own_folder_and_counts_the_personal
 #[test]
 fn personal_logins_go_to_the_personal_account_here_and_never_to_the_work_server() {
     let (work_url, work_sent) = stand_in_with(work_sync(true));
-    let work = sample_with(&work_url, &work_sync(true));
+    let work = Sample::kept(&work_url, &work_sync(true));
     let (personal_url, personal_sent) = stand_in_numbered(personal_sync(), 1);
-    let personal = sample_with(&personal_url, &personal_sync());
+    let personal = Sample::kept(&personal_url, &personal_sync());
     let mut app = work.unlocked();
     let mut personal_app = personal.unlocked();
     assert!(app.is_work_account_here());
@@ -1252,7 +1252,7 @@ fn personal_logins_go_to_the_personal_account_here_and_never_to_the_work_server(
 #[test]
 fn without_the_own_folder_the_import_reads_nothing_and_sends_nothing() {
     let (url, sent) = stand_in_with(work_sync(false));
-    let sample = sample_with(&url, &work_sync(false));
+    let sample = Sample::kept(&url, &work_sync(false));
     let mut app = sample.unlocked();
     assert_eq!(app.import_sorting().unwrap().own_folder, None);
     let fixture = mixed_computer();
@@ -1298,7 +1298,7 @@ fn an_account_no_policy_binds_doesnt_sort_and_a_cancelled_sort_saves_nothing() {
         .is_err());
 
     let (url, sent_work) = stand_in_with(work_sync(true));
-    let work = sample_with(&url, &work_sync(true));
+    let work = Sample::kept(&url, &work_sync(true));
     let mut app = work.unlocked();
     app.sort_browser_import(
         &fixture.home,

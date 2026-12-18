@@ -17,7 +17,9 @@ use serde_json::{json, Value};
 mod stand_in;
 use stand_in::{open, sent, user_key, Sample, StandIn, IT, ORG};
 
-const PERSONAL_EMAIL: &str = "ana.lopez@gmail.com";
+#[path = "support/personal.rs"]
+mod personal;
+use personal::{under_personal_email, PERSONAL_EMAIL};
 
 /// A member of Contoso, which keeps items out of Personal, with its shared
 /// folder as their own folder when `own_folder`.
@@ -35,7 +37,7 @@ fn as_member(sync: &mut Value, own_folder: bool) {
 fn as_personal(sync: &mut Value) {
     sync["policies"] = json!([]);
     sync["profile"]["organizations"] = json!([]);
-    sync["profile"]["email"] = PERSONAL_EMAIL.into();
+    under_personal_email(sync);
     sync["collections"] = json!([]);
     let mine: Vec<Value> = sync["ciphers"]
         .as_array()
