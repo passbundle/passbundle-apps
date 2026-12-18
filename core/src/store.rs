@@ -87,6 +87,16 @@ pub struct Screenshots {
     pub allow: bool,
 }
 
+/// Website icons for the vaults on this device that use the device's
+/// setting (the meta repo's DESIGN.md, "Website icons for a local vault,
+/// and icons people pick (D44)"): off until the person turns them on. Each
+/// local vault can say on or off for itself instead (local/vault/icons.rs).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct LocalIcons {
+    pub on: bool,
+}
+
 /// The account's sealed refresh token, on the Mac (secrets.rs).
 const SEALED_REFRESH_TOKEN: &str = "session.sealed";
 
@@ -332,6 +342,20 @@ impl Store {
         self.write(
             "screenshots.json",
             &serde_json::to_string_pretty(screenshots).expect("screenshots always serialize"),
+        )
+    }
+
+    /// The device's website icon setting for local vaults (`LocalIcons`).
+    pub fn local_icons(&self) -> LocalIcons {
+        self.read("local-icons.json")
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save_local_icons(&self, icons: &LocalIcons) -> Result<()> {
+        self.write(
+            "local-icons.json",
+            &serde_json::to_string_pretty(icons).expect("the setting always serializes"),
         )
     }
 

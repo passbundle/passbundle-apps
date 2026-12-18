@@ -24,7 +24,13 @@
 #      on its screen again (Android 11 and later, as for trusting it);
 #   7. locked with biometric unlock off, "Unlock PassBundle" asks for the
 #      master password in PassBundle's own dialog (a wrong one says so),
-#      then offers the login, which fills once it's picked.
+#      then offers the login, which fills once it's picked;
+#   8. (Android 14 and later) passkeys: made and used through Credential
+#      Manager; and asking again before a passkey sign-in (D38), with the
+#      account's organization asking on the test site: unlocking in
+#      Android's sheet is the check, asked once; without biometric unlock,
+#      the sign-in waits for the master password, and Cancel signs nothing;
+#      and with the setting off it signs as before, without asking.
 #
 # Needs an emulator, a test server (PB_TEST_SERVER, tools/test-server.sh), and
 # what tools/android-app-test.sh needs.
@@ -375,6 +381,45 @@ if [ "$(a shell getprop ro.build.version.sdk | tr -d '\r')" -ge 30 ]; then
   echo "Untrusted: the website's login isn't offered there again."
 fi
 
+# Android 14 and later freeze an app about ten seconds after it was last in
+# use (the cached apps freezer), and the app's half runs in PassBundle's
+# process: frozen, it never sees the script's files. Changing the
+# organization's setting on the test server (cargo, below) takes about that
+# long after the last passkey, and the app's half, frozen meanwhile, never
+# synced it. So while the script waits on the app's half, PassBundle is
+# kept out of the freezer: `am unfreeze` thaws it and drops a freeze that's
+# pending, and then with --sticky no new one starts. Plain `am unfreeze`
+# afterwards lets Android freeze it again, as on a phone.
+unfreeze() {
+  [ "$(a shell getprop ro.build.version.sdk | tr -d '\r')" -ge 34 ] || return 0
+  a shell am unfreeze "$@" com.passbundle.app > /dev/null || echo "PassBundle couldn't be kept out of the freezer (am unfreeze $*)." >&2
+}
+kept_awake() {
+  unfreeze
+  unfreeze --sticky
+}
+# Asks the app's half for something with a file, and waits for its answer (a
+# file it leaves), with PassBundle kept out of the freezer meanwhile.
+ask() {
+  a shell run-as com.passbundle.app rm -f "files/$2" > /dev/null 2>&1 || true
+  kept_awake
+  a shell run-as com.passbundle.app touch "files/$1"
+  reached "$2" "$3"
+  unfreeze
+}
+# The phone's clock now, as its log reads it, and how many times the
+# biometric stand-in was asked since then (Biometric.kt logs each).
+on_the_phone_now() { a shell date "'+%m-%d %H:%M:%S.000'" | tr -d '\r'; }
+stand_ins_since() { a logcat -d -T "$1" -s PassBundle:D 2> /dev/null | grep -c 'biometric stand-in asked' || true; }
+# The keyboard down, if it's up, so what's under it can be tapped (Back,
+# which the keyboard takes for itself while it's up).
+no_keyboard() {
+  if a shell dumpsys input_method | grep -qE 'mInputShown=true|mIsInputViewShown=true'; then
+    a shell input keyevent KEYCODE_BACK
+    sleep 1
+  fi
+}
+
 # Passkeys (Android 14 and later): the test app makes one in PassBundle
 # through Android's Credential Manager, then signs in with it, checking what
 # comes back as a site would (PasskeySiteActivity). The test site is on
@@ -382,19 +427,39 @@ fi
 # to add it there; making one again for the same account replaces it there;
 # and one the site says it has already is refused. Android's own sheets come
 # between, which differ by version: step through them by their buttons until
-# PassBundle's dialog or the result shows.
+# PassBundle's dialog or the result shows. One look at the screen each time,
+# for what's wanted and then the buttons, so a button is tapped only where
+# what's wanted wasn't there yet: never the Continue of PassBundle's own
+# dialog that was wanted (which can't be tapped for its first moment anyway).
 through() {
-  local want=$1
+  local want=$1 at
   shift
   for _ in $(seq 40); do
-    [ -n "$(where "$want")" ] && return 0
-    local button
-    for button in "$@" "^(Create|CREATE)$" "^(Continue|CONTINUE)$" "^Sign in$" "^(Use passkey|USE PASSKEY)$" "^PassBundle$" "^(Save|SAVE)$"; do
-      if [ -n "$(where "$button")" ]; then
-        tap "$button"
-        break
-      fi
-    done
+    at=$(screen | python3 -c '
+import re, sys
+xml, want, buttons = sys.stdin.read(), sys.argv[1], sys.argv[2:]
+nodes = re.findall(r"<node [^>]*>", xml)
+def first(pattern):
+    for n in nodes:
+        label = " ".join(t for t in re.findall(r"(?:text|content-desc)=\"([^\"]*)\"", n) if t)
+        if re.search(pattern, label):
+            x1, y1, x2, y2 = map(int, re.search(r"bounds=\"\[(\d+),(\d+)\]\[(\d+),(\d+)\]\"", n).groups())
+            return "%d %d" % ((x1 + x2) // 2, (y1 + y2) // 2)
+    return None
+if first(want):
+    print("there")
+else:
+    for button in buttons:
+        at = first(button)
+        if at:
+            print(at)
+            break
+' "$want" "$@" "^(Create|CREATE)$" "^(Continue|CONTINUE)$" "^Sign in$" "^(Use passkey|USE PASSKEY)$" "^PassBundle$" "^(Save|SAVE)$")
+    [ "$at" = there ] && return 0
+    if [ -n "$at" ]; then
+      # shellcheck disable=SC2086
+      a shell input tap $at
+    fi
     sleep 1
   done
   echo "Never got to: $want" >&2
@@ -438,17 +503,36 @@ if [ "$(a shell getprop ro.build.version.sdk | tr -d '\r')" -ge 34 ]; then
   tap "id=com.passbundle.autofilltest:id/make_known_passkey"
   through "^Refused: the site has this passkey already$"
   echo "Refused: a passkey the site has already isn't made again or replaced."
+
+  # Asking again before a passkey sign-in (D38; the meta repo's DESIGN.md):
+  # the account's own organization asks on the test site, set as its owner
+  # would, with the master password's hash (examples/test_passkey_ask_again.rs),
+  # and the app syncs it.
+  echo "Asking again: the account's organization asks on the test site"
+  (cd core && cargo run --locked --quiet --example test_passkey_ask_again -- "$PB_TEST_SERVER" "$email" "$password" chosenSites passkeys.example.test) > /dev/null
+  ask autofill-sync autofill-synced "PassBundle never synced the organization's setting."
+  asks=$(a shell run-as com.passbundle.app cat files/autofill-synced | tr -d '\r')
+  [ "$asks" = "Contoso asks on: passkeys.example.test." ] || { echo "The organization's setting didn't reach the app: $asks" >&2; exit 1; }
+  # Locked, Android's sheet offers "Unlock PassBundle" first; with biometric
+  # unlock on, that's the fingerprint (the debug build's stand-in, which
+  # logs each time it's asked), and it's the check the setting asks for, so
+  # picking the passkey after it asks nothing more.
+  echo "Asking again, locked: unlocking in Android's sheet is the check, asked once"
+  ask autofill-lock autofill-locked "PassBundle never locked."
+  since=$(on_the_phone_now)
+  tap "id=com.passbundle.autofilltest:id/sign_in_passkey"
+  through "^Signed in with a passkey" "^Unlock PassBundle" "^ana@passkeys\.example\.test$"
+  shown "^Signed in with a passkey, signature checked$"
+  shown "^User verified$"
+  asked=$(stand_ins_since "$since")
+  [ "$asked" = 1 ] || { echo "The fingerprint was asked for $asked times: once to unlock in the sheet, then again for the passkey?" >&2; exit 1; }
+  echo "Asked once: the unlock in the sheet was the check, and the site was told the person was verified."
 fi
 
 # "Immediately" (docs/phones.md, "Locking"): with it chosen, a vault that
 # autofill or a passkey unlocked locks as soon as the fill or the passkey is
 # handed back, without waiting for the screen to go off (the app's half
 # turns that off here, so only the hand-back can lock it).
-ask() {
-  a shell run-as com.passbundle.app rm -f "files/$2" > /dev/null 2>&1 || true
-  a shell run-as com.passbundle.app touch "files/$1"
-  reached "$2" "$3"
-}
 # The test app stopped, from the home screen. Stopping it while it's in front
 # would show what's under it, which can be PassBundle's own screen, and that
 # leaving again locks the vault with "Immediately", which isn't what's tested.
@@ -526,7 +610,67 @@ pick "^Autofill test app" "^autofill@example.test$" "id=com.passbundle.autofillt
 offers_unlock "The vault stayed unlocked after unlocking with the master password from autofill and filling, with Immediately chosen."
 echo "Filled: unlocked with the master password from autofill, then the login picked."
 
-# The app's half can end now.
+# Asking again before a passkey sign-in (D38), without biometric unlock: the
+# sign-in waits for the master password in PassBundle's dialog, Cancel signs
+# nothing, and the master password signs, verified; with the organization's
+# setting off, it signs as before, without asking (the site prefers
+# verification, which without biometric unlock asks nothing). Biometric
+# unlock is off now and "Immediately" chosen (above), so every passkey handed
+# back, or none, locks the vault: it's unlocked as the app's screens would
+# before each. The test app keeps its passkey's key only while it runs, and
+# it was stopped above: a new passkey takes the last one's place first.
+if [ "$(a shell getprop ro.build.version.sdk | tr -d '\r')" -ge 34 ]; then
+  echo "Asking again, without biometric unlock: the sign-in waits for the master password, and Cancel signs nothing"
+  away
+  a shell am start -W -n com.passbundle.autofilltest/.PasskeySiteActivity > /dev/null
+  ask autofill-unlock autofill-unlocked "PassBundle never unlocked."
+  tap "id=com.passbundle.autofilltest:id/make_passkey"
+  through "^Replace the passkey for ana@passkeys\.example\.test on passkeys\.example\.test\?"
+  # Replace can't be tapped for its first moment.
+  sleep 2
+  tap "^(Replace|REPLACE)$"
+  shown "^Made a passkey for passkeys.example.test$"
+  ask autofill-unlock autofill-unlocked "PassBundle never unlocked."
+  tap "id=com.passbundle.autofilltest:id/sign_in_passkey"
+  through "^Confirm it's you before signing in with a passkey here\.$" "^ana@passkeys\.example\.test$"
+  # It waits: nothing is signed while the dialog asks.
+  sleep 3
+  shown "^Confirm it's you before signing in with a passkey here\.$"
+  [ -z "$(where '^Signed in with a passkey')" ] || { echo "The passkey signed before the master password was given." >&2; exit 1; }
+  no_keyboard
+  tap "^(Cancel|CANCEL)$"
+  shown "^Signing in failed"
+  [ -z "$(where '^Signed in with a passkey')" ] || { echo "Cancel signed in with the passkey." >&2; exit 1; }
+  echo "Cancelled: the site got no passkey."
+
+  echo "Asking again, without biometric unlock: the master password, then it signs"
+  ask autofill-unlock autofill-unlocked "PassBundle never unlocked."
+  tap "id=com.passbundle.autofilltest:id/sign_in_passkey"
+  through "^Confirm it's you before signing in with a passkey here\.$" "^ana@passkeys\.example\.test$"
+  # Typed, then Enter, as the keyboard's Go would (its Continue can sit under
+  # the keyboard on a small screen).
+  type_in "${password// /%s}"
+  a shell input keyevent KEYCODE_ENTER
+  shown "^Signed in with a passkey, signature checked$"
+  shown "^User verified$"
+  echo "Signed in: only once the master password was given, and the site was told the person was verified."
+
+  echo "With the organization's setting off: it signs as before, without asking"
+  (cd core && cargo run --locked --quiet --example test_passkey_ask_again -- "$PB_TEST_SERVER" "$email" "$password" off) > /dev/null
+  ask autofill-sync autofill-synced "PassBundle never synced the organization's setting."
+  asks=$(a shell run-as com.passbundle.app cat files/autofill-synced | tr -d '\r')
+  [ -z "$asks" ] || { echo "The organization still asks after turning it off: $asks" >&2; exit 1; }
+  tap "id=com.passbundle.autofilltest:id/sign_in_passkey"
+  # A dialog asking would get Continue with nothing typed, which signs
+  # nothing, so getting signed in means nothing asked.
+  through "^Signed in with a passkey" "^ana@passkeys\.example\.test$"
+  shown "^Signed in with a passkey, signature checked$"
+  shown "^User not verified$"
+  echo "As before: nothing asked, and the site was told so."
+fi
+
+# The app's half can end now (out of the freezer, so it sees that).
+kept_awake
 a shell run-as com.passbundle.app touch files/autofill-done
 wait "$setup"
 tail -3 "$setup_log"

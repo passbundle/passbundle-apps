@@ -36,7 +36,8 @@ import java.security.spec.X509EncodedKeySpec
  * account (user handle), so making one again replaces the last. It can also
  * ask for one while naming the last it made among those it has
  * (`excludeCredentials`), which WebAuthn says is refused. It says on screen
- * how each went.
+ * how each went, and for a sign-in whether the authenticator says it
+ * verified the person (WebAuthn's UV flag).
  */
 class PasskeySiteActivity : Activity() {
     private companion object {
@@ -45,6 +46,7 @@ class PasskeySiteActivity : Activity() {
 
     private val manager by lazy { CredentialManager.create(this) }
     private lateinit var result: TextView
+    private lateinit var verified: TextView
     private var publicKey: PublicKey? = null
 
     /** The last passkey made, by its ID (base64url). */
@@ -53,6 +55,7 @@ class PasskeySiteActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         result = TextView(this).apply { id = R.id.result }
+        verified = TextView(this).apply { id = R.id.verified }
         val make = Button(this).apply {
             id = R.id.make_passkey
             text = "Make a passkey"
@@ -76,6 +79,7 @@ class PasskeySiteActivity : Activity() {
                 addView(signIn)
                 addView(makeKnown)
                 addView(result)
+                addView(verified)
             },
         )
     }
@@ -145,6 +149,7 @@ class PasskeySiteActivity : Activity() {
         val key = publicKey ?: return say("Make a passkey first")
         // What an earlier sign-in said goes, so the test sees this one's answer.
         say("Signing in")
+        runOnUiThread { verified.text = "" }
         val challenge = challenge()
         val request =
             JSONObject()
@@ -170,6 +175,9 @@ class PasskeySiteActivity : Activity() {
                     verifier.update(signed)
                     if (!verifier.verify(unb64(answer.getString("signature")))) return say("Signing in went wrong: the signature doesn't verify")
                     if (String(unb64(answer.getString("userHandle"))) != "user-1") return say("Signing in went wrong: another account")
+                    // The authenticator data's flags: 0x04 is "user verified".
+                    val flags = unb64(answer.getString("authenticatorData"))[32].toInt()
+                    verified.text = if ((flags and 0x04) != 0) "User verified" else "User not verified"
                     say("Signed in with a passkey, signature checked")
                 }
 

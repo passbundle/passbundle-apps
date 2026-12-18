@@ -1358,6 +1358,11 @@ fn well_formed(field: &Field, seen: &[String]) -> Option<String> {
         "keykeeper.fill" => (field.kind == 1).then(|| well_formed_rule(value)).flatten(),
         crate::vault::EXPIRES_FIELD => (once && well_formed_date(value)).then(|| value.to_owned()),
         crate::expiration::REMIND_FIELD => once.then(|| well_formed_remind(value)).flatten(),
+        // A picked icon (picked_icon.rs): hidden, once, and one of its two
+        // forms, written again in exactly that form.
+        crate::picked_icon::FIELD => (once && field.kind == 1)
+            .then(|| crate::picked_icon::PickedIcon::parse(value).map(|icon| icon.text()))
+            .flatten(),
         crate::templates::TEMPLATE_FIELD => once
             .then(|| {
                 let marker: Value = serde_json::from_str(value).ok()?;
@@ -1743,6 +1748,50 @@ mod tests {
         assert_eq!(fields[0].0, "Imported keykeeper.fill");
         assert_eq!(fields[1].0, "Imported keykeeper.expires");
         assert_eq!(renamed, 2);
+    }
+
+    #[test]
+    fn a_picked_icon_comes_back_from_our_json_only_hidden_once_and_well_formed() {
+        let symbol = r#"{ "symbol": "bank", "tone": "emerald", "v": 1, "extra": true }"#;
+        let (fields, renamed) = guarded(
+            vec![
+                field("keykeeper.icon", symbol, 1),
+                // A second is never ours.
+                field(
+                    "keykeeper.icon",
+                    r#"{"v":1,"symbol":"key","tone":"gold"}"#,
+                    1,
+                ),
+            ],
+            true,
+        );
+        assert_eq!(
+            fields,
+            [
+                (
+                    "keykeeper.icon".into(),
+                    r#"{"v":1,"symbol":"bank","tone":"emerald"}"#.into()
+                ),
+                (
+                    "Imported keykeeper.icon".into(),
+                    r#"{"v":1,"symbol":"key","tone":"gold"}"#.into()
+                ),
+            ]
+        );
+        assert_eq!(renamed, 1);
+        // Hidden, or it isn't one; and only one of its two forms.
+        for (value, kind) in [
+            (symbol, 0),
+            (r#"{"v":2,"symbol":"bank","tone":"emerald"}"#, 1),
+            (r#"{"v":1,"png":"AAAA"}"#, 1),
+            ("bank", 1),
+        ] {
+            let (fields, _) = guarded(vec![field("keykeeper.icon", value, kind)], true);
+            assert_eq!(fields[0].0, "Imported keykeeper.icon", "{value}");
+        }
+        // From anywhere else, never.
+        let (fields, _) = guarded(vec![field("keykeeper.icon", symbol, 1)], false);
+        assert_eq!(fields[0].0, "Imported keykeeper.icon");
     }
 
     #[test]

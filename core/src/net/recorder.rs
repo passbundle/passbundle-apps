@@ -11,11 +11,13 @@
 //!
 //! It's under everything a feature can set: in builds with the feature,
 //! every client `net.rs` makes has this module's resolver and connector from
-//! the start (`agent`), and each is ureq's own, which a release uses, behind
-//! a check. A request's own settings (its timeouts, redirects, proxy, or TLS)
-//! can't replace either. Each connection is checked too, since ureq sends a
-//! request on one it kept without asking the connector, and through a proxy
-//! without asking the resolver either:
+//! the start (`agent`), and each is the one a release uses, behind a check:
+//! ureq's own, or for site icons, the resolver that keeps only public
+//! addresses (net.rs, `PublicOnly`) over ureq's. A request's own settings
+//! (its timeouts, redirects, proxy, or TLS) can't replace either. Each
+//! connection is checked too, since ureq sends a request on one it kept
+//! without asking the connector, and through a proxy without asking the
+//! resolver either:
 //! - While a recorder is on, no kept connection is used again, so every
 //!   request makes its own, which is written down. One kept from before the
 //!   recorder started isn't used either, and the same goes for a client made
@@ -277,14 +279,14 @@ fn place(uri: &Uri) -> (String, u16) {
     (host.to_owned(), port.unwrap_or(0))
 }
 
-/// ureq's own resolver, with each name written down or refused first.
+/// The client's own resolver, with each name written down or refused first.
 #[derive(Debug)]
-struct RecordedResolver {
+struct RecordedResolver<R> {
     purpose: Purpose,
-    inner: DefaultResolver,
+    inner: R,
 }
 
-impl Resolver for RecordedResolver {
+impl<R: Resolver> Resolver for RecordedResolver<R> {
     fn resolve(
         &self,
         uri: &Uri,
@@ -418,10 +420,10 @@ impl Transport for RecordedTransport {
     }
 }
 
-/// The library's client for `net::Client`: the one a release's would be, over
-/// the recorder whether or not one is on, so one kept from before a recorder
-/// starts is under it too.
-pub(super) fn agent(purpose: Purpose, config: Config) -> Agent {
+/// The library's client for `net::Client`: the one a release's would be,
+/// with its own resolver, over the recorder whether or not one is on, so one
+/// kept from before a recorder starts is under it too.
+pub(super) fn agent(purpose: Purpose, config: Config, resolver: impl Resolver) -> Agent {
     Agent::with_parts(
         config,
         RecordedConnector {
@@ -430,15 +432,16 @@ pub(super) fn agent(purpose: Purpose, config: Config) -> Agent {
         },
         RecordedResolver {
             purpose,
-            inner: DefaultResolver::default(),
+            inner: resolver,
         },
     )
 }
 
 /// A purpose's own client, for the recorder's tests to point at any address:
-/// asset links never ask an IP address, for one. `plain` is for a stand-in
-/// on this computer, over plain HTTP, where the client's code has a way to
-/// say so.
+/// asset links never ask an IP address, for one, and site icons only public
+/// ones, never through a proxy, so theirs is made without those checks
+/// (net.rs, `PublicOnly`). `plain` is for a stand-in on this computer, over
+/// plain HTTP, where the client's code has a way to say so.
 pub struct Probe(Client);
 
 impl Probe {
@@ -450,6 +453,7 @@ impl Probe {
             Purpose::Updates => super::updates(plain, 10),
             #[cfg(phone)]
             Purpose::Updates => unreachable!("phones' updaters are their own"),
+            Purpose::SiteIcons => super::site_icons_unchecked(),
         })
     }
 

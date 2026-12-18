@@ -483,7 +483,7 @@ fn every_call_on(on: &On, walked: &mut Walked) {
 
 /// The calls that aren't about a vault, and why: the walk doesn't make
 /// them.
-const NOT_ABOUT_A_VAULT: [(&str, &str); 61] = [
+const NOT_ABOUT_A_VAULT: [(&str, &str); 65] = [
     ("pb_sign_in", "signing in to an account"),
     ("pb_sign_up", "making an account"),
     ("pb_finish_sign_in", "signing in: two-step login"),
@@ -529,6 +529,18 @@ const NOT_ABOUT_A_VAULT: [(&str, &str); 61] = [
     ("pb_use_agent_home", "the desktop agent, for tests"),
     ("pb_appearance", "the device's own choice"),
     ("pb_set_appearance", "the device's own choice"),
+    (
+        "pb_local_icons_device",
+        "the device's own choice: website icons for the vaults that use it",
+    ),
+    (
+        "pb_set_local_icons_device",
+        "the device's own choice: website icons for the vaults that use it",
+    ),
+    (
+        "pb_icon_picture",
+        "a picture from the person's files made into an icon: no vault, and nothing sent",
+    ),
     ("pb_screenshots", "the device's own choice"),
     ("pb_set_screenshots", "the device's own choice"),
     ("pb_save_nudge_no", "the device's own choice"),
@@ -561,6 +573,7 @@ const NOT_ABOUT_A_VAULT: [(&str, &str); 61] = [
     ("pb_test_device_seal", "a test hook"),
     ("pb_test_device_seal_round_trip", "a test hook"),
     ("pb_test_icons", "a test hook"),
+    ("pb_test_site_icons", "a test hook"),
     ("pb_test_expiration", "a test hook"),
     ("pb_test_fields", "a test hook"),
     ("pb_test_own_health_seen_by", "a test hook"),
@@ -997,6 +1010,18 @@ fn every_call_on_a_local_vault_sends_nothing_and_each_refusal_says_so() {
         // Backups (piece 5): saved with no master password, never over a
         // file that's there, one for a phone's picker, when the last one
         // was, the reminder, and "Not now".
+        // Website icons (D44): its setting, off, and a refresh with it
+        // off, which asks nothing of anyone.
+        walked.put("pb_local_icons", answer(pb_local_icons(vault.as_ptr())));
+        let icons_off = c("off");
+        walked.put(
+            "pb_set_local_icons",
+            answer(pb_set_local_icons(vault.as_ptr(), icons_off.as_ptr())),
+        );
+        walked.put(
+            "pb_local_icons_refresh",
+            answer(pb_local_icons_refresh(vault.as_ptr())),
+        );
         let backup = c(dir.join("Walk.pbvault").to_str().unwrap());
         walked.put(
             "pb_local_backup_status",
@@ -1220,6 +1245,9 @@ fn every_call_on_a_local_vault_sends_nothing_and_each_refusal_says_so() {
         "pb_local_backup to hand on",
         "pb_local_backup_handed_on",
         "pb_local_backup_not_now",
+        "pb_local_icons",
+        "pb_set_local_icons",
+        "pb_local_icons_refresh",
         "pb_local_restore_check",
         "pb_local_restore_open",
         "pb_local_restore in place",
@@ -1445,6 +1473,16 @@ fn every_call_on_a_local_vault_sends_nothing_and_each_refusal_says_so() {
         "https://mail.example.test"
     );
     assert_eq!(get("pb_icon")["icon"], Value::Null);
+    // Website icons are off at first, and the refresh asked nothing.
+    assert_eq!(
+        (
+            get("pb_local_icons")["setting"].clone(),
+            get("pb_local_icons")["device"].clone(),
+            get("pb_local_icons")["on"].clone()
+        ),
+        (json!("device"), json!(false), json!(false))
+    );
+    assert_eq!(get("pb_local_icons_refresh")["asked"], 0);
     assert_eq!(get("pb_reveal"), "pw-mail");
     assert_eq!(
         get("pb_reveal asks"),

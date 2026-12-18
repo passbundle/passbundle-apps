@@ -6,6 +6,7 @@ import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.text.InputType
+import android.view.KeyEvent
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
@@ -23,7 +24,9 @@ import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialUnknownException
 import androidx.credentials.exceptions.domerrors.InvalidStateError
 import androidx.credentials.exceptions.publickeycredential.CreatePublicKeyCredentialDomException
+import androidx.credentials.provider.BeginGetCredentialRequest
 import androidx.credentials.provider.BeginGetCredentialResponse
+import androidx.credentials.provider.BeginGetPublicKeyCredentialOption
 import androidx.credentials.provider.PendingIntentHandler
 import org.json.JSONArray
 import org.json.JSONObject
@@ -54,6 +57,9 @@ class PasskeyActivity : Activity() {
 
         /** What `clientDataJSON` says when a browser gave the hash (Android's guidance: a placeholder). */
         private val PLACEHOLDER = "{}".toByteArray(Charsets.UTF_8)
+
+        /** "Unlock PassBundle" in Android's sheet, the check for the passkey picked from it next (PasskeyProof.SheetUnlocks). */
+        private val sheetUnlocks = PasskeyProof.SheetUnlocks()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -92,6 +98,10 @@ class PasskeyActivity : Activity() {
                 return@unlock cancel()
             }
             background({ PasskeyProvider.entries(this, request) }) { response ->
+                // That unlock was the check for a passkey of this account's
+                // picked next for this request, so it isn't asked twice.
+                val caller = request.callingAppInfo?.packageName
+                if (response != null && caller != null) sheetUnlocks.unlocked(account, requests(request), caller)
                 val result = Intent()
                 PendingIntentHandler.setBeginGetCredentialResponse(result, response ?: BeginGetCredentialResponse())
                 setResult(RESULT_OK, result)
@@ -102,6 +112,14 @@ class PasskeyActivity : Activity() {
             }
         }
     }
+
+    /** The sites' requests in Android's first ask: each one's relying party ID and challenge. */
+    private fun requests(request: BeginGetCredentialRequest): Set<PasskeyProof.SheetUnlocks.Request> =
+        request.beginGetCredentialOptions.filterIsInstance<BeginGetPublicKeyCredentialOption>().mapNotNull { option ->
+            val json = runCatching { JSONObject(option.requestJson) }.getOrNull() ?: return@mapNotNull null
+            val rpId = json.optString("rpId").ifEmpty { return@mapNotNull null }
+            PasskeyProof.SheetUnlocks.Request(rpId, json.optString("challenge"))
+        }.toSet()
 
     // --- Signing in ---
 
@@ -121,8 +139,17 @@ class PasskeyActivity : Activity() {
                     }
                 } ?: return@background failGet("PassBundle doesn't have that passkey anymore.")
             // The person's setting or an organization's may ask again before a
-            // passkey sign-in on this site, whatever it wants (D38).
-            prove(account, item.takeIf { entry.optBoolean("reprompt") }, json.optString("userVerification", "preferred"), entry.optBoolean("askAgain")) { verified ->
+            // passkey sign-in on this site, whatever it wants (D38). Unlocking
+            // in the sheet for this request was the check, though.
+            val unlockedForIt =
+                sheetUnlocks.take(account, PasskeyProof.SheetUnlocks.Request(rpId, challenge), request.callingAppInfo.packageName)
+            prove(
+                account,
+                item.takeIf { entry.optBoolean("reprompt") },
+                json.optString("userVerification", "preferred"),
+                entry.optBoolean("askAgain"),
+                unlockedForIt,
+            ) { verified ->
                 if (verified == null) return@prove failGet(null)
                 val clientData = if (caller.browser && option.clientDataHash != null) null else Passkeys.clientData("webauthn.get", challenge, caller)
                 val hash = clientData?.let(Passkeys::sha256) ?: option.clientDataHash!!
@@ -568,9 +595,18 @@ class PasskeyActivity : Activity() {
      * (`reprompt`, its id), else Face ID or a fingerprint (or the master
      * password without them) when the site requires it or prefers it, or
      * always where a setting asks again on the site (`askAgain`, D38;
-     * PasskeyProof.kt). `done(verified)`, null if they cancelled.
+     * PasskeyProof.kt); not again where they unlocked the account in
+     * Android's sheet for this request (`unlockedForIt`). `done(verified)`,
+     * null if they cancelled.
      */
-    private fun prove(account: String, reprompt: String?, wanted: String, askAgain: Boolean = false, done: (Boolean?) -> Unit) {
+    private fun prove(
+        account: String,
+        reprompt: String?,
+        wanted: String,
+        askAgain: Boolean = false,
+        unlockedForIt: Boolean = false,
+        done: (Boolean?) -> Unit,
+    ) {
         // Locked (making one, say): unlocking is the proof, and it's needed anyway.
         val (shownAccount, locked) = shown()
         if (locked && shownAccount == account) {
@@ -585,8 +621,9 @@ class PasskeyActivity : Activity() {
             }
         }
         if (reprompt != null) return masterPassword("This login asks for your master password.", account, reprompt, done)
-        when (PasskeyProof.way(wanted, askAgain, Biometric.status(this, account) == "setUp")) {
+        when (PasskeyProof.way(wanted, askAgain, Biometric.status(this, account) == "setUp", unlockedForIt)) {
             PasskeyProof.Way.NOTHING -> done(false)
+            PasskeyProof.Way.UNLOCKED_FOR_IT -> done(true)
             PasskeyProof.Way.BIOMETRIC ->
                 Biometric.unlock(this, account) { unlocked, error ->
                     when {
@@ -632,10 +669,14 @@ class PasskeyActivity : Activity() {
                 .setNegativeButton("Cancel") { _, _ -> done(null) }
                 .setOnCancelListener { done(null) }
                 .create()
-        password.setOnEditorActionListener { _, action, _ ->
-            if (action != EditorInfo.IME_ACTION_GO) return@setOnEditorActionListener false
-            dialog.dismiss()
-            check()
+        // The keyboard's Go, or Enter on a keyboard of keys (as FillActivity's).
+        password.setOnEditorActionListener { _, action, event ->
+            val enter = event?.keyCode == KeyEvent.KEYCODE_ENTER
+            if (action != EditorInfo.IME_ACTION_GO && !enter) return@setOnEditorActionListener false
+            if (!enter || event?.action == KeyEvent.ACTION_DOWN) {
+                dialog.dismiss()
+                check()
+            }
             true
         }
         dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)

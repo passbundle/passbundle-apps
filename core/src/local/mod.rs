@@ -71,7 +71,7 @@ pub use restore::{Backup, RestoreError, NEVER_SEEN};
 pub(crate) use saving::test_hooks;
 pub use saving::{Kept, Newer};
 pub(crate) use vault::may_change;
-pub use vault::{suggest, BackedUp, Here, LocalError, LocalVault, A_PIN, SERVER};
+pub use vault::{suggest, BackedUp, Here, IconSetting, LocalError, LocalVault, A_PIN, SERVER};
 pub use write::{write_backup, File, Saved, Unlocked};
 
 /// What a vault's file starts with, and the version this reads and writes.
