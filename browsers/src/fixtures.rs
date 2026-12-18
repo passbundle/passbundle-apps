@@ -1038,71 +1038,108 @@ impl Fixture {
         let addons: Vec<Value> = add_ons
             .iter()
             .map(|a| {
-                json!({
-                    "id": a.id,
-                    "syncGUID": "{a1b2c3d4-0000-4000-8000-000000000001}",
-                    "version": a.version,
-                    "type": a.kind,
-                    "loader": null,
-                    "updateURL": null,
-                    "installOrigins": null,
-                    "manifestVersion": 2,
-                    "optionsURL": null,
-                    "optionsType": null,
-                    "aboutURL": null,
-                    "defaultLocale": {
-                        "name": a.name,
-                        "description": "A made-up add-on for tests.",
-                        "creator": "Made Up",
-                        "homepageURL": "https://addon-home.example.test/",
-                    },
-                    "visible": true,
-                    "active": a.active,
-                    "userDisabled": !a.active,
-                    "appDisabled": false,
-                    "embedderDisabled": false,
-                    "installDate": 1_767_225_600_000_i64,
-                    "updateDate": 1_767_225_600_000_i64,
-                    "applyBackgroundUpdates": 1,
-                    "path": profile_dir.join("extensions").join(format!("{}.xpi", a.id)).to_string_lossy(),
-                    "skinnable": false,
-                    "sourceURI": "https://addons.mozilla.org/firefox/downloads/file/1/made_up.xpi",
-                    "releaseNotesURI": null,
-                    "softDisabled": false,
-                    "foreignInstall": a.foreign_install,
-                    "strictCompatibility": true,
-                    "locales": [],
-                    "targetApplications": [{ "id": "toolkit@mozilla.org", "minVersion": "58.0", "maxVersion": null }],
-                    "targetPlatforms": [],
-                    "signedState": 2,
-                    "signedTypes": [2, 1],
-                    "seen": true,
-                    "dependencies": [],
-                    "incognito": "spanning",
-                    "userPermissions": { "permissions": a.permissions, "origins": a.origins, "data_collection": [] },
-                    "optionalPermissions": {
-                        "permissions": ["optional-permission-sentinel"],
-                        "origins": [],
-                        "data_collection": [],
-                    },
-                    "icons": {},
-                    "iconURL": null,
-                    "blocklistAttentionDismissed": false,
-                    "blocklistState": if a.blocked { 2 } else { 0 },
-                    "blocklistURL": null,
-                    "startupData": { "persistentListeners": { "webRequest": { "onBeforeRequest": [[{
-                        "urls": ["https://startup-listener.example.test/*"],
-                        "types": null,
-                        "tabId": null,
-                        "windowId": null,
-                        "incognito": null,
-                    }, ["blocking"]]] } } },
-                    "hidden": false,
-                    "installTelemetryInfo": a.installed_by.as_ref().map(|s| json!({ "source": s, "method": "amWebAPI" })),
-                    "recommendationState": null,
-                    "rootURI": "jar:file:///made-up/!/",
-                    "location": a.location,
-                })
+                // In parts: one json! of every field is past the macro's
+                // recursion limit.
+                let path = profile_dir
+                    .join("extensions")
+                    .join(format!("{}.xpi", a.id));
+                let telemetry = a
+                    .installed_by
+                    .as_ref()
+                    .map(|s| json!({ "source": s, "method": "amWebAPI" }));
+                let parts = [
+                    json!({
+                        "id": a.id,
+                        "syncGUID": "{a1b2c3d4-0000-4000-8000-000000000001}",
+                        "version": a.version,
+                        "type": a.kind,
+                        "loader": null,
+                        "updateURL": null,
+                        "installOrigins": null,
+                        "manifestVersion": 2,
+                        "optionsURL": null,
+                        "optionsType": null,
+                        "aboutURL": null,
+                    }),
+                    json!({
+                        "defaultLocale": {
+                            "name": a.name,
+                            "description": "A made-up add-on for tests.",
+                            "creator": "Made Up",
+                            "homepageURL": "https://addon-home.example.test/",
+                        },
+                        "visible": true,
+                        "active": a.active,
+                        "userDisabled": !a.active,
+                        "appDisabled": false,
+                        "embedderDisabled": false,
+                        "installDate": 1_767_225_600_000_i64,
+                        "updateDate": 1_767_225_600_000_i64,
+                        "applyBackgroundUpdates": 1,
+                        "path": path.to_string_lossy(),
+                    }),
+                    json!({
+                        "skinnable": false,
+                        "sourceURI": "https://addons.mozilla.org/firefox/downloads/file/1/made_up.xpi",
+                        "releaseNotesURI": null,
+                        "softDisabled": false,
+                        "foreignInstall": a.foreign_install,
+                        "strictCompatibility": true,
+                        "locales": [],
+                        "targetApplications": [
+                            { "id": "toolkit@mozilla.org", "minVersion": "58.0", "maxVersion": null },
+                        ],
+                        "targetPlatforms": [],
+                        "signedState": 2,
+                        "signedTypes": [2, 1],
+                    }),
+                    json!({
+                        "seen": true,
+                        "dependencies": [],
+                        "incognito": "spanning",
+                        "userPermissions": {
+                            "permissions": a.permissions,
+                            "origins": a.origins,
+                            "data_collection": [],
+                        },
+                        "optionalPermissions": {
+                            "permissions": ["optional-permission-sentinel"],
+                            "origins": [],
+                            "data_collection": [],
+                        },
+                        "icons": {},
+                        "iconURL": null,
+                        "blocklistAttentionDismissed": false,
+                        "blocklistState": if a.blocked { 2 } else { 0 },
+                        "blocklistURL": null,
+                    }),
+                    json!({
+                        "startupData": { "persistentListeners": { "webRequest": {
+                            "onBeforeRequest": [[
+                                {
+                                    "urls": ["https://startup-listener.example.test/*"],
+                                    "types": null,
+                                    "tabId": null,
+                                    "windowId": null,
+                                    "incognito": null,
+                                },
+                                ["blocking"],
+                            ]],
+                        } } },
+                        "hidden": false,
+                        "installTelemetryInfo": telemetry,
+                        "recommendationState": null,
+                        "rootURI": "jar:file:///made-up/!/",
+                        "location": a.location,
+                    }),
+                ];
+                let mut addon = serde_json::Map::new();
+                for part in parts {
+                    if let Value::Object(fields) = part {
+                        addon.extend(fields);
+                    }
+                }
+                Value::Object(addon)
             })
             .collect();
         std::fs::write(
