@@ -235,7 +235,7 @@ fn each_span_lists_what_wasnt_used_since_it_looks_back_to() {
         made_on(sync, BACKUP, days_ago(400));
         made_on(sync, OFFICE_WIFI, days_ago(400));
     };
-    made(&mut *server.sync.lock().unwrap());
+    made(&mut server.sync.lock().unwrap());
     let sample = Sample::new(&server.url, &[], made);
     let theirs = json!({
         "type": "passbundle.last-used",
