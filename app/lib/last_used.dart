@@ -91,4 +91,4 @@ class NotUsedHeader extends StatelessWidget {
 }
 
 /// What the report's list says with nothing in it for the span picked.
-const notUsedNone = 'Every login was used in that time.';
+const notUsedNone = 'Every login has been used in that time.';
