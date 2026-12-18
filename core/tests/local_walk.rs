@@ -395,6 +395,23 @@ fn every_call_on(on: &On, walked: &mut Walked) {
             "pb_browser_turn_off",
             pb_browser_turn_off(id, empty.as_ptr()),
         );
+        // Imports that sort work and personal logins first (app/sorted_import.rs):
+        // a local vault isn't a work account, so nothing sorts there.
+        put("pb_import_sorting", pb_import_sorting(id));
+        put("pb_import_sort", pb_import_sort(id));
+        put(
+            "pb_import_save_sorted",
+            pb_import_save_sorted(id, empty.as_ptr()),
+        );
+        put(
+            "pb_browser_import_sort",
+            pb_browser_import_sort(id, profiles.as_ptr()),
+        );
+        put(
+            "pb_browser_import_finish",
+            pb_browser_import_finish(id, empty.as_ptr()),
+        );
+        put("pb_browser_import_cancel", pb_browser_import_cancel(id));
         let attachment = c("file-1");
         put(
             "pb_save_attachment",
@@ -1498,7 +1515,9 @@ fn every_call_on_a_local_vault_sends_nothing_and_each_refusal_says_so() {
     assert!(all.iter().all(|i| i["account"] == json!(id)), "{all:?}");
     // Passkeys are accounts' until piece 9.
     assert_eq!(get("pb_passkeys")["signedOut"], true);
-    // Work and personal: nothing to offer with one vault.
+    // Work and personal: nothing to offer with one vault, and nothing an
+    // import sorts.
+    assert_eq!(get("pb_import_sorting")["sorts"], false);
     assert_eq!(get("pb_save_nudge"), &Value::Null);
     assert_eq!(get("pb_sort_fix"), &Value::Null);
     assert_eq!(get("pb_move_sorted")["ok"], false);
@@ -1549,6 +1568,11 @@ fn every_call_on_a_local_vault_sends_nothing_and_each_refusal_says_so() {
         ("pb_browser_import_offer", NOT_YET),
         ("pb_browser_import", NOT_YET),
         ("pb_browser_turn_off", NOT_YET),
+        ("pb_import_sort", NOT_YET),
+        ("pb_import_save_sorted", NOT_YET),
+        ("pb_browser_import_sort", NOT_YET),
+        ("pb_browser_import_finish", NOT_YET),
+        ("pb_browser_import_cancel", NOT_YET),
         ("pb_save_attachment", NOT_YET),
         ("pb_save_attachment_in", NOT_YET),
         ("pb_attach_file", NOT_YET),
