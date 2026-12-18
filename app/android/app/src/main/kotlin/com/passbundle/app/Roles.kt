@@ -274,8 +274,24 @@ object Roles {
 
         /** Its words call it a one-time code, and nothing says it's a password or a PIN. */
         val codeWords: Boolean by lazy(LazyThreadSafetyMode.NONE) {
-            !marked && (says(CODE_EVEN_WITH_SECRET_WORDS) || (says(CODE_PHRASES) && !says(SECRET_WORDS) && !says(NOT_CODES)))
+            !marked &&
+                (says(CODE_EVEN_WITH_SECRET_WORDS) || ((says(CODE_PHRASES) || maskedCode) && !says(SECRET_WORDS) && !says(NOT_CODES)))
         }
+
+        /**
+         * Masked like a password and called only a code ("Enter the code we
+         * sent you"), or "Verification" in a box for 8 characters or fewer:
+         * a one-time code, never the password, as the extension has it
+         * (one-time-code-fields.ts). Never a card's security code.
+         */
+        private val maskedCode: Boolean by lazy(LazyThreadSafetyMode.NONE) {
+            typedPassword && cardWords != Role.CARD_CODE &&
+                (says(MASKED_CODE_WORDS) || (says(SHORT_BOX_CODE_WORDS) && shortBox))
+        }
+
+        /** It says it takes 8 characters or fewer. */
+        private val shortBox: Boolean
+            get() = (field.maxLength ?: field.html["maxlength"]?.trim()?.toIntOrNull())?.let { it in 1..8 } ?: false
 
         /** The card part its words say, if any. */
         val cardWords: Role? by lazy(LazyThreadSafetyMode.NONE) { if (says(NOT_CARDS)) null else cardRole() }
@@ -453,6 +469,12 @@ object Roles {
 
     /** A one-time code, though its words say password. */
     private val CODE_EVEN_WITH_SECRET_WORDS = listOf("one time password", "one time passcode", "one time pin")
+
+    /** A one-time code when masked like a password, by itself ("Enter the code we sent you"). */
+    private val MASKED_CODE_WORDS = listOf("code")
+
+    /** A one-time code when masked like a password in a short box. */
+    private val SHORT_BOX_CODE_WORDS = listOf("verification")
 
     /** A password or a PIN, which stays one. */
     private val SECRET_WORDS =
