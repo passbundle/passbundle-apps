@@ -393,6 +393,13 @@ jobs:
       # Simulator doesn't have, and Swift's stand-ins only from a test.
       - name: Build the app for the simulator, with this version
         working-directory: app
+        # Apple silicon's simulators only. Flutter builds for every simulator
+        # otherwise, Intel's too, which the core isn't built for
+        # (tools/ios-core.sh), and the app doesn't link ("Undefined symbol:
+        # _pb_unlock"). Flutter hands FLUTTER_XCODE_* to Xcode as settings.
+        env:
+          FLUTTER_XCODE_ARCHS: arm64
+          FLUTTER_XCODE_ONLY_ACTIVE_ARCH: 'YES'
         run: flutter build ios --simulator --debug --build-name "$VERSION" --build-number "$BUILD"
       - name: Check it, and pack it
         run: |
