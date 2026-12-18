@@ -228,13 +228,13 @@ impl App {
     }
 
     /// Unlocked, with a session: an import can save here.
-    fn can_save(&self) -> bool {
+    fn can_save_import(&self) -> bool {
         self.vault.is_some() && self.server.is_some() && self.session.is_some()
     }
 
     /// Marks these items as sorted, on this account's own server
     /// (sorted.rs). A server without it leaves them as they are.
-    fn mark(&mut self, ids: &[String]) {
+    fn mark_imported(&mut self, ids: &[String]) {
         if ids.is_empty() {
             return;
         }
@@ -246,9 +246,9 @@ impl App {
     /// Marks the items an import sent, found by their encrypted names in
     /// the sync kept since, as sorted.
     #[cfg(not(phone))]
-    fn mark_sorted(&mut self, names: &HashSet<String>) {
+    fn mark_imported_names(&mut self, names: &HashSet<String>) {
         let ids = crate::sorted::ids_sent(self.store.sync().as_deref(), names);
-        self.mark(&ids);
+        self.mark_imported(&ids);
     }
 
     /// Sorts the file read last (`read_import`) for this work account: each
@@ -319,7 +319,7 @@ impl App {
         answers: &[Option<Place>],
         personal: Option<&mut App>,
     ) -> Result<SortedFileImport> {
-        let mut personal = personal.filter(|p| p.can_save());
+        let mut personal = personal.filter(|p| p.can_save_import());
         let mut sort = self.pending_file_sort.take().ok_or(FILE_NOT_SORTED)?;
         if let Some(sorted) = sort.sorted.take() {
             let pending = self.pending_import.as_mut().ok_or(FILE_NOT_SORTED)?;
@@ -397,7 +397,7 @@ impl App {
                     .as_array()
                     .is_some_and(|ids| ids.iter().any(|id| *id == own_folder.as_str()))
             });
-            self.mark(&new);
+            self.mark_imported(&new);
         } else {
             self.pending_import = None;
         }
@@ -426,7 +426,7 @@ impl App {
                     let new = crate::sorted::ids_new(p.store.sync().as_deref(), &before, |c| {
                         c["organizationId"].is_null()
                     });
-                    p.mark(&new);
+                    p.mark_imported(&new);
                 }
                 None => sort.not_imported += part.items.len(),
             }
@@ -461,7 +461,7 @@ impl App {
     ) -> Result<Vec<ReviewRow>> {
         use crate::import_sort::Sorted;
         self.pending_sort = None;
-        if !self.can_save() {
+        if !self.can_save_import() {
             return Err(Error::SignedOut);
         }
         let sorting = self.import_sorting().ok_or(DOESNT_SORT)?;
@@ -534,7 +534,7 @@ impl App {
         personal: Option<&mut App>,
     ) -> Result<SortedImported> {
         let pending = self.pending_sort.take().ok_or(NOTHING_SORTED)?;
-        let personal = personal.filter(|p| p.can_save());
+        let personal = personal.filter(|p| p.can_save_import());
         let starts: Vec<Place> = pending.review.iter().map(|(_, _, start)| *start).collect();
         let places = crate::import_sort::answered(&starts, answers, personal.is_some());
         let mut work = pending.work;
@@ -656,7 +656,7 @@ impl App {
         }
         saved.synced = self.sync().is_ok();
         sent?;
-        self.mark_sorted(&names);
+        self.mark_imported_names(&names);
         Ok(saved)
     }
 
@@ -673,7 +673,7 @@ impl App {
         logins: Vec<(passbundle_browsers::Browser, passbundle_browsers::Login)>,
     ) -> Result<SavedLogins> {
         let (saved, names) = self.send_browser_logins(logins)?;
-        self.mark_sorted(&names);
+        self.mark_imported_names(&names);
         Ok(saved)
     }
 

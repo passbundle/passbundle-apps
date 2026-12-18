@@ -919,6 +919,17 @@ class _ImportDialogState extends State<ImportDialog> {
             padding: const EdgeInsets.only(bottom: 6),
             child: Text(line, style: muted),
           ),
+        if (to == 'sorted' &&
+            sorting['personal'] != null &&
+            !personalHere)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: Text(
+              'Unlock ${(sorting['personal'] as Map<String, dynamic>)['email']} to bring your personal logins in too.',
+              key: const ValueKey('import-unlock-personal'),
+              style: muted,
+            ),
+          ),
         if (sorts && sorting['ownFolder'] != true)
           Padding(
             padding: const EdgeInsets.only(bottom: 6),
