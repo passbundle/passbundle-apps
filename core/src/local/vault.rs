@@ -66,11 +66,13 @@ use crate::vault::{now_iso8601, Item, ItemDraft, ItemKind, Vault};
 mod backups;
 mod choices;
 mod export;
+mod icons;
 mod marks;
 mod unlock;
 mod values;
 
 pub use backups::{BackedUp, Here};
+pub use icons::IconSetting;
 pub use unlock::{A_PIN, SERVER};
 
 /// How many times a change is made again on another process's save before
@@ -113,6 +115,9 @@ pub struct LocalVault {
     /// password opened, or a new master password), for `Accounts` to
     /// remove where it's kept (`take_stale_biometric`).
     stale_biometric: bool,
+    /// How many times it has opened in this run: what sites answered is
+    /// kept only for the opening it was asked for (icons.rs).
+    openings: u64,
 }
 
 /// What's in memory while it's unlocked, all of it dropped (and wiped) when
@@ -137,6 +142,9 @@ struct Open {
     /// When the master password was given to export (export.rs): one
     /// export, within `EXPORT_CONFIRMATION_LASTS`.
     export_confirmed: Option<Instant>,
+    /// Its website icons, as its body keeps them, opened once it's asked
+    /// for one, and forgotten when the body changes (icons.rs).
+    icons: Option<crate::site_icons::Cache>,
 }
 
 /// Why something wasn't done to a local vault. Whatever it is, nothing was
@@ -387,6 +395,7 @@ impl LocalVault {
             opened_with_pin: false,
             failed_key: None,
             stale_biometric: false,
+            openings: 0,
         }
     }
 
@@ -524,7 +533,9 @@ impl LocalVault {
             generated: None,
             generator_history: Vec::new(),
             export_confirmed: None,
+            icons: None,
         });
+        self.openings = self.openings.wrapping_add(1);
     }
 
     /// Locks it: its keys, body, and items are dropped, each wiped, with the
@@ -916,6 +927,7 @@ impl LocalVault {
             removed: vec![(id.to_owned(), now)],
             emptied: vec![(id.to_owned(), had)],
             folders: Vec::new(),
+            icons: None,
         };
         self.commit(&change)
     }
@@ -927,6 +939,7 @@ impl Open {
         let keys = self.kept.vault();
         self.vault = items::opened(&body, keys.vault_id(), keys.user_key());
         self.body = body;
+        self.icons = None;
     }
 
     /// An item's or a folder's text in the body, as it's written.

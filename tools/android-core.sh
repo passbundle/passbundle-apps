@@ -100,6 +100,9 @@ for line in sys.stdin:
       if ! adb shell "cd $dir && TMPDIR=$dir ./$name"; then
         failed=1
       fi
+      # Each program goes once it has run: debug builds are about 200 MB
+      # each, and together they're more than the emulator's storage.
+      adb shell "rm -f $dir/$name"
     done
     adb shell "rm -rf $dir"
     exit $failed
