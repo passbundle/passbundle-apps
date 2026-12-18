@@ -272,8 +272,8 @@ fn flags(id: &str, name: &str, source: Source, reach: Reach<'_>, off_store: bool
         "webRequestBlocking",
         "declarativeNetRequestWithHostAccess",
     ]
-    .iter()
-    .any(|p| has(*p));
+    .into_iter()
+    .any(has);
     let every_page =
         scripts_everywhere || (all_sites && reaches_pages) || has("debugger") || has("proxy");
     [
@@ -559,13 +559,10 @@ fn firefox_add_on(addon: &Value) -> Option<Extension> {
         .as_str()
         .map(|v| clean(v, MOST_VERSION))
         .unwrap_or_default();
-    let enabled = match addon["active"].as_bool() {
-        Some(active) => active,
-        None => {
-            addon["userDisabled"].as_bool() != Some(true)
-                && addon["appDisabled"].as_bool() != Some(true)
-        }
-    };
+    let enabled = addon["active"].as_bool().unwrap_or_else(|| {
+        addon["userDisabled"].as_bool() != Some(true)
+            && addon["appDisabled"].as_bool() != Some(true)
+    });
     let installed_by = addon["installTelemetryInfo"]["source"].as_str();
     let source = if installed_by == Some("enterprise-policy") {
         Source::Policy

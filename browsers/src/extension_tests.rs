@@ -151,7 +151,7 @@ fn lists_each_chromium_extension_with_where_it_came_from_and_its_flags_on_every_
 
         // The browser's own and the theme are left out; sorted by id.
         let ids: Vec<&str> = found.iter().map(|e| e.id.as_str()).collect();
-        let mut expected = vec![
+        let mut expected = [
             LASTPASS,
             UBLOCK_LITE,
             DARK_READER,
