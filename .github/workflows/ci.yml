@@ -22,7 +22,11 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # A newer push to a pull request replaces its running build. On main a
+  # running build finishes, and only the newest waiting one runs after it:
+  # the releases start from each finished main run, in order. Until December
+  # 17, 2026, each merge cancelled the run of the one before.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   FLUTTER_VERSION: 3.47.6
