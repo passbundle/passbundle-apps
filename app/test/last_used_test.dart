@@ -147,8 +147,26 @@ void main() {
       notUsedHeading(lastUsed, 30),
       'Not used since December 5, 2026 (12 days)',
     );
+    expect(notUsedSettling(lastUsed, 30), isNull);
+    expect(notUsedSettlingOffered(lastUsed), isFalse);
+    // Counting's first week: the empty list says when it fills in, and the
+    // report is offered with nothing in it.
+    const settlingWords =
+        'Counting started on December 14. This list fills in after a week.';
+    final settling = {
+      'since': '2026-12-14',
+      'settling': true,
+      'spans': {
+        for (final days in notUsedSpans)
+          '$days': {'full': false, 'heading': settlingWords},
+      },
+    };
+    expect(notUsedHeading(settling, 90), isNull);
+    expect(notUsedSettling(settling, 90), settlingWords);
+    expect(notUsedSettlingOffered(settling), isTrue);
     // A local vault keeps no days: nothing to say.
     expect(notUsedHeading(null, 90), isNull);
+    expect(notUsedSettling(null, 90), isNull);
   });
 
   testWidgets(
@@ -249,6 +267,27 @@ void main() {
       );
       expect(row('Backup service'), findsOneWidget);
       expect(row('Example Mail'), findsOneWidget);
+      expect(row('Office Wi-Fi'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'in counting\'s first week, Health offers the report, lists nothing, and says when it fills in',
+    (tester) async {
+      await unlockWith(tester, wide, since: daysAgo(3), changed: madeLongAgo);
+      await tester.tap(inMenu(find.text('Health')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(report));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining(
+          RegExp(r'^Counting started on [A-Z][a-z]+ \d{1,2}\. This list fills in after a week\.$'),
+        ),
+        findsOneWidget,
+      );
+      expect(find.text(notUsedNone), findsNothing);
+      expect(row('Backup service'), findsNothing);
+      expect(row('Example Mail'), findsNothing);
       expect(row('Office Wi-Fi'), findsNothing);
     },
   );

@@ -49,6 +49,10 @@ pub const DEFAULT_SPAN: i64 = 90;
 pub const NOTHING_COUNTED: &str =
     "Nothing has been counted yet. Counting starts when this vault next syncs.";
 
+/// How long counting runs before the report lists anything: in its first
+/// days every login would be "not used since" then, which says nothing.
+pub const SETTLING_DAYS: i64 = 7;
+
 /// The calendar's months, for "March 2026".
 const MONTH_NAMES: [&str; 12] = [
     "January",
@@ -273,10 +277,26 @@ fn back(today: Date, span: i64) -> Date {
     today.plus_days(-span).unwrap_or(today)
 }
 
+/// "December 17".
+pub fn month_day(day: Date) -> String {
+    format!("{} {}", MONTH_NAMES[day.month as usize - 1], day.day)
+}
+
+/// Whether counting is in its first week (`SETTLING_DAYS`): the report
+/// lists nothing yet, and says when it fills in.
+pub fn settling(days: &Days, today: Date) -> bool {
+    days.since
+        .is_some_and(|since| since.days_until(today) < SETTLING_DAYS)
+}
+
 /// W, the day a span looks back to: `span` days before today, or the day
-/// counting started if that's later. None before anything was counted.
+/// counting started if that's later. None before anything was counted, and
+/// in counting's first week, when nothing is listed.
 pub fn window(days: &Days, today: Date, span: i64) -> Option<Date> {
     let since = days.since?;
+    if settling(days, today) {
+        return None;
+    }
     Some(back(today, span).max(since))
 }
 
@@ -288,22 +308,27 @@ pub fn full(days: &Days, today: Date, span: i64) -> bool {
 
 /// What the report says over its list: "Not used in the last 90 days" once
 /// the account has counted for the span; until then, since when, "Not used
-/// since December 17, 2026 (12 days)" ("(1 day)", and "(today)" the day it
-/// started, as the web vault says it); before anything was counted,
-/// `NOTHING_COUNTED`.
+/// since December 17, 2026 (12 days)"; in counting's first week, "Counting
+/// started on December 17. This list fills in after a week."; before
+/// anything was counted, `NOTHING_COUNTED`. The same words as the web vault.
 pub fn heading(days: &Days, today: Date, span: i64) -> String {
     let Some(since) = days.since else {
         return NOTHING_COUNTED.into();
     };
+    if settling(days, today) {
+        return format!(
+            "Counting started on {}. This list fills in after a week.",
+            month_day(since)
+        );
+    }
     if full(days, today, span) {
         return format!("Not used in the last {span} days");
     }
-    let counted = match since.days_until(today).max(0) {
-        0 => "today".to_owned(),
-        1 => "1 day".to_owned(),
-        n => format!("{n} days"),
-    };
-    format!("Not used since {} ({counted})", on(since))
+    format!(
+        "Not used since {} ({} days)",
+        on(since),
+        since.days_until(today)
+    )
 }
 
 /// Whether a login counts as not used, looking back to `window` (W): its
@@ -331,6 +356,8 @@ pub struct Report {
     pub since: Option<Date>,
     /// The account has counted for the whole span.
     pub full: bool,
+    /// Counting is in its first week: nothing is listed yet (`settling`).
+    pub settling: bool,
     /// What it says over its list (`heading`).
     pub heading: String,
     /// The logins, in the vault's order (`stale`): those outside the trash
@@ -357,6 +384,7 @@ pub fn report(vault: &Vault, days: &Days, today: Date, span: i64) -> Report {
         span,
         since: days.since,
         full: full(days, today, span),
+        settling: settling(days, today),
         heading: heading(days, today, span),
         logins,
     }
@@ -654,6 +682,16 @@ mod tests {
         assert_eq!(window(&recent, today, 90), Some(d("2026-12-05")));
         // Nothing counted: no W, and nothing listed.
         assert_eq!(window(&Days::default(), today, 90), None);
+        // Counting's first week: no W either, so nothing is listed; seven
+        // days in, it lists.
+        for since in [TODAY, "2026-12-11"] {
+            assert!(settling(&days(Some(since), &[]), today));
+            assert_eq!(window(&days(Some(since), &[]), today, 90), None);
+        }
+        let week = days(Some("2026-12-10"), &[]);
+        assert!(!settling(&week, today));
+        assert_eq!(window(&week, today, 90), Some(d("2026-12-10")));
+        assert!(!settling(&Days::default(), today));
     }
 
     #[test]
@@ -678,12 +716,17 @@ mod tests {
             "Not used since December 5, 2026 (12 days)"
         );
         assert_eq!(
+            heading(&days(Some("2026-12-10"), &[]), today, 30),
+            "Not used since December 10, 2026 (7 days)"
+        );
+        // Counting's first week: when it started, and when the list fills in.
+        assert_eq!(
             heading(&days(Some("2026-12-16"), &[]), today, 30),
-            "Not used since December 16, 2026 (1 day)"
+            "Counting started on December 16. This list fills in after a week."
         );
         assert_eq!(
-            heading(&days(Some(TODAY), &[]), today, 30),
-            "Not used since December 17, 2026 (today)"
+            heading(&days(Some(TODAY), &[]), today, 90),
+            "Counting started on December 17. This list fills in after a week."
         );
         assert!(!full(&Days::default(), today, 30));
         assert_eq!(heading(&Days::default(), today, 90), NOTHING_COUNTED);

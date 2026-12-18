@@ -263,7 +263,8 @@ class VaultScreenState extends State<VaultScreen> {
 
   /// Whether "Not used in the last 30, 90 or 180 days" is offered: a login
   /// isn't used in one of its spans, whichever is picked.
-  bool get notUsedOffered => anyNotUsed(healthJudged);
+  bool get notUsedOffered =>
+      anyNotUsed(healthJudged) || notUsedSettlingOffered(lastUsed);
 
   /// The organizations whose admins see how many of the person's own
   /// passwords are weak, reused, or exposed, by name, which Health says
@@ -714,7 +715,8 @@ class VaultScreenState extends State<VaultScreen> {
   String get emptyNote {
     if (query.isNotEmpty) return 'Nothing matches “${query.trim()}”.';
     return switch (filter) {
-      Filter.health when report == 'notUsed' => notUsedNone,
+      Filter.health when report == 'notUsed' =>
+        notUsedSettling(lastUsed, notUsedSpan) ?? notUsedNone,
       Filter.health => 'Nothing to fix: no weak, reused, or unsecured passwords.',
       Filter.favorites => 'No favorites yet. Star an item to add it here.',
       Filter.templates =>

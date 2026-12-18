@@ -3964,8 +3964,9 @@ pub extern "C" fn pb_reminder_plan() -> *mut c_char {
 /// when a login not used in it was last used, in words ("Last used March
 /// 2026", or "Not used yet"), else null: `{"30": .., "90": .., "180": ..}`;
 /// null for a local vault. `lastUsed` is what the report says for each span:
-/// `{since, spans: {"30": {full, heading}, "90": .., "180": ..}}`, null for a
-/// local vault. Judged away from the app's other calls.
+/// `{since, settling, spans: {"30": {full, heading}, "90": .., "180": ..}}`,
+/// `settling` in counting's first week, when nothing is listed and each
+/// heading says when the list fills in; null for a local vault. Judged away from the app's other calls.
 ///
 /// # Safety
 /// `account` is null or a NUL-terminated UTF-8 string, valid for the call.
@@ -4039,10 +4040,13 @@ fn not_used_json(
         })
         .collect();
     let since = reports.first().and_then(|r| r.since).map(|d| d.iso());
+    // Counting's first week: nothing listed yet, and the heading says when
+    // it fills in.
+    let settling = reports.first().is_some_and(|r| r.settling);
     (
         stale,
         Value::Object(none),
-        json!({ "since": since, "spans": spans }),
+        json!({ "since": since, "settling": settling, "spans": spans }),
     )
 }
 

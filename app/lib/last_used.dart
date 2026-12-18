@@ -44,9 +44,25 @@ bool anyNotUsed(Map<String, Map<String, dynamic>> judged) => judged.values.any(
 /// What the report says over its list for [span], as the core words it
 /// (`pb_health`'s `lastUsed`): "Not used in the last 90 days", "Not used
 /// since December 17, 2026 (12 days)", or that nothing was counted yet.
-/// Null for a local vault, which keeps no last-used days.
+/// Null for a local vault, which keeps no last-used days, and in counting's
+/// first week, when the empty list says it instead ([notUsedSettling]).
 String? notUsedHeading(Map<String, dynamic>? lastUsed, int span) =>
-    ((lastUsed?['spans'] as Map?)?['$span'] as Map?)?['heading'] as String?;
+    notUsedSettling(lastUsed, span) != null
+    ? null
+    : ((lastUsed?['spans'] as Map?)?['$span'] as Map?)?['heading'] as String?;
+
+/// In counting's first week, when the report lists nothing yet: "Counting
+/// started on December 17. This list fills in after a week.", as the core
+/// words it. Null otherwise.
+String? notUsedSettling(Map<String, dynamic>? lastUsed, int span) =>
+    lastUsed?['settling'] == true
+    ? ((lastUsed?['spans'] as Map?)?['$span'] as Map?)?['heading'] as String?
+    : null;
+
+/// Whether the report is offered while it lists nothing: in counting's
+/// first week, so the person sees when it fills in.
+bool notUsedSettlingOffered(Map<String, dynamic>? lastUsed) =>
+    lastUsed?['settling'] == true;
 
 /// The span picker and the heading, over the report's list while it's
 /// chosen, on a computer and a phone.

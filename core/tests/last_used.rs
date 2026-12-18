@@ -143,8 +143,8 @@ fn the_first_sync_starts_the_counting_and_a_locked_vault_notes_nothing() {
     let today = Date::today();
     assert_eq!(days["since"], today.iso());
     assert_eq!(days["items"], json!({}));
-    // Counted since today: each span looks back to today, and every login
-    // made before it and not used since is listed under it.
+    // Counted since today: counting's first week, so no span lists anything
+    // yet, and each says when it started and that the list fills in.
     let reports = app.not_used();
     assert_eq!(
         reports.iter().map(|r| r.span).collect::<Vec<_>>(),
@@ -153,18 +153,15 @@ fn the_first_sync_starts_the_counting_and_a_locked_vault_notes_nothing() {
     for report in &reports {
         assert_eq!(report.since, Some(today));
         assert!(!report.full);
+        assert!(report.settling);
         assert_eq!(
             report.heading,
             format!(
-                "Not used since {} (today)",
-                passbundle_core::last_used::on(today)
+                "Counting started on {}. This list fills in after a week.",
+                passbundle_core::last_used::month_day(today)
             )
         );
-        // In the vault's order, by name.
-        assert_eq!(
-            listed(report),
-            [(BACKUP, None), (MAIL, None), (OFFICE_WIFI, None)]
-        );
+        assert!(listed(report).is_empty());
     }
 
     app.lock();
@@ -253,6 +250,7 @@ fn each_span_lists_what_wasnt_used_since_it_looks_back_to() {
     // Counted for 200 days: every span is whole.
     let thirty = span(&app, 30);
     assert!(thirty.full);
+    assert!(!thirty.settling);
     assert_eq!(thirty.heading, "Not used in the last 30 days");
     assert_eq!(
         listed(&thirty),
