@@ -14,8 +14,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::autolock::Preferences;
 use crate::error::{Error, Result};
+use crate::expiration::Date;
 use crate::generator;
 use crate::kdf::Prelogin;
+use crate::last_used;
 use crate::synced_settings;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -102,6 +104,13 @@ const SEALED_REFRESH_TOKEN: &str = "session.sealed";
 
 /// The expiration reminders a phone has waiting for the account (expiration.rs).
 const REMINDER_SCHEDULE: &str = "schedule.json";
+
+/// The account's last-used days on this device (last_used.rs).
+const LAST_USED: &str = "last-used.json";
+
+/// Uses iOS's AutoFill noted beside the app, a file each, for the app to
+/// take in (last_used.rs).
+const LAST_USED_BESIDE: &str = "last-used-beside";
 
 impl Store {
     /// The app's own folder: the OS's local app data folder (AppData\Local on
@@ -260,8 +269,88 @@ impl Store {
             REMINDER_SCHEDULE,
             SEALED_REFRESH_TOKEN,
             crate::pin::FILE,
+            LAST_USED,
         ] {
             self.remove(name);
+        }
+        if let Some(dir) = &self.dir {
+            let _ = fs::remove_dir_all(dir.join(LAST_USED_BESIDE));
+        }
+    }
+
+    /// The account's last-used days kept here (last_used.rs), for the
+    /// account named (its server and email): another account's, or none,
+    /// starts over.
+    pub fn last_used(&self, account: &str, today: Date) -> last_used::Days {
+        self.read(LAST_USED)
+            .and_then(|text| last_used::Kept::parse(&text, today))
+            .filter(|kept| kept.account == account)
+            .map(|kept| kept.days)
+            .unwrap_or_default()
+    }
+
+    pub fn save_last_used(&self, account: &str, days: &last_used::Days) -> Result<()> {
+        let kept = last_used::Kept {
+            account: account.to_owned(),
+            days: days.clone(),
+        };
+        self.write(LAST_USED, &kept.text())
+    }
+
+    /// A use noted by iOS's AutoFill, beside the app, which never writes the
+    /// app's own files: a file in `last-used-beside/`, for the app to take in
+    /// at its next sync (`beside_uses`). Named by a hash of the item and the
+    /// day, never by the id itself, so a second fill of it that day writes
+    /// the same file again.
+    pub fn note_beside(&self, id: &str, day: Date) -> Result<()> {
+        use sha2::{Digest, Sha256};
+        let Some(dir) = &self.dir else {
+            return Err(Error::SignedOut);
+        };
+        private_dir(&dir.join(LAST_USED_BESIDE)).map_err(disk)?;
+        let name: String = Sha256::digest(format!("{id}\n{}", day.iso()).as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        self.write(
+            &format!("{LAST_USED_BESIDE}/{name}.json"),
+            &last_used::beside_text(id, day),
+        )
+    }
+
+    /// The uses noted beside the app (`note_beside`), and their files, to
+    /// remove once the uses are kept (`remove_beside`). A file that isn't
+    /// one is removed with them; one still being written isn't read yet.
+    pub fn beside_uses(&self, today: Date) -> (Vec<(String, Date)>, Vec<PathBuf>) {
+        let mut uses = Vec::new();
+        let mut files = Vec::new();
+        let Some(entries) = self
+            .dir
+            .as_ref()
+            .and_then(|dir| fs::read_dir(dir.join(LAST_USED_BESIDE)).ok())
+        else {
+            return (uses, files);
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            if let Some(noted) = fs::read_to_string(&path)
+                .ok()
+                .and_then(|text| last_used::parse_beside(&text, today))
+            {
+                uses.push(noted);
+            }
+            files.push(path);
+        }
+        (uses, files)
+    }
+
+    /// Removes the files of uses taken in (`beside_uses`).
+    pub fn remove_beside(&self, files: &[PathBuf]) {
+        for file in files {
+            let _ = fs::remove_file(file);
         }
     }
 

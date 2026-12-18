@@ -290,8 +290,8 @@ String whereIs(Map<String, dynamic> item, Places places) {
 }
 
 /// What an item has to fix, said briefly: "Weak password · used 3 times",
-/// "Expires in 5 days". Without [expiry], when it expires is left out (a
-/// badge beside it says that).
+/// "Expires in 5 days", "Last used March 2026". Without [expiry], when it
+/// expires is left out (a badge beside it says that).
 String healthIssues(Map<String, dynamic> issues, {bool expiry = true}) {
   final reused = (issues['reused'] as num?)?.toInt() ?? 0;
   return [
@@ -301,18 +301,30 @@ String healthIssues(Map<String, dynamic> issues, {bool expiry = true}) {
     if (issues['unsecured'] == true) 'Unsecured website',
     if (expiry)
       if (issues['expires'] case final String expires) expires,
+    if (issues['notUsed'] case final String notUsed) notUsed,
   ].join(' · ');
 }
 
 /// Whether what an item has to fix is in one of Health's reports: `weak`,
-/// `reused`, `unsecured`, or `expiring`.
+/// `reused`, `unsecured`, `expiring`, or `notUsed` (a login not used in 6
+/// months: core/src/last_used.rs).
 bool inReport(Map<String, dynamic> issues, String report) => switch (report) {
   'weak' => issues['weak'] == true,
   'reused' => ((issues['reused'] as num?)?.toInt() ?? 0) > 0,
   'unsecured' => issues['unsecured'] == true,
   'expiring' => issues['expires'] != null,
+  'notUsed' => issues['notUsed'] != null,
   _ => true,
 };
+
+/// Whether an item counts in Health's count of items to fix: a password to
+/// fix, or an expiry. A login only not used in 6 months is in its own
+/// report, never the count, as the web vault has it.
+bool toFixCounts(Map<String, dynamic> issues) =>
+    issues['weak'] == true ||
+    ((issues['reused'] as num?)?.toInt() ?? 0) > 0 ||
+    issues['unsecured'] == true ||
+    issues['expires'] != null;
 
 /// Whether a login is at risk (core/src/health.rs): a weak or reused
 /// password, or a website saved with http://. What "Change password" is for.

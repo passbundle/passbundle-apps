@@ -172,6 +172,9 @@ fn every_call_on(on: &On, walked: &mut Walked) {
             pb_reveal(id, asks.as_ptr(), password.as_ptr()),
         );
         put("pb_copy", pb_copy(id, gone.as_ptr(), password.as_ptr()));
+        // A website opened from a login: noted on the device for an
+        // account's last-used day, and nothing sent; a local vault keeps none.
+        put("pb_opened_website", pb_opened_website(id, item.as_ptr()));
         put("pb_totp", pb_totp(id, item.as_ptr()));
         let zero = c("0");
         put(
@@ -1564,6 +1567,7 @@ fn every_call_on_a_local_vault_sends_nothing_and_each_refusal_says_so() {
         ("pb_confirm_approval_with_biometric", ACCOUNT),
         ("pb_approvals", ACCOUNT),
         ("pb_set_approvals", ACCOUNT),
+        ("pb_opened_website", ACCOUNT),
         ("pb_unlock", AS_TEXT),
         ("pb_confirm_master_password", AS_TEXT),
         ("pb_confirm_export", AS_TEXT),

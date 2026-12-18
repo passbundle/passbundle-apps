@@ -27,6 +27,7 @@ pub mod history;
 pub mod icons;
 pub mod import;
 pub mod kdf;
+pub mod last_used;
 pub mod local;
 pub mod lock_policy;
 pub mod managed;

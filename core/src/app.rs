@@ -37,6 +37,7 @@ use crate::vault::{Item, ItemDraft, Sync, Vault};
 
 pub(crate) mod bulk;
 mod fill_plan;
+mod last_used;
 mod pin;
 mod recovery;
 pub use bulk::{Bulk, Outcome, Plan, Skip};
@@ -282,6 +283,9 @@ pub struct App {
     own_health_seen_by: Vec<String>,
     /// Each own login's weak-or-not, by id and revision (health::own_counts).
     own_weak: std::collections::HashMap<String, bool>,
+    /// The server doesn't keep last-used days (an older or other server):
+    /// not asked again until the vault locks (app/last_used.rs).
+    last_used_unheard: bool,
     /// The desktop agent's tray was told of items to be reminded about, so
     /// signing out tells it there are none.
     told_agent: bool,
@@ -442,6 +446,7 @@ impl App {
             own_health_unheard: false,
             own_health_seen_by: Vec::new(),
             own_weak: Default::default(),
+            last_used_unheard: false,
             told_agent: false,
             opened_with_pin: false,
             export_confirmed: None,
@@ -1394,6 +1399,9 @@ impl App {
         // A server without them, or one that's gone for a moment, leaves the
         // generator's settings as they are here.
         let _ = self.sync_settings();
+        // The same for the last-used days (app/last_used.rs): kept here,
+        // and sent at the next sync.
+        let _ = self.sync_last_used();
         self.report_own_health();
         Ok(())
     }
@@ -1876,6 +1884,7 @@ impl App {
     pub fn lock(&mut self) {
         self.own_health = None;
         self.own_health_unheard = false;
+        self.last_used_unheard = false;
         self.own_health_seen_by.clear();
         self.own_weak.clear();
         self.pick_by = None;
@@ -3275,7 +3284,12 @@ impl App {
                 }
             }
         }
-        self.value(id, what)
+        let value = self.value(id, what)?;
+        // A login's password or code copied is using it (app/last_used.rs).
+        if matches!(what, "password" | "totp") {
+            self.note_use(id);
+        }
+        Ok(value)
     }
 
     /// The value `copy` copies. On phones the app's native piece puts it on

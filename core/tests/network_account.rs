@@ -167,6 +167,8 @@ fn call_everything(server: &Server, session: &mut Session, password: &str) {
     let _ = server.sync(session);
     let _ = server.settings(session);
     let _ = server.save_settings(session, "2.a|b|c");
+    let _ = server.last_used(session);
+    let _ = server.save_last_used(session, "2.a|b|c");
     let _ = server.own_health_seen_by(session);
     let counts = OwnCounts {
         logins: 1,
@@ -401,6 +403,54 @@ fn an_accounts_requests_are_refused_and_still_written_down() {
     assert_eq!(asked(&log), [] as [String; 0]);
 }
 
+/// A personal login's password copied and its website opened (meta
+/// DESIGN.md, "When a login was last used"): nothing goes anywhere as it's
+/// used, and the sync after it tells the server only the account's
+/// last-used days, encrypted with its key. No request names the login, by
+/// its id or otherwise, and nothing is saved to it or sent as an event.
+#[test]
+fn using_a_personal_login_tells_its_server_nothing_but_the_encrypted_days() {
+    let (url, log) = stand_in::stand_in_answering(vec![], &[], answers);
+    let sample = Sample::new(&url, &[], |_| {});
+    let mut app = sample.unlocked();
+
+    let network = Recorder::start(Mode::Record);
+    assert!(app.value_to_copy(MAIL, "password").is_ok());
+    app.opened_website(MAIL);
+    assert_eq!(network.contacts(), []);
+    assert_eq!(asked(&log), [] as [String; 0]);
+
+    app.sync().unwrap();
+    let asked_now = log.lock().unwrap().clone();
+    assert_eq!(
+        network.take(),
+        vec![here(&url, Purpose::AccountServer); asked_now.len()]
+    );
+    drop(network);
+    for (request, body) in &asked_now {
+        assert!(!request.contains(MAIL), "{request}");
+        assert!(!body.to_string().contains(MAIL), "{request}: {body}");
+        assert!(
+            !request.contains("/api/ciphers") && !request.contains("/events"),
+            "{request}"
+        );
+    }
+    let saved: Vec<&Value> = asked_now
+        .iter()
+        .filter(|(request, _)| request == "PUT /api/keykeeper/last-used")
+        .map(|(_, body)| body)
+        .collect();
+    assert_eq!(saved.len(), 1, "{asked_now:?}");
+    let keys: Vec<&String> = saved[0].as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["data"]);
+    let opened = stand_in::open(&stand_in::user_key(), &saved[0]["data"]);
+    let days: Value = serde_json::from_str(&opened).unwrap();
+    assert_eq!(
+        days["items"][MAIL],
+        passbundle_core::expiration::Date::today().iso()
+    );
+}
+
 /// Every request `call_everything` and the sign-ins make, to a server that
 /// sends each one elsewhere: none is followed, and each says so. What
 /// starts a file's transfer is answered, so the file is asked for and sent
@@ -504,6 +554,11 @@ fn no_request_an_account_makes_follows_a_redirect() {
     redirected(
         "save settings",
         server.save_settings(&mut session, "2.a|b|c").map(|_| ()),
+    );
+    redirected("last used", server.last_used(&mut session).map(|_| ()));
+    redirected(
+        "save last used",
+        server.save_last_used(&mut session, "2.a|b|c"),
     );
     redirected(
         "health seen",
