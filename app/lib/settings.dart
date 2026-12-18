@@ -16,7 +16,9 @@
 // enforces them (plan.dart). On a phone, which organizations see how many of
 // the person's own passwords are weak, reused, or exposed (own_health.dart),
 // as a computer's Health says, and expiration reminders while PassBundle is
-// closed (closed_reminders.dart).
+// closed (closed_reminders.dart). Under the account, which of its
+// organizations see what the person does with their items here, by name
+// ([activityLine]).
 //
 // A vault that stays on this device (local_vault.dart) has its own: its name
 // and color, when it locks, the sheet, and "Delete this vault", with the
@@ -46,6 +48,22 @@ import 'unlock_offer.dart';
 import 'updates.dart';
 import 'widgets.dart';
 import 'window_chrome.dart';
+
+/// What Settings says under the account about the organizations that see
+/// what the person does with their items in the apps (meta DESIGN.md,
+/// "Activity from the apps"), naming them as the line about the person's own
+/// passwords does (own_health.dart); null while none does.
+String? activityLine(List<String> names) => names.isEmpty
+    ? null
+    : 'Admins at ${organizationNames(names)} see when you view, copy, or '
+          'fill their items.';
+
+/// The line, as a row of the account's group.
+Widget activityRow(String line) => ListTile(
+  key: const ValueKey('settings-activity-seen'),
+  leading: const Icon(Icons.visibility_outlined),
+  title: Text(line, style: const TextStyle(fontSize: 14)),
+);
 
 /// The waits offered, in minutes: -1 is "when the app closes", and on phones
 /// 0 is "Immediately" (when the app leaves the screen).
@@ -147,6 +165,12 @@ class _SettingsListState extends State<SettingsList> {
   late final List<String> seenBy = isPhone && !widget.local
       ? core.ownHealthSeenBy()
       : const [];
+
+  /// The account's organizations that see what the person does with their
+  /// items here, by name ([activityLine]).
+  late final List<String> activitySeenBy = widget.local
+      ? const []
+      : core.activitySeenBy();
   Map<String, dynamic>? status;
 
   /// Unlocking with a PIN, as the core says (Core.pinStatus).
@@ -163,6 +187,15 @@ class _SettingsListState extends State<SettingsList> {
   late Map<String, dynamic> backupStatus = widget.local
       ? core.localBackupStatus(Core.account)
       : const {};
+
+  /// A local vault's website icon setting (`pb_local_icons`): its own, the
+  /// device's, and whether they're on for it.
+  late Map<String, dynamic> localIcons = widget.local
+      ? core.localIcons(Core.account)
+      : const {};
+
+  /// The device's website icon setting, for the local vaults that use it.
+  late bool localIconsDevice = core.localIconsDevice();
 
   /// Restoring a backup, where the app has local vaults: whether this
   /// device allows it now, and why not (`pb_local_allowed`), asked first.
@@ -210,6 +243,64 @@ class _SettingsListState extends State<SettingsList> {
         browsers = trusted;
       });
     }
+  }
+
+  /// A local vault's website icons, in words: its own setting, or the
+  /// device's and what that is now.
+  String localIconsWords(Map<String, dynamic> icons) =>
+      switch (icons['setting']) {
+        'on' => 'On',
+        'off' => 'Off',
+        _ => 'Use the device setting (now ${icons['device'] == true ? 'On' : 'Off'})',
+      };
+
+  /// "Website icons" for this local vault: the device's setting, on, or
+  /// off. Turning them on asks first.
+  Future<void> chooseLocalIcons() async {
+    final device = localIcons['device'] == true;
+    final wasOn = localIcons['on'] == true;
+    final chosen = await chooseOne<String>(
+      context,
+      title: 'Website icons',
+      selected: localIcons['setting'] as String? ?? 'device',
+      choices: [
+        ('device', 'Use the device setting (now ${device ? 'On' : 'Off'})'),
+        ('on', 'On'),
+        ('off', 'Off'),
+      ],
+    );
+    if (chosen == null || !mounted) return;
+    final turnsOn = !wasOn && (chosen == 'on' || (chosen == 'device' && device));
+    if (turnsOn && !await confirmSiteIcons(context)) return;
+    final answer = core.setLocalIcons(chosen, Core.account);
+    if (!mounted) return;
+    setState(() {
+      if (answer.ok) {
+        localIcons = core.localIcons(Core.account);
+        note = null;
+      } else {
+        note = answer.error;
+      }
+    });
+    siteIcons.localChanged();
+  }
+
+  /// The device's website icon setting, for the local vaults that use it.
+  /// Turning it on asks first.
+  Future<void> turnLocalIconsDevice(bool on) async {
+    if (on && !await confirmSiteIcons(context, device: true)) return;
+    final answer = core.setLocalIconsDevice(on);
+    if (!mounted) return;
+    setState(() {
+      if (answer.ok) {
+        localIconsDevice = on;
+        if (widget.local) localIcons = core.localIcons(Core.account);
+        note = null;
+      } else {
+        note = answer.error;
+      }
+    });
+    siteIcons.localChanged();
   }
 
   /// Sets a PIN (the sheet asks for the master password again), or turns
@@ -503,6 +594,18 @@ class _SettingsListState extends State<SettingsList> {
           }
         },
       ),
+      // Website icons from each site itself (D44): the device's setting,
+      // or its own.
+      ListTile(
+        key: const ValueKey('settings-site-icons'),
+        leading: const Icon(Icons.image_outlined),
+        title: const Text('Website icons'),
+        subtitle: Text(
+          localIconsWords(localIcons),
+          key: const ValueKey('settings-site-icons-setting'),
+        ),
+        onTap: chooseLocalIcons,
+      ),
       // A new master password, typed twice, after the current one; not
       // while it's read-only.
       ListTile(
@@ -594,6 +697,8 @@ class _SettingsListState extends State<SettingsList> {
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
+              if (activityLine(activitySeenBy) case final line?)
+                activityRow(line),
               if (named != null)
                 AccountLabelEditor(key: ValueKey(named.id), entry: named),
               ?accountSettings,
@@ -802,6 +907,17 @@ class _SettingsListState extends State<SettingsList> {
           SettingsGroup(
             title: 'Vaults on this device',
             children: [
+              // Website icons for the vaults that use this device's
+              // setting (D44): off at first.
+              SwitchListTile(
+                key: const ValueKey('local-icons-device'),
+                value: localIconsDevice,
+                onChanged: turnLocalIconsDevice,
+                title: const Text('Website icons for vaults on this device'),
+                subtitle: Text(
+                  '${localIconsDevice ? 'On' : 'Off'}. Each vault can also choose for itself, in its own settings.',
+                ),
+              ),
               ListTile(
                 key: const ValueKey('settings-restore'),
                 leading: const Icon(Icons.restore_rounded),
@@ -849,6 +965,8 @@ class _SettingsListState extends State<SettingsList> {
                 : null,
             children: [
               AccountsList(menu: menu),
+              if (activityLine(activitySeenBy) case final line?)
+                activityRow(line),
               if (named ?? (widget.local ? menu.entry(menu.shown) : null)
                   case final entry?)
                 AccountLabelEditor(key: ValueKey(entry.id), entry: entry),
@@ -1097,3 +1215,36 @@ Future<void> showSettingsDialog(
     onRestore: onRestore,
   ),
 );
+
+/// Asks before website icons are turned on for a vault on this device
+/// (D44): each site, and anyone who can see the device's traffic, learns
+/// there's a login there. True for "Show icons".
+Future<bool> confirmSiteIcons(
+  BuildContext context, {
+  bool device = false,
+}) async =>
+    await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        key: const ValueKey('confirm-site-icons'),
+        title: const Text('Show website icons?'),
+        content: Text(
+          'PassBundle asks each site in ${device ? 'each vault on this device that uses this setting' : 'this vault'} '
+          'for its own icon, then again once a month, and keeps the icons in '
+          '${device ? 'that vault' : 'this vault'}. Each site, and anyone who can see this '
+          'device\'s internet traffic, can tell that this device has a login there.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            key: const ValueKey('confirm-site-icons-show'),
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Show icons'),
+          ),
+        ],
+      ),
+    ) ==
+    true;

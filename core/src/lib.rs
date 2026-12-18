@@ -3,6 +3,7 @@
 //! test vectors in docs/vectors/core-v1.json (a copy is in tests/vectors).
 
 pub mod accounts;
+pub mod activity;
 pub mod agent;
 pub mod app;
 pub mod asset_links;
@@ -24,6 +25,7 @@ pub mod generator;
 pub mod generator_policy;
 pub mod health;
 pub mod history;
+pub mod hybrid;
 pub mod icons;
 pub mod import;
 pub mod kdf;
@@ -35,6 +37,8 @@ pub mod net;
 pub mod new_device;
 pub mod passkey;
 pub mod passkey_ask_again;
+pub mod picked_icon;
+pub mod pictures;
 pub mod pin;
 pub mod places;
 pub mod plans;
@@ -46,6 +50,7 @@ pub mod security_key;
 pub mod send;
 pub mod server;
 pub mod signup;
+pub mod site_icons;
 pub mod sso;
 pub mod store;
 pub mod synced_settings;

@@ -5,6 +5,7 @@
 
 mod backups;
 mod export;
+mod icons;
 mod limits;
 mod links;
 mod managed;

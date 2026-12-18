@@ -7,4 +7,5 @@
     <item name="make_passkey" type="id" />
     <item name="make_known_passkey" type="id" />
     <item name="sign_in_passkey" type="id" />
+    <item name="verified" type="id" />
 </resources>

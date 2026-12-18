@@ -8,6 +8,7 @@ use zeroize::Zeroizing;
 
 use crate::crypto::{EncString, PrivateKey, SymmetricKey};
 use crate::error::{Error, Result};
+use crate::hybrid::{HybridKey, Purpose};
 use crate::kdf::{Kdf, MasterKey, Prelogin};
 use crate::restricted_types::RestrictedTypes;
 
@@ -39,6 +40,13 @@ pub struct Profile {
     pub email: String,
     pub key: Option<String>,
     pub private_key: Option<String>,
+    /// The account's quantum-safe key pair (hybrid.rs): its private form, a
+    /// type 2 string under the user key, which opens organization keys
+    /// (`pq1.` wraps), and its public key, which members wrap them to.
+    #[serde(default)]
+    pub keykeeper_kem_private_key: Option<String>,
+    #[serde(default)]
+    pub keykeeper_kem_public_key: Option<String>,
     #[serde(default)]
     pub organizations: Vec<OrganizationData>,
     /// passbundle-server's memberships whose organization key hasn't
@@ -70,6 +78,10 @@ pub struct OrganizationData {
     /// apps read `createNewCollections`.
     #[serde(default)]
     pub permissions: Option<serde_json::Value>,
+    /// Whether its event log takes what the apps report (upstream's
+    /// `useEvents`; activity.rs). An organization that doesn't say doesn't.
+    #[serde(default)]
+    pub use_events: bool,
 }
 
 impl OrganizationData {
@@ -1085,6 +1097,10 @@ pub struct ItemDraft {
     /// None keeps what the item (or the version restored) does, and a new
     /// item doesn't ask.
     pub reprompt: Option<bool>,
+    /// The editor's "Icon" (picked_icon.rs), for a login: Some(None) takes
+    /// its picked icon away, Some(Some) gives it one in the field's own
+    /// form, and None keeps what the item has.
+    pub icon: Option<Option<crate::picked_icon::PickedIcon>>,
 }
 
 /// An item's expiration date and when it reminds, as the editor sets them:
@@ -1161,6 +1177,7 @@ impl ItemDraft {
             new_template: None,
             expiration: None,
             reprompt: None,
+            icon: None,
         }
     }
 }
@@ -1259,6 +1276,10 @@ pub struct Vault {
     /// The organizations whose key the person has where they may make shared
     /// folders (`OrganizationData::makes_folders`).
     pub makes_folders: std::collections::HashSet<String>,
+    /// The organizations whose key the person has whose event log takes
+    /// what the apps report about their items (upstream's `useEvents`;
+    /// activity.rs): none for a local vault.
+    pub uses_events: std::collections::HashSet<String>,
     pub items: Vec<Item>,
     pub damaged: Vec<DamagedItem>,
     /// The account's Sends, each opened with the user key (send.rs).
@@ -1278,11 +1299,20 @@ pub struct Vault {
 
 struct Keyring {
     user: SymmetricKey,
-    /// The person's RSA private key, which opens organization keys: always
-    /// there for an account (`Vault::open` refuses a profile without one),
-    /// never for a local vault, which has no organizations (`open_local`).
+    /// The person's RSA private key: always there for an account
+    /// (`Vault::open` refuses a profile without one), never for a local
+    /// vault (`open_local`). It no longer opens organization keys: those are
+    /// `pq1.` wraps to the account's quantum-safe key (DESIGN.md in the meta
+    /// repo, "Quantum-safe encryption").
     private: Option<PrivateKey>,
     organizations: HashMap<String, SymmetricKey>,
+    /// The account's quantum-safe key pair, once open: never for a local
+    /// vault, nor for an account whose pair is missing or damaged.
+    hybrid: Option<HybridKey>,
+    /// Why each organization whose key didn't open didn't: "made by a newer
+    /// app" for a format or suite this version doesn't know, damaged for
+    /// anything else, an RSA wrap included. Its items say so.
+    unopened: HashMap<String, Error>,
 }
 
 fn parse_opt(value: &Option<String>) -> Result<Option<EncString>> {
@@ -1332,7 +1362,15 @@ impl Vault {
         )?
         .decrypt(&user)?;
         let private = PrivateKey::from_pkcs8_der(&private_der)?;
-        Ok(Vault::open_with(sync, user, Some(private)))
+        // The quantum-safe key: an account made before it has none, and a
+        // damaged one leaves its organizations' items damaged, never the
+        // vault.
+        let hybrid = sync
+            .profile
+            .keykeeper_kem_private_key
+            .as_deref()
+            .map(|text| HybridKey::open_private_form(text, &user));
+        Ok(Vault::open_with(sync, user, Some(private), hybrid))
     }
 
     /// Opens a local vault's items (local/items.rs, which makes a sync of
@@ -1342,23 +1380,44 @@ impl Vault {
     /// fails as a whole: an item that doesn't open is damaged, and the rest
     /// open.
     pub fn open_local(sync: &Sync, user: SymmetricKey) -> Vault {
-        Vault::open_with(sync, user, None)
+        Vault::open_with(sync, user, None, None)
     }
 
     /// What `open` and `open_local` share, once the private key, if any, is
     /// open: nothing here fails as a whole.
-    fn open_with(sync: &Sync, user: SymmetricKey, private: Option<PrivateKey>) -> Vault {
+    fn open_with(
+        sync: &Sync,
+        user: SymmetricKey,
+        private: Option<PrivateKey>,
+        hybrid: Option<Result<HybridKey>>,
+    ) -> Vault {
         let mut organizations = HashMap::new();
         let mut organization_keys = HashMap::new();
+        let mut unopened = HashMap::new();
         for org in &sync.profile.organizations {
             organizations.insert(org.id.clone(), org.name.clone());
-            // An organization whose key doesn't open leaves its items damaged, not the vault.
-            if let (Some(key), Some(private)) = (&org.key, &private) {
-                if let Ok(key) = EncString::parse(key)
-                    .and_then(|e| private.decrypt(&e))
-                    .and_then(|bytes| SymmetricKey::from_bytes(&bytes))
-                {
+            // An organization whose key doesn't open leaves its items
+            // damaged, not the vault. Its key is a `pq1.` wrap to the
+            // account's quantum-safe key, for this organization and this
+            // person; anything else, an RSA wrap included, is refused.
+            let Some(key) = &org.key else {
+                continue;
+            };
+            let opened = match &hybrid {
+                Some(Ok(hybrid)) => hybrid.open_key(
+                    key,
+                    Purpose::OrganizationKey,
+                    &[org.id.as_str(), sync.profile.id.as_str()],
+                ),
+                Some(Err(e)) => Err(e.clone()),
+                None => Err(Error::Damaged("this account has no quantum-safe key")),
+            };
+            match opened {
+                Ok(key) => {
                     organization_keys.insert(org.id.clone(), key);
+                }
+                Err(e) => {
+                    unopened.insert(org.id.clone(), e);
                 }
             }
         }
@@ -1369,10 +1428,19 @@ impl Vault {
             .filter(|o| o.makes_folders() && organization_keys.contains_key(&o.id))
             .map(|o| o.id.clone())
             .collect();
+        let uses_events = sync
+            .profile
+            .organizations
+            .iter()
+            .filter(|o| o.use_events && organization_keys.contains_key(&o.id))
+            .map(|o| o.id.clone())
+            .collect();
         let keys = Keyring {
             user,
             private,
             organizations: organization_keys,
+            hybrid: hybrid.and_then(Result::ok),
+            unopened,
         };
 
         let folders = sync
@@ -1477,6 +1545,7 @@ impl Vault {
             collection_looks,
             organizations,
             makes_folders,
+            uses_events,
             items,
             damaged,
             sends: crate::send::open_all(&sync.sends, &keys.user),
@@ -1955,9 +2024,16 @@ impl Vault {
             }),
             (None, set) => set.clone(),
         };
+        // A login's picked icon, when the editor sets or takes it away: only
+        // a login has one, so for anything else the editor's is ignored.
+        let icon = draft
+            .icon
+            .as_ref()
+            .filter(|_| draft.kind() == ItemKind::Login);
         let replaced = |field: &Field| {
-            expiration.is_some()
-                && (field.name == EXPIRES_FIELD || field.name == crate::expiration::REMIND_FIELD)
+            (expiration.is_some()
+                && (field.name == EXPIRES_FIELD || field.name == crate::expiration::REMIND_FIELD))
+                || (icon.is_some() && field.name == crate::picked_icon::FIELD)
         };
         // The editor's kinds for the fields go into the item's definition, if
         // it's a custom template, or else its template's marker; the rest of
@@ -2001,6 +2077,15 @@ impl Vault {
                 "name": enc(name),
                 "value": enc(&value),
                 "type": 0,
+                "linkedId": null,
+            }));
+        }
+        // And the picked icon, hidden, in exactly its own form.
+        if let Some(Some(icon)) = icon {
+            fields.push(json!({
+                "name": enc(crate::picked_icon::FIELD),
+                "value": enc(&icon.text()),
+                "type": 1,
                 "linkedId": null,
             }));
         }
@@ -2109,6 +2194,13 @@ impl Vault {
         self.keys.private.as_ref().map(PrivateKey::public_key_der)
     }
 
+    /// The account's quantum-safe public key (hybrid.rs, all 1,668 bytes),
+    /// which organization keys are wrapped to: None for a local vault, or
+    /// an account whose pair is missing or damaged.
+    pub fn hybrid_public_key(&self) -> Option<&[u8]> {
+        self.keys.hybrid.as_ref().map(HybridKey::public_key)
+    }
+
     /// Items in use whose name, username, or websites contain every word of
     /// the query, ignoring case. An empty query matches every one in use.
     pub fn search<'a>(&'a self, query: &str) -> Vec<&'a Item> {
@@ -2192,10 +2284,18 @@ impl Keyring {
     /// (opened with its owner's key), else its organization's, else the user's.
     fn key_for(&self, cipher: &CipherData) -> Result<SymmetricKey> {
         let owner = match &cipher.organization_id {
-            Some(org) => self
-                .organizations
-                .get(org)
-                .ok_or(Error::Damaged("its organization's key doesn't open"))?,
+            Some(org) => match self.organizations.get(org) {
+                Some(key) => key,
+                // Why its organization's key didn't open: "made by a newer
+                // app" stays right for a key this version can't read.
+                None => {
+                    return Err(self
+                        .unopened
+                        .get(org)
+                        .cloned()
+                        .unwrap_or(Error::Damaged("its organization's key doesn't open")))
+                }
+            },
             None => &self.user,
         };
         match &cipher.key {

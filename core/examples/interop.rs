@@ -30,8 +30,20 @@
 //! its link, and `{"action": "sends"}` lists the account's Sends as the app
 //! opens them (their text and file names too).
 //!
+//! What the person does with an item, for its organization's event log,
+//! through the app's own calls (e2e/tests/core-activity.spec.ts):
+//! `{"action": "activity", item, steps}` takes each step on the item with
+//! that name ("viewed", "shown:password", or "copied:password", copied as
+//! the app copies it, without the clipboard), then sends what waits, and
+//! prints the item's id, what each step noted, and how many went.
+//!
 //!   cargo run --release --features test-trust --example interop -- \
 //!     <server> <certificate.pem> <email> <password> [<draft.json>]
+//!
+//! The hybrid wrap too (the meta repo's Tier 1, `hybrid-core`): `interop
+//! open-hybrid <hybrid-fresh.json>` opens each wrap Go's crypto/hpke made
+//! (docs/vectors/check-hybrid) with the recipient's key from its seed, as the
+//! purpose and context there, and checks the key inside. No server.
 //!
 //! Test data only: it prints the secrets it reads.
 
@@ -40,6 +52,7 @@ use base64::{
     Engine,
 };
 use passbundle_core::app::{App, NewPasskey};
+use passbundle_core::hybrid::{HybridKey, Purpose};
 use passbundle_core::secrets::MemorySecretStore;
 use passbundle_core::server::{Device, Server, SignIn};
 use passbundle_core::store::Store;
@@ -49,6 +62,10 @@ use zeroize::Zeroizing;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.len() == 2 && args[0] == "open-hybrid" {
+        open_hybrid(&args[1]);
+        return;
+    }
     let [server, cert, email, password, rest @ ..] = args.as_slice() else {
         eprintln!("interop <server> <certificate.pem> <email> <password> [<draft.json>]");
         std::process::exit(2);
@@ -100,6 +117,11 @@ fn main() {
             if matches!(action, "signInRequests" | "approveSignIn" | "denySignIn") {
                 let answer = sign_in_request(action, &d, server_url, &pem, email, password);
                 println!("{}", json!({ "items": items, "signIn": answer }));
+                return;
+            }
+            if action == "activity" {
+                let answer = activity(&d, server_url, &pem, email, password);
+                println!("{}", json!({ "items": items, "activity": answer }));
                 return;
             }
             if matches!(action, "attach" | "readAttachment" | "deleteAttachment") {
@@ -323,6 +345,58 @@ fn attachment(
     done.unwrap_or_else(|e| json!({ "refused": e.to_string() }))
 }
 
+/// What the person does with an item, through the app's own calls, signed in
+/// afresh: each step taken on the item with the given name, as the screens
+/// and the copying take them, then what waits sent to the server, as the
+/// app sends it after a sync. The item's id, whether each step was noted
+/// (`noted`), how many waited (`waiting`), and how many went (`sent`), or
+/// why not (`refused`).
+fn activity(d: &Value, server: &str, pem: &[u8], email: &str, password: &str) -> Value {
+    use passbundle_core::activity::Action;
+
+    passbundle_core::server::trust_only_for_tests(pem);
+    let dir = std::env::temp_dir().join(format!("pb-interop-{}", uuid::Uuid::new_v4().simple()));
+    let mut app = App::open(Store::new(&dir), Box::new(MemorySecretStore::default()));
+    app.sign_in(server, email, password).expect("signing in");
+    let name = d["item"].as_str().unwrap_or_default();
+    let id = app
+        .vault()
+        .expect("the vault")
+        .items
+        .iter()
+        .find(|i| i.name == name)
+        .map(|i| i.id.clone())
+        .expect("an item with that name");
+    let mut noted = Vec::new();
+    for step in d["steps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        let before = app.activity_waiting();
+        match step.strip_prefix("copied:") {
+            Some(what) => {
+                app.value_to_copy(&id, what).expect("copying");
+            }
+            None => {
+                app.note(
+                    &id,
+                    Action::from_words(step).expect("a step the bridge takes"),
+                );
+            }
+        }
+        noted.push(json!(app.activity_waiting() > before));
+    }
+    let waiting = app.activity_waiting();
+    let answer = match app.send_activity() {
+        Ok(sent) => json!({ "id": id, "noted": noted, "waiting": waiting, "sent": sent }),
+        Err(e) => json!({ "id": id, "noted": noted, "refused": e.to_string() }),
+    };
+    let _ = std::fs::remove_dir_all(dir);
+    answer
+}
+
 /// A Send action, through the app's own calls, signed in afresh: a text
 /// Send made (its link), or the account's Sends listed. What the app
 /// refuses comes back as `refused`, in its words.
@@ -379,4 +453,46 @@ fn sends(action: &str, d: &Value, server: &str, pem: &[u8], email: &str, passwor
     };
     let _ = std::fs::remove_dir_all(dir);
     answer.unwrap_or_else(|e| json!({ "refused": e.to_string() }))
+}
+
+/// Opens each of Go's new wraps with the recipient's key from its seed.
+fn open_hybrid(path: &str) {
+    let text = std::fs::read_to_string(path).expect("Go's wraps");
+    let fresh: Value = serde_json::from_str(&text).expect("JSON");
+    let wraps = fresh["wraps"].as_array().expect("a list of wraps");
+    assert!(!wraps.is_empty(), "no wraps");
+    for w in wraps {
+        let name = w["name"].as_str().expect("a name");
+        let seed: [u8; 32] = unhex(&w["seed"]).try_into().expect("a 32-byte seed");
+        let key = HybridKey::from_seed(&seed).expect("the key");
+        assert_eq!(
+            key.public_key_base64(),
+            w["publicKey"].as_str().expect("a public key"),
+            "{name}"
+        );
+        let purpose = w["purpose"]
+            .as_u64()
+            .and_then(Purpose::from_number)
+            .expect("a purpose");
+        let context: Vec<&str> = w["context"]
+            .as_array()
+            .expect("a context")
+            .iter()
+            .map(|f| f.as_str().expect("text"))
+            .collect();
+        let opened = key
+            .open(w["wrap"].as_str().expect("a wrap"), purpose, &context)
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(opened[..], unhex(&w["key"])[..], "{name}");
+        println!("Opened: {name}");
+    }
+    println!("The core opened all {} wraps Go made.", wraps.len());
+}
+
+fn unhex(v: &Value) -> Vec<u8> {
+    let s = v.as_str().expect("hex");
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).expect("hex"))
+        .collect()
 }
