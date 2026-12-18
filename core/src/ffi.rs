@@ -2230,6 +2230,16 @@ fn typed_for_copy(account: &str) -> Option<Zeroizing<String>> {
     accounts.app_kept(account)?.take_typed().ok()
 }
 
+/// Android's autofill filled an item (android.rs, `filled`): its
+/// organization's event log hears of it (`App::note`). Never waits: nothing
+/// is noted while a slow call has the app, or for an account that's locked.
+#[cfg(target_os = "android")]
+pub(crate) fn filled(account: &str, id: &str) {
+    on_phone(account, |app| {
+        app.note(id, crate::activity::Action::Filled).then_some(())
+    });
+}
+
 /// An item's value for Android's autofill to fill (android.rs), or iOS's
 /// AutoFill extension (`pb_fill_secret`): as for copying, except that a
 /// secret a shared folder hides still fills, as upstream's apps fill it,
@@ -5199,6 +5209,10 @@ fn base64url(bytes: &[u8]) -> String {
 /// kept with the account asked for, which alone can approve them. A server
 /// that can't list new devices' checks lists none.
 ///
+/// Then, at most once a minute, what waits for the account's organizations'
+/// event logs goes to its server the same way (app/activity.rs): upstream's
+/// apps send theirs every minute while unlocked.
+///
 /// # Safety
 /// `account` is null or a NUL-terminated UTF-8 string, valid for the call.
 #[no_mangle]
@@ -5218,6 +5232,7 @@ pub unsafe extern "C" fn pb_sign_in_requests(account: *const c_char) -> *mut c_c
                 let Some(call) = call else { return asked };
                 let fetched = call.fetch();
                 let checks = call.fetch_new_devices();
+                send_activity_when_due(&account);
                 app_value(&account, |app| {
                     match fetched.and_then(|f| app.keep_sign_in_requests(&call, f)) {
                         Ok(requests) => {
@@ -5241,6 +5256,23 @@ pub unsafe extern "C" fn pb_sign_in_requests(account: *const c_char) -> *mut c_c
             .join()
             .unwrap_or_else(|_| json!({ "ok": false, "error": "The core stopped unexpectedly." }))
     }))
+}
+
+/// Sends what waits for an account's organizations' event logs, if a
+/// minute has gone by since the last try (app/activity.rs), without holding
+/// the app while its server is asked. What isn't taken waits.
+fn send_activity_when_due(account: &str) {
+    let mut call = None;
+    app_value(account, |app| {
+        call = app.activity_call(true).ok().flatten();
+        Value::Null
+    });
+    let Some(call) = call else { return };
+    let (taken, _) = call.send();
+    app_value(account, |app| {
+        app.activity_sent(&taken);
+        Value::Null
+    });
 }
 
 /// Push to phones (push.rs; DESIGN.md in the meta repo, "Push to phones"):
@@ -5604,6 +5636,46 @@ pub unsafe extern "C" fn pb_copy(
         Target::Account(app) => done(app.copy(&id, &what)),
         Target::Local(vault) => local_done(vault.copy(&id, &what)),
     })
+}
+
+/// Tells an organization's event log what the person did with one of its
+/// items (activity.rs; DESIGN.md in the meta repo, "Activity from the
+/// apps"), as upstream's apps tell theirs: `what` is "viewed" (its details
+/// shown), "shown:<what>" (one of its secrets shown, as `pb_reveal` names
+/// them), "shownInEditor" (the editor's Show, which shows them all), or
+/// "filled" (iOS's AutoFill filled it). Copying is noted as the core copies
+/// (`App::value_to_copy`). Nothing for the person's own items: `{ok,
+/// noted}`. A local vault has no organization, and is refused.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_activity(
+    account: *const c_char,
+    id: *const c_char,
+    what: *const c_char,
+) -> *mut c_char {
+    let account = text(account);
+    let (id, what) = (text(id), text(what));
+    with_app(&account, |app| {
+        match crate::activity::Action::from_words(&what) {
+            Some(action) => json!({ "ok": true, "noted": app.note(&id, action) }),
+            None => json!({ "ok": false, "error": "PassBundle doesn't know that action." }),
+        }
+    })
+}
+
+/// The account's organizations that see what the person does with their
+/// items in the apps, by name (`App::activity_seen_by`), for Settings'
+/// line: `{seenBy}`, empty while locked or while none does. A local vault's
+/// is refused.
+///
+/// # Safety
+/// `account` is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_activity_seen(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_app(&account, |app| json!({ "seenBy": app.activity_seen_by() }))
 }
 
 /// The item's current one-time code and the seconds it has left; null

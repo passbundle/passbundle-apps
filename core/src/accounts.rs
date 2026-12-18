@@ -1745,6 +1745,10 @@ impl Accounts {
         let Some(at) = self.list.iter().position(|a| a.id() == id) else {
             return;
         };
+        // What waits for its organizations' event logs goes first, once,
+        // while its session works, as upstream's apps send theirs before
+        // signing out (app/activity.rs). What doesn't go goes with it.
+        let _ = self.list[at].send_activity();
         self.list[at].sign_out();
         self.remove_at(at);
     }

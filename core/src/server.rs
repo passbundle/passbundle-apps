@@ -1647,6 +1647,31 @@ impl Server {
         Ok(Some(body["kept"].as_bool() != Some(false)))
     }
 
+    /// Tells the account's organizations' event logs what the person did
+    /// with their items (activity.rs; DESIGN.md in the meta repo, "Activity
+    /// from the apps"): upstream's `POST /events/collect`, each event as
+    /// upstream's apps send it, at most `activity::BATCH` at once, and at
+    /// most 15 seconds. With a session's access token, as
+    /// `pending_sign_in_requests`, so it can go without holding the app.
+    /// Any answer but success is this batch not taken.
+    pub fn collect_events(
+        &self,
+        access_token: &str,
+        events: &[crate::activity::Event],
+    ) -> Result<()> {
+        let body = Value::Array(events.iter().map(crate::activity::Event::request).collect());
+        let response = self
+            .agent
+            .post(self.url("/events/collect"))
+            .header("Authorization", &format!("Bearer {access_token}"))
+            .config()
+            .timeout_global(Some(Duration::from_secs(15)))
+            .build()
+            .send_json(body);
+        let (status, body) = self.answer(response)?;
+        Self::checked(status, body).map(|_| ())
+    }
+
     /// Which nudge about two-step login the vault shows, if any
     /// (two_step_nudge.rs): None from a server without it (an older or other
     /// server), as from one that says none.
@@ -3162,6 +3187,8 @@ mod tests {
             user_key: key.encrypt(b"user key"),
             public_key: Vec::new(),
             private_key: key.encrypt(b"private key"),
+            hybrid_public_key: String::new(),
+            hybrid_private_key: key.encrypt(b"hybrid private form"),
         }
     }
 

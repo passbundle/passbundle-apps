@@ -32,7 +32,8 @@
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use passbundle_core::app::{App, State, Step};
-use passbundle_core::crypto::{encrypt_for, PrivateKey, SymmetricKey};
+use passbundle_core::crypto::{PrivateKey, SymmetricKey};
+use passbundle_core::hybrid::{wrap_key, HybridKey, Purpose};
 use passbundle_core::kdf::{Kdf, MasterKey};
 use passbundle_core::secrets::MemorySecretStore;
 use passbundle_core::server::{Device, Server, Session, SignIn, TwoFactor};
@@ -233,10 +234,15 @@ fn an_organizations_items_open_with_its_key() {
     let mut session = sign_in(&server, &email);
     let vault = open(&server, &mut session);
 
-    // A new organization, as an app makes one: its key sealed to the owner's
-    // public key (RSA, type 4), its own key pair, and a first collection.
+    // A new organization, as an app makes one: its id, its key wrapped to
+    // the owner's quantum-safe key (`pq1.`), its own key pairs, and a first
+    // collection. The vault opens its items from that wrap.
     let org_key = SymmetricKey::generate();
     let org_private = PrivateKey::generate().unwrap();
+    // Its id, its quantum-safe key pair, and its key wrapped to the owner's
+    // quantum-safe key for that id, as an app makes them.
+    let org_id = uuid::Uuid::new_v4().to_string();
+    let org_hybrid = HybridKey::generate();
     let created = server
         .raw(
             &mut session,
@@ -246,16 +252,26 @@ fn an_organizations_items_open_with_its_key() {
                 "name": "Contoso",
                 "billingEmail": email,
                 "collectionName": org_key.encrypt_str("IT").to_string(),
-                "key": encrypt_for(&vault.public_key_der().unwrap(), &org_key.to_bytes()).unwrap().to_string(),
+                "keykeeperId": &org_id,
+                "key": wrap_key(
+                    vault.hybrid_public_key().unwrap(),
+                    Purpose::OrganizationKey,
+                    &[org_id.as_str(), vault.user_id.as_str()],
+                    &org_key,
+                )
+                .unwrap(),
                 "keys": {
                     "publicKey": STANDARD.encode(org_private.public_key_der()),
                     "encryptedPrivateKey": org_key.encrypt(&org_private.to_pkcs8_der()).to_string(),
                 },
+                "keykeeperKemPublicKey": org_hybrid.public_key_base64(),
+                "keykeeperKemPrivateKey": org_hybrid.seal_private_form(&org_key).to_string(),
                 "planType": 0,
             })),
         )
         .unwrap();
-    let org_id = created["id"].as_str().unwrap().to_owned();
+    // The server keeps the id the app made.
+    assert_eq!(created["id"].as_str(), Some(org_id.as_str()));
 
     let vault = open(&server, &mut session);
     assert_eq!(vault.organizations[&org_id], "Contoso");
@@ -2022,13 +2038,17 @@ fn signed_in_app(url: &str, email: &str) -> App {
     app
 }
 
-/// A new organization, as an app makes one (its key sealed to the owner's
-/// public key, its own key pair, and a first shared folder, "IT"): its id
-/// and key.
+/// A new organization, as an app makes one (its id, its key wrapped to the
+/// owner's quantum-safe key, its own key pairs, and a first shared folder,
+/// "IT"): its id and key.
 fn new_organization(server: &Server, session: &mut Session, email: &str) -> (String, SymmetricKey) {
     let vault = open(server, session);
     let org_key = SymmetricKey::generate();
     let org_private = PrivateKey::generate().unwrap();
+    // Its id, its quantum-safe key pair, and its key wrapped to the owner's
+    // quantum-safe key for that id, as an app makes them.
+    let org_id = uuid::Uuid::new_v4().to_string();
+    let org_hybrid = HybridKey::generate();
     let created = server
         .raw(
             session,
@@ -2038,16 +2058,26 @@ fn new_organization(server: &Server, session: &mut Session, email: &str) -> (Str
                 "name": "Contoso",
                 "billingEmail": email,
                 "collectionName": org_key.encrypt_str("IT").to_string(),
-                "key": encrypt_for(&vault.public_key_der().unwrap(), &org_key.to_bytes()).unwrap().to_string(),
+                "keykeeperId": &org_id,
+                "key": wrap_key(
+                    vault.hybrid_public_key().unwrap(),
+                    Purpose::OrganizationKey,
+                    &[org_id.as_str(), vault.user_id.as_str()],
+                    &org_key,
+                )
+                .unwrap(),
                 "keys": {
                     "publicKey": STANDARD.encode(org_private.public_key_der()),
                     "encryptedPrivateKey": org_key.encrypt(&org_private.to_pkcs8_der()).to_string(),
                 },
+                "keykeeperKemPublicKey": org_hybrid.public_key_base64(),
+                "keykeeperKemPrivateKey": org_hybrid.seal_private_form(&org_key).to_string(),
                 "planType": 0,
             })),
         )
         .unwrap();
-    (created["id"].as_str().unwrap().to_owned(), org_key)
+    assert_eq!(created["id"].as_str(), Some(org_id.as_str()));
+    (org_id, org_key)
 }
 
 /// Templates (src/templates.rs): an item the web vault made from one (its
@@ -2310,7 +2340,7 @@ fn a_shared_folders_permissions_hold_in_the_app() {
         )
         .unwrap();
     let public = STANDARD
-        .decode(public["publicKey"].as_str().unwrap())
+        .decode(public["keykeeperKemPublicKey"].as_str().unwrap())
         .unwrap();
     server
         .raw(
@@ -2320,7 +2350,13 @@ fn a_shared_folders_permissions_hold_in_the_app() {
                 "/api/organizations/{org_id}/users/{}/confirm",
                 joined["id"].as_str().unwrap()
             ),
-            Some(json!({ "key": encrypt_for(&public, &org_key.to_bytes()).unwrap().to_string() })),
+            Some(json!({ "key": wrap_key(
+                &public,
+                Purpose::OrganizationKey,
+                &[&*org_id, joined["userId"].as_str().unwrap()],
+                &org_key,
+            )
+            .unwrap() })),
         )
         .unwrap();
 
@@ -3788,7 +3824,7 @@ fn join(
         )
         .unwrap();
     let public = STANDARD
-        .decode(public["publicKey"].as_str().unwrap())
+        .decode(public["keykeeperKemPublicKey"].as_str().unwrap())
         .unwrap();
     server
         .raw(
@@ -3798,7 +3834,13 @@ fn join(
                 "/api/organizations/{org_id}/users/{}/confirm",
                 joined["id"].as_str().unwrap()
             ),
-            Some(json!({ "key": encrypt_for(&public, &org_key.to_bytes()).unwrap().to_string() })),
+            Some(json!({ "key": wrap_key(
+                &public,
+                Purpose::OrganizationKey,
+                &[org_id, joined["userId"].as_str().unwrap()],
+                org_key,
+            )
+            .unwrap() })),
         )
         .unwrap();
 }
@@ -4324,7 +4366,7 @@ fn the_send_policies_bind_members_and_not_the_owner() {
         )
         .unwrap();
     let public = STANDARD
-        .decode(public["publicKey"].as_str().unwrap())
+        .decode(public["keykeeperKemPublicKey"].as_str().unwrap())
         .unwrap();
     server
         .raw(
@@ -4334,7 +4376,13 @@ fn the_send_policies_bind_members_and_not_the_owner() {
                 "/api/organizations/{org_id}/users/{}/confirm",
                 joined["id"].as_str().unwrap()
             ),
-            Some(json!({ "key": encrypt_for(&public, &org_key.to_bytes()).unwrap().to_string() })),
+            Some(json!({ "key": wrap_key(
+                &public,
+                Purpose::OrganizationKey,
+                &[&*org_id, joined["userId"].as_str().unwrap()],
+                &org_key,
+            )
+            .unwrap() })),
         )
         .unwrap();
 
