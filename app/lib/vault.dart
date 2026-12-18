@@ -237,21 +237,33 @@ class VaultScreenState extends State<VaultScreen> {
   bool get readOnly => widget.readOnlyWords != null;
   Places places = Places.empty;
 
-  /// The logins with something to fix, by id (core/src/health.rs): judged
-  /// on a background isolate after each change.
+  /// The logins with something to fix, by id (core/src/health.rs), as
+  /// Health shows them for the span picked ([notUsedSpan]; last_used.dart,
+  /// `healthForSpan`): judged on a background isolate after each change.
   Map<String, Map<String, dynamic>> health = const {};
+
+  /// The same, as the core judged them, with what each says for every span.
+  Map<String, Map<String, dynamic>> healthJudged = const {};
 
   /// The report Health shows (`weak`, `reused`, `unsecured`, `expiring`,
   /// `notUsed`), or null for everything it has to fix.
   String? report;
 
-  /// How long the account has counted its logins' last-used days
-  /// (`pb_health`'s `lastUsed`): null for a local vault.
-  Map<String, dynamic>? lastUsedCounting;
+  /// "Not used in the last 30, 90 or 180 days": the span picked, in days.
+  /// 90 each time the vault opens; never kept.
+  int notUsedSpan = defaultNotUsedSpan;
 
-  /// Health's count of items to fix: a login only not used in 6 months is
-  /// in its own report, not the count (places.dart, `toFixCounts`).
+  /// What that report says over its list for each span (`pb_health`'s
+  /// `lastUsed`): null for a local vault.
+  Map<String, dynamic>? lastUsed;
+
+  /// Health's count of items to fix: a login only not used in a span is in
+  /// its own report, not the count (places.dart, `toFixCounts`).
   int get toFix => health.values.where(toFixCounts).length;
+
+  /// Whether "Not used in the last 30, 90 or 180 days" is offered: a login
+  /// isn't used in one of its spans, whichever is picked.
+  bool get notUsedOffered => anyNotUsed(healthJudged);
 
   /// The organizations whose admins see how many of the person's own
   /// passwords are weak, reused, or exposed, by name, which Health says
@@ -563,13 +575,14 @@ class VaultScreenState extends State<VaultScreen> {
     final answer = await Core.health();
     if (!mounted || asked != _judging || !answer.ok) return;
     setState(() {
-      health = {
+      healthJudged = {
         for (final i
             in ((answer.body['items'] as List?) ?? const [])
                 .cast<Map<String, dynamic>>())
           i['id'] as String: i,
       };
-      lastUsedCounting = answer.body['lastUsed'] as Map<String, dynamic>?;
+      health = healthForSpan(healthJudged, notUsedSpan);
+      lastUsed = answer.body['lastUsed'] as Map<String, dynamic>?;
       keepChecked();
     });
   }
@@ -701,6 +714,7 @@ class VaultScreenState extends State<VaultScreen> {
   String get emptyNote {
     if (query.isNotEmpty) return 'Nothing matches “${query.trim()}”.';
     return switch (filter) {
+      Filter.health when report == 'notUsed' => notUsedNone,
       Filter.health => 'Nothing to fix: no weak, reused, or unsecured passwords.',
       Filter.favorites => 'No favorites yet. Star an item to add it here.',
       Filter.templates =>
@@ -738,27 +752,35 @@ class VaultScreenState extends State<VaultScreen> {
     crossAxisAlignment: CrossAxisAlignment.stretch,
     mainAxisSize: MainAxisSize.min,
     children: [
-      if (health.isNotEmpty) healthReportsBar,
-      if (notUsedCounting case final words?) ...[
-        const SizedBox(height: 10),
-        NotUsedCountingLine(words),
+      if (health.isNotEmpty || notUsedOffered) healthReportsBar,
+      if (report == 'notUsed') ...[
+        const SizedBox(height: 12),
+        notUsedHeader,
       ],
-      if (health.isNotEmpty && seenBy.isNotEmpty) const SizedBox(height: 10),
+      if ((health.isNotEmpty || notUsedOffered) && seenBy.isNotEmpty)
+        const SizedBox(height: 10),
       if (seenBy.isNotEmpty) SeenByLine(seenBy),
     ],
   );
 
-  /// While "Not used in 6 months" is shown and the account hasn't counted
-  /// for 6 months: when it started, and when a login never used shows
-  /// (last_used.dart).
-  String? get notUsedCounting =>
-      report == 'notUsed' ? notUsedCountingLine(lastUsedCounting) : null;
+  /// Over "Not used in the last 30, 90 or 180 days" while it's chosen: the
+  /// span, and what the report says for it (last_used.dart).
+  Widget get notUsedHeader => NotUsedHeader(
+    span: notUsedSpan,
+    heading: notUsedHeading(lastUsed, notUsedSpan),
+    onSpan: (picked) => setState(() {
+      notUsedSpan = picked;
+      health = healthForSpan(healthJudged, notUsedSpan);
+      keepChecked();
+    }),
+  );
 
   /// Health's reports, each with how many items, as a row of choices over
   /// its list: picking one shows only its items.
   Widget get healthReportsBar => HealthReports(
     health: health,
     report: report,
+    offered: {if (notUsedOffered) 'notUsed'},
     onReport: (picked) => setState(() {
       report = picked;
       checked.clear();
@@ -1727,7 +1749,9 @@ class VaultScreenState extends State<VaultScreen> {
                     emptyState: emptyVault && !readOnly ? emptyVaultNote() : null,
                     header:
                         filter == Filter.health &&
-                            (health.isNotEmpty || seenBy.isNotEmpty)
+                            (health.isNotEmpty ||
+                                notUsedOffered ||
+                                seenBy.isNotEmpty)
                         ? healthHeader
                         : null,
                     badges: !const {
@@ -2107,19 +2131,20 @@ class VaultScreenState extends State<VaultScreen> {
                   ),
             ];
       return [
-        if (filter == Filter.health && health.isNotEmpty && query.isEmpty)
+        if (filter == Filter.health &&
+            (health.isNotEmpty || notUsedOffered) &&
+            query.isEmpty)
           SliverPadding(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
             sliver: SliverToBoxAdapter(child: healthReportsBar),
           ),
-        // When the account started counting last-used days, while "Not used
-        // in 6 months" is shown and it hasn't counted for 6 months yet.
-        if (filter == Filter.health && query.isEmpty)
-          if (notUsedCounting case final words?)
-            SliverPadding(
-              padding: const EdgeInsets.fromLTRB(20, 8, 20, 4),
-              sliver: SliverToBoxAdapter(child: NotUsedCountingLine(words)),
-            ),
+        // The span picked and what the report says for it, while "Not used
+        // in the last 30, 90 or 180 days" is chosen.
+        if (filter == Filter.health && report == 'notUsed' && query.isEmpty)
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+            sliver: SliverToBoxAdapter(child: notUsedHeader),
+          ),
         // Who sees how many of the person's own passwords are weak, reused,
         // or exposed, as on a computer (own_health.dart).
         if (filter == Filter.health && seenBy.isNotEmpty && query.isEmpty)
@@ -3743,7 +3768,7 @@ class _ItemListState extends State<ItemList> {
 
 /// Health's reports, each with its tile, as the web vault's Reports page
 /// draws them (weak ruby, reused topaz, unsecured websites aquamarine,
-/// expiring items onyx, not used in 6 months amethyst): its key
+/// expiring items onyx, not used in a while amethyst): its key
 /// (`inReport`), its name, and its jewel.
 const healthReports = [
   (
@@ -3762,11 +3787,11 @@ const healthReports = [
     Jewel(Glyphs.globe, Color(0xFF1C7FB8), Color(0xFF7CC4EF)),
   ),
   ('expiring', 'Expiring items', Jewel.expiring),
-  // Amethyst: a clock turned back, for logins nobody has used in months
+  // Amethyst: a clock turned back, for logins nobody has used in a while
   // (core/src/last_used.rs).
   (
     'notUsed',
-    'Not used in 6 months',
+    'Not used in the last 30, 90 or 180 days',
     Jewel(Glyphs.history, Color(0xFF6B30B8), Color(0xFFC6A3FF)),
   ),
 ];
@@ -3780,12 +3805,17 @@ class HealthReports extends StatelessWidget {
     required this.health,
     required this.report,
     required this.onReport,
+    this.offered = const {},
   });
 
   /// What each item has to fix, by its id.
   final Map<String, Map<String, dynamic>> health;
   final String? report;
   final ValueChanged<String?> onReport;
+
+  /// Reports offered with nothing in them for now: "Not used in the last
+  /// 30, 90 or 180 days" while another span has logins in it.
+  final Set<String> offered;
 
   @override
   Widget build(BuildContext context) {
@@ -3796,7 +3826,7 @@ class HealthReports extends StatelessWidget {
     };
     final reports = [
       for (final r in healthReports)
-        if (counts[r.$1]! > 0 || r.$1 == report) r,
+        if (counts[r.$1]! > 0 || r.$1 == report || offered.contains(r.$1)) r,
     ];
     if (reports.isEmpty) return const SizedBox.shrink();
     return Wrap(

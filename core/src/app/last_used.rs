@@ -1,7 +1,7 @@
 //! The account's last-used days, on this device and on its server
 //! (last_used.rs; meta DESIGN.md, "When a login was last used"). A login
-//! filled, its password or one-time code copied, or its website opened is
-//! noted here, once a day per item; each sync merges this device's days with
+//! filled, signed in to with its passkey, its password or one-time code
+//! copied, or its website opened is noted here, once a day per item; each sync merges this device's days with
 //! the server's copy, item by item, and writes them back only when the
 //! server's lacks something. The server keeps them encrypted with the
 //! account's user key, and never learns which item was used. Nothing is
@@ -11,7 +11,7 @@ use super::App;
 use crate::crypto::EncString;
 use crate::error::{Error, Result};
 use crate::expiration::Date;
-use crate::last_used::{self, Counting, Days, NotUsed};
+use crate::last_used::{self, Days, Report};
 use crate::synced_settings;
 use crate::vault::ItemKind;
 
@@ -76,16 +76,15 @@ impl App {
         Some((day, last_used::words(day, today)))
     }
 
-    /// Health's "Not used in 6 months": each login, with its last day if it
-    /// has one, and how long the account has counted. Nothing while locked.
-    pub fn not_used(&self) -> (NotUsed, Counting) {
+    /// Health's "Not used in the last 30, 90 or 180 days": for each span
+    /// (`last_used::SPANS`), its heading and its logins, each with its last
+    /// day if it has one. Nothing while locked.
+    pub fn not_used(&self) -> Vec<Report> {
+        let Some(vault) = self.vault.as_ref() else {
+            return Vec::new();
+        };
         let today = Date::today();
-        let days = self.kept_days(today);
-        let counting = last_used::counting(&days, today);
-        match self.vault.as_ref() {
-            Some(vault) => (last_used::not_used(vault, &days, today), counting),
-            None => (Vec::new(), counting),
-        }
+        last_used::reports(vault, &self.kept_days(today), today)
     }
 
     /// After each sync: takes in what iOS's AutoFill noted beside the app,

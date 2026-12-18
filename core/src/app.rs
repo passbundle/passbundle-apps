@@ -2835,6 +2835,9 @@ impl App {
         }
         let authenticator_data = authenticator_data(rp_id, set, counter, None);
         let signature = key.sign(&authenticator_data, client_data_hash);
+        // Signed in with it: a use of its login, as a fill is
+        // (app/last_used.rs). Never for one refused above.
+        self.note_use(id);
         Ok(PasskeyAssertion {
             authenticator_data,
             signature,

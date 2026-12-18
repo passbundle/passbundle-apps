@@ -1,11 +1,11 @@
 // When each login was last used, in the app (meta DESIGN.md, "When a login
-// was last used", and Health's "Not used in 6 months"; core/src/last_used.rs,
-// core/src/app/last_used.rs): a login's view says when it was last used on
-// any of the account's devices, copying its password makes it today, and
-// Health lists the logins not used in 6 months in a report of their own,
-// outside the count of items to fix, saying when the account started
-// counting until it has counted for 6 months. The sample vault has no
-// server behind it, so its days are kept on this device as the core keeps
+// was last used", and Health's "Not used in the last 30, 90 or 180 days";
+// core/src/last_used.rs, core/src/app/last_used.rs): a login's view says
+// when it was last used on any of the account's devices, copying its
+// password makes it today, and Health lists the logins not used in the span
+// picked (90 days first) in a report of their own, outside the count of
+// items to fix, with what the core says over the list. The sample vault has
+// no server behind it, so its days are kept on this device as the core keeps
 // them (core/tests/last_used.rs has them going to a server and back).
 import 'dart:convert';
 import 'dart:io';
@@ -15,19 +15,32 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:passbundle/last_used.dart';
 import 'package:passbundle/main.dart';
+import 'package:passbundle/vault.dart' show ItemRow;
 
 import 'launch_fixes_test.dart' show computer, phone, setSize;
 import 'own_health_test.dart' show inMenu, wide;
 import 'support.dart';
 
-/// The sample vault's "Example Mail", a login of the person's own.
+/// The sample vault's logins: "Example Mail", "Backup service" (both the
+/// person's own), and the organization's "Office Wi-Fi".
 const mail = '3d4e5f60-7182-4930-abc1-d2e3f4051627';
+const backup = '5f607182-93a4-4b52-cde3-f40516273849';
+const wifi = '4e5f6071-8293-4a41-bcd2-e3f405162738';
+
+/// The report's name, on its choice over Health's list.
+const report = 'Not used in the last 30, 90 or 180 days';
 
 /// A day as the core keeps it: "YYYY-MM-DD", here.
 String dayOf(DateTime day) =>
     '${day.year.toString().padLeft(4, '0')}-'
     '${day.month.toString().padLeft(2, '0')}-'
     '${day.day.toString().padLeft(2, '0')}';
+
+/// The day [days] days before today, here, by the calendar.
+String daysAgo(int days) {
+  final now = DateTime.now();
+  return dayOf(DateTime(now.year, now.month, now.day - days));
+}
 
 /// Last-used days kept on this device for the sample's account, as the core
 /// keeps them (`accounts/<id>/last-used.json`): counting since [since], with
@@ -49,16 +62,34 @@ void keepDays(
   );
 }
 
+/// The sample's three logins made long ago, so what's listed doesn't hang on
+/// when the test runs.
+const madeLongAgo = {
+  mail: {'creationDate': '2025-01-01T00:00:00.000Z'},
+  backup: {'creationDate': '2025-01-01T00:00:00.000Z'},
+  wifi: {'creationDate': '2025-01-01T00:00:00.000Z'},
+};
+
+/// Counted for 400 days: Mail last used 60 days ago, Backup 120, and the
+/// Wi-Fi today. So 30 days lists Mail and Backup, 90 Backup, 180 nothing.
+Map<String, String> spread() => {
+  mail: daysAgo(60),
+  backup: daysAgo(120),
+  wifi: daysAgo(0),
+};
+
 /// The sample vault, unlocked on a window of [size], with [items]' days
-/// kept, counting since today.
+/// kept, counting since [since] (today unless given).
 Future<void> unlockWith(
   WidgetTester tester,
   Size size, {
   Map<String, String> items = const {},
+  String? since,
+  Map<String, Map<String, dynamic>> changed = const {},
 }) async {
   setSize(tester, size);
-  final dir = openSample();
-  keepDays(dir, since: dayOf(DateTime.now()), items: items);
+  final dir = openSample(changed: changed);
+  keepDays(dir, since: since ?? daysAgo(0), items: items);
   await tester.pumpWidget(const PassBundleApp());
   await tester.enterText(find.byType(TextField), samplePassword);
   await tester.tap(find.text('Unlock'));
@@ -67,36 +98,57 @@ Future<void> unlockWith(
   await pumpUntil(tester, find.textContaining('Sign in again to get changes'));
 }
 
+/// Whether Health's list has a login, by name.
+Finder row(String name) => find.widgetWithText(ItemRow, name);
+
 void main() {
   setUpAll(loadFonts);
 
-  test('Health says when the account started counting, until it has counted for 6 months', () {
-    expect(notUsedCountingLine(null), isNull);
+  test('Health shows each span\'s items and the core\'s heading for it', () {
+    final judged = <String, Map<String, dynamic>>{
+      mail: {
+        'id': mail,
+        'weak': false,
+        'reused': 0,
+        'unsecured': false,
+        'expires': null,
+        'notUsed': {'30': 'Last used October 2026', '90': null, '180': null},
+      },
+      backup: {
+        'id': backup,
+        'weak': true,
+        'reused': 0,
+        'unsecured': false,
+        'expires': null,
+        'notUsed': {'30': null, '90': null, '180': null},
+      },
+    };
+    expect(defaultNotUsedSpan, 90);
+    expect(notUsedSpans, [30, 90, 180]);
+    expect(anyNotUsed(judged), isTrue);
+    // 90: Mail isn't in it, and Backup is there for its weak password.
+    final ninety = healthForSpan(judged, 90);
+    expect(ninety.keys, [backup]);
+    expect(ninety[backup]!['notUsed'], isNull);
+    // 30: Mail too, saying when it was last used.
+    final thirty = healthForSpan(judged, 30);
+    expect(thirty.keys, [mail, backup]);
+    expect(thirty[mail]!['notUsed'], 'Last used October 2026');
+    expect(anyNotUsed({backup: judged[backup]!}), isFalse);
+    final lastUsed = {
+      'since': '2026-12-05',
+      'spans': {
+        '30': {'full': false, 'heading': 'Not used since December 5, 2026 (12 days)'},
+        '90': {'full': false, 'heading': 'Not used since December 5, 2026 (12 days)'},
+        '180': {'full': false, 'heading': 'Not used since December 5, 2026 (12 days)'},
+      },
+    };
     expect(
-      notUsedCountingLine(const {
-        'full': true,
-        'sinceWords': 'June 1, 2026',
-        'fullFromWords': 'December 1, 2026',
-      }),
-      isNull,
+      notUsedHeading(lastUsed, 30),
+      'Not used since December 5, 2026 (12 days)',
     );
-    expect(
-      notUsedCountingLine(const {
-        'full': false,
-        'sinceWords': null,
-        'fullFromWords': null,
-      }),
-      isNull,
-    );
-    expect(
-      notUsedCountingLine(const {
-        'full': false,
-        'sinceWords': 'December 17, 2026',
-        'fullFromWords': 'June 17, 2027',
-      }),
-      'PassBundle started counting on December 17, 2026. Logins never used '
-      'since then show here from June 17, 2027.',
-    );
+    // A local vault keeps no days: nothing to say.
+    expect(notUsedHeading(null, 90), isNull);
   });
 
   testWidgets(
@@ -117,68 +169,122 @@ void main() {
   );
 
   testWidgets('a login used long ago says the month', (tester) async {
-    await unlockWith(tester, computer, items: {mail: '2025-01-15'});
+    await unlockWith(
+      tester,
+      computer,
+      items: {mail: '2025-01-15'},
+      since: '2025-01-01',
+    );
     await tester.tap(find.text('Example Mail').last);
     await tester.pumpAndSettle();
     expect(find.text('Last used: January 2025'), findsOneWidget);
   });
 
   testWidgets(
-    'a computer\'s Health lists a login not used in 6 months in a report of its own, outside the count',
+    'a computer\'s Health picks 90 days first, and switching the span changes the list and what it says',
     (tester) async {
-      await unlockWith(tester, wide, items: {mail: '2025-01-15'});
+      await unlockWith(
+        tester,
+        wide,
+        items: spread(),
+        since: daysAgo(400),
+        changed: madeLongAgo,
+      );
       // The sample's passwords are strong and used once: nothing to fix,
       // so no count beside Health.
       expect(find.byKey(const ValueKey('health-count')), findsNothing);
       await tester.tap(inMenu(find.text('Health')));
       await tester.pumpAndSettle();
-      expect(find.text('Not used in 6 months'), findsOneWidget);
-      expect(find.text('Last used January 2025'), findsOneWidget);
-      // Counting started today, so a login never used isn't listed yet.
-      expect(find.text('Not used yet'), findsNothing);
-      expect(find.byKey(const ValueKey('not-used-counting')), findsNothing);
+      expect(find.text(report), findsOneWidget);
+      // 90 days, before the report is picked: Backup alone.
+      expect(row('Backup service'), findsOneWidget);
+      expect(row('Example Mail'), findsNothing);
+      expect(find.byKey(const ValueKey('not-used-span')), findsNothing);
 
-      // The report on its own says since when it has counted.
-      await tester.tap(find.text('Not used in 6 months'));
+      await tester.tap(find.text(report));
       await tester.pumpAndSettle();
-      expect(find.text('Last used January 2025'), findsOneWidget);
-      expect(find.byKey(const ValueKey('not-used-counting')), findsOneWidget);
-      expect(
-        find.textContaining('PassBundle started counting on '),
-        findsOneWidget,
-      );
+      expect(find.byKey(const ValueKey('not-used-span')), findsOneWidget);
+      expect(find.text('Not used in the last 90 days'), findsOneWidget);
+      expect(row('Backup service'), findsOneWidget);
+      expect(row('Example Mail'), findsNothing);
+      expect(row('Office Wi-Fi'), findsNothing);
+
+      await tester.tap(find.text('30 days'));
+      await tester.pumpAndSettle();
+      expect(find.text('Not used in the last 30 days'), findsOneWidget);
+      expect(find.text('Not used in the last 90 days'), findsNothing);
+      expect(row('Backup service'), findsOneWidget);
+      expect(row('Example Mail'), findsOneWidget);
+      expect(row('Office Wi-Fi'), findsNothing);
+
+      await tester.tap(find.text('180 days'));
+      await tester.pumpAndSettle();
+      expect(find.text('Not used in the last 180 days'), findsOneWidget);
+      expect(row('Backup service'), findsNothing);
+      expect(row('Example Mail'), findsNothing);
+      expect(find.text(notUsedNone), findsOneWidget);
+      // Still offered, so another span can be picked.
+      expect(find.text(report), findsOneWidget);
+      expect(find.byKey(const ValueKey('health-count')), findsNothing);
     },
   );
 
   testWidgets(
-    'a phone\'s Health lists it too',
+    'until it has counted for the span, Health says since when, and lists every login not used since',
     (tester) async {
-      // Biometrics already on, so nothing is offered over the vault.
-      PhoneStandIn(tester, status: 'setUp');
-      setSize(tester, phone);
-      final dir = openSample();
-      keepDays(dir, since: dayOf(DateTime.now()), items: {mail: '2025-01-15'});
-      await tester.pumpWidget(const PassBundleApp());
-      await tester.enterText(find.byType(TextField), samplePassword);
-      await tester.tap(find.text('Unlock'));
-      await pumpUntil(tester, find.text('Logins'));
-      await pumpUntil(
+      await unlockWith(
         tester,
-        find.textContaining('Sign in again to get changes'),
+        wide,
+        items: {wifi: daysAgo(0)},
+        since: daysAgo(12),
+        changed: madeLongAgo,
       );
+      await tester.tap(inMenu(find.text('Health')));
       await tester.pumpAndSettle();
-      final card = find.byKey(const ValueKey('health'));
-      await tester.ensureVisible(card);
+      await tester.tap(find.text(report));
       await tester.pumpAndSettle();
-      // Nothing to fix: the card has no count.
       expect(
-        find.descendant(of: card, matching: find.textContaining('to fix')),
-        findsNothing,
+        find.textContaining(RegExp(r'^Not used since .+ \(12 days\)$')),
+        findsOneWidget,
       );
-      await tester.tap(card);
-      await tester.pumpAndSettle();
-      expect(find.text('Not used in 6 months'), findsOneWidget);
-      expect(find.text('Last used January 2025'), findsOneWidget);
+      expect(row('Backup service'), findsOneWidget);
+      expect(row('Example Mail'), findsOneWidget);
+      expect(row('Office Wi-Fi'), findsNothing);
     },
   );
+
+  testWidgets('a phone\'s Health has the report and its span too', (
+    tester,
+  ) async {
+    // Biometrics already on, so nothing is offered over the vault.
+    PhoneStandIn(tester, status: 'setUp');
+    setSize(tester, phone);
+    final dir = openSample(changed: madeLongAgo);
+    keepDays(dir, since: daysAgo(400), items: spread());
+    await tester.pumpWidget(const PassBundleApp());
+    await tester.enterText(find.byType(TextField), samplePassword);
+    await tester.tap(find.text('Unlock'));
+    await pumpUntil(tester, find.text('Logins'));
+    await pumpUntil(tester, find.textContaining('Sign in again to get changes'));
+    await tester.pumpAndSettle();
+    final card = find.byKey(const ValueKey('health'));
+    await tester.ensureVisible(card);
+    await tester.pumpAndSettle();
+    // Nothing to fix: the card has no count.
+    expect(
+      find.descendant(of: card, matching: find.textContaining('to fix')),
+      findsNothing,
+    );
+    await tester.tap(card);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(report));
+    await tester.pumpAndSettle();
+    expect(find.text('Not used in the last 90 days'), findsOneWidget);
+    expect(row('Backup service'), findsOneWidget);
+    expect(row('Example Mail'), findsNothing);
+    await tester.tap(find.text('30 days'));
+    await tester.pumpAndSettle();
+    expect(find.text('Not used in the last 30 days'), findsOneWidget);
+    expect(row('Example Mail'), findsOneWidget);
+  });
 }

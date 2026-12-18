@@ -306,8 +306,8 @@ String healthIssues(Map<String, dynamic> issues, {bool expiry = true}) {
 }
 
 /// Whether what an item has to fix is in one of Health's reports: `weak`,
-/// `reused`, `unsecured`, `expiring`, or `notUsed` (a login not used in 6
-/// months: core/src/last_used.rs).
+/// `reused`, `unsecured`, `expiring`, or `notUsed` (a login not used in the
+/// span picked: core/src/last_used.rs, last_used.dart).
 bool inReport(Map<String, dynamic> issues, String report) => switch (report) {
   'weak' => issues['weak'] == true,
   'reused' => ((issues['reused'] as num?)?.toInt() ?? 0) > 0,
@@ -318,7 +318,7 @@ bool inReport(Map<String, dynamic> issues, String report) => switch (report) {
 };
 
 /// Whether an item counts in Health's count of items to fix: a password to
-/// fix, or an expiry. A login only not used in 6 months is in its own
+/// fix, or an expiry. A login only not used in a while is in its own
 /// report, never the count, as the web vault has it.
 bool toFixCounts(Map<String, dynamic> issues) =>
     issues['weak'] == true ||

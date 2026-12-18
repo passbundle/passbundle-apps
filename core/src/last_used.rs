@@ -1,6 +1,7 @@
 //! When each login was last used (meta DESIGN.md, "When a login was last
-//! used", and Health's "Not used in 6 months"): filled, its password or
-//! one-time code copied, or its website opened from it. Never viewing it.
+//! used", and Health's "Not used in the last 30, 90 or 180 days"): filled,
+//! signed in to with its passkey, its password or one-time code copied, or
+//! its website opened from it. Never viewing it.
 //!
 //! Each account keeps one document of item ids and the last day each was
 //! used, with the day it started counting, encrypted with the account's
@@ -13,7 +14,7 @@
 //! the device's own calendar day where it was used.
 //!
 //! This is the pure part: the document, noting a use, merging, what goes,
-//! the words, and the 6 months. `App` (app/last_used.rs) keeps it on the
+//! the words, and Health's spans. `App` (app/last_used.rs) keeps it on the
 //! device and on the server.
 
 use std::collections::{BTreeMap, HashSet};
@@ -37,8 +38,16 @@ pub const KEEP_GONE_DAYS: i64 = 7;
 /// Up to this many days ago, "3 days ago"; after it, the month.
 pub const DAYS_IN_WORDS: i64 = 30;
 
-/// Health's "Not used in 6 months".
-pub const MONTHS: i32 = 6;
+/// The spans Health's "Not used in the last 30, 90 or 180 days" offers,
+/// in days.
+pub const SPANS: [i64; 3] = [30, 90, 180];
+
+/// The span it shows first, each time.
+pub const DEFAULT_SPAN: i64 = 90;
+
+/// What the report says before anything was counted.
+pub const NOTHING_COUNTED: &str =
+    "Nothing has been counted yet. Counting starts when this vault next syncs.";
 
 /// The calendar's months, for "March 2026".
 const MONTH_NAMES: [&str; 12] = [
@@ -259,40 +268,46 @@ pub fn on(day: Date) -> String {
     )
 }
 
-/// The day so many calendar months from `date` (before it, when negative),
-/// at the end of the month when that month is shorter: six months before
-/// August 31 is the end of February.
-pub fn months_from(date: Date, months: i32) -> Option<Date> {
-    let total = date.year * 12 + date.month as i32 - 1 + months;
-    let (year, month) = (total.div_euclid(12), total.rem_euclid(12) as u32 + 1);
-    let last = Date::last_of_month(year, month)?;
-    Date::new(year, month, date.day.min(last.day))
+/// The day `span` days before today, plain day arithmetic.
+fn back(today: Date, span: i64) -> Date {
+    today.plus_days(-span).unwrap_or(today)
 }
 
-/// The day 6 months ago: a login last used before it hasn't been used in 6
-/// months.
-pub fn cutoff(today: Date) -> Date {
-    months_from(today, -MONTHS).unwrap_or(today)
+/// W, the day a span looks back to: `span` days before today, or the day
+/// counting started if that's later. None before anything was counted.
+pub fn window(days: &Days, today: Date, span: i64) -> Option<Date> {
+    let since = days.since?;
+    Some(back(today, span).max(since))
 }
 
-/// How long the account has counted, for Health to say.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Counting {
-    /// The day it started, if it has.
-    pub since: Option<Date>,
-    /// The day it will have counted for 6 months.
-    pub full_from: Option<Date>,
-    /// It has: a login never used since then counts as not used.
-    pub full: bool,
+/// Whether the account has counted for the whole span: it started on or
+/// before the day `span` days ago.
+pub fn full(days: &Days, today: Date, span: i64) -> bool {
+    days.since.is_some_and(|since| since <= back(today, span))
 }
 
-pub fn counting(days: &Days, today: Date) -> Counting {
-    let full_from = days.since.and_then(|since| months_from(since, MONTHS));
-    Counting {
-        since: days.since,
-        full_from,
-        full: full_from.is_some_and(|from| from <= today),
+/// What the report says over its list: "Not used in the last 90 days" once
+/// the account has counted for the span; until then, since when, "Not used
+/// since December 17, 2026 (12 days)"; before anything was counted,
+/// `NOTHING_COUNTED`.
+pub fn heading(days: &Days, today: Date, span: i64) -> String {
+    let Some(since) = days.since else {
+        return NOTHING_COUNTED.into();
+    };
+    if full(days, today, span) {
+        return format!("Not used in the last {span} days");
     }
+    let counted = since.days_until(today).max(0);
+    let unit = if counted == 1 { "day" } else { "days" };
+    format!("Not used since {} ({counted} {unit})", on(since))
+}
+
+/// Whether a login counts as not used, looking back to `window` (W): its
+/// last use is before W, or it has none; and it was made on or before W,
+/// so one made since counting started shows only once it's older than the
+/// span. One made on a day nobody knows never counts.
+pub fn stale(last: Option<Date>, made: Option<Date>, window: Date) -> bool {
+    last.is_none_or(|d| d < window) && made.is_some_and(|m| m <= window)
 }
 
 /// When an item was made, as a day (the server's, in UTC).
@@ -300,29 +315,54 @@ fn made(item: &Item) -> Option<Date> {
     Date::parse_iso(item.creation_date.as_deref()?.get(..10)?)
 }
 
-/// Logins not used in 6 months, each with its last day if it has one.
+/// Logins not used in a span, each with its last day if it has one.
 pub type NotUsed = Vec<(String, Option<Date>)>;
 
-/// The logins Health counts as not used in 6 months, in the vault's order,
-/// each with its last day if it has one: those outside the trash and the
-/// archive that the person may edit, as a person's Health counts them, last
-/// used before the day 6 months ago; and once the account has counted for 6
-/// months, those never used since that were made before that day.
-pub fn not_used(vault: &Vault, days: &Days, today: Date) -> NotUsed {
-    let cutoff = cutoff(today);
-    let full = counting(days, today).full;
-    vault
-        .items
+/// Health's "Not used in the last 30, 90 or 180 days", for one span.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Report {
+    /// In days: one of `SPANS`.
+    pub span: i64,
+    /// The day counting started, if it has.
+    pub since: Option<Date>,
+    /// The account has counted for the whole span.
+    pub full: bool,
+    /// What it says over its list (`heading`).
+    pub heading: String,
+    /// The logins, in the vault's order (`stale`): those outside the trash
+    /// and the archive that the person may edit, as a person's Health
+    /// counts them. None before anything was counted.
+    pub logins: NotUsed,
+}
+
+/// The report for one span.
+pub fn report(vault: &Vault, days: &Days, today: Date, span: i64) -> Report {
+    let logins = match window(days, today, span) {
+        Some(window) => vault
+            .items
+            .iter()
+            .filter(|i| i.kind == ItemKind::Login && i.in_use() && vault.grid(i).edit)
+            .filter_map(|i| {
+                let day = days.items.get(&i.id).copied();
+                stale(day, made(i), window).then(|| (i.id.clone(), day))
+            })
+            .collect(),
+        None => Vec::new(),
+    };
+    Report {
+        span,
+        since: days.since,
+        full: full(days, today, span),
+        heading: heading(days, today, span),
+        logins,
+    }
+}
+
+/// The report for each of `SPANS`, in order.
+pub fn reports(vault: &Vault, days: &Days, today: Date) -> Vec<Report> {
+    SPANS
         .iter()
-        .filter(|i| i.kind == ItemKind::Login && i.in_use() && vault.grid(i).edit)
-        .filter_map(|i| {
-            let day = days.items.get(&i.id).copied();
-            let stale = match day {
-                Some(d) => d < cutoff,
-                None => full && made(i).is_some_and(|m| m < cutoff),
-            };
-            stale.then(|| (i.id.clone(), day))
-        })
+        .map(|&span| report(vault, days, today, span))
         .collect()
 }
 
@@ -590,24 +630,101 @@ mod tests {
     }
 
     #[test]
-    fn six_months_are_calendar_months_held_to_the_end_of_a_month() {
-        assert_eq!(cutoff(d(TODAY)), d("2026-06-17"));
-        assert_eq!(cutoff(d("2026-08-31")), d("2026-02-28"));
-        assert_eq!(cutoff(d("2028-08-31")), d("2028-02-29"));
-        assert_eq!(cutoff(d("2027-03-10")), d("2026-09-10"));
-        assert_eq!(months_from(d("2026-12-17"), 6), Some(d("2027-06-17")));
-        assert_eq!(months_from(d("2026-08-31"), 6), Some(d("2027-02-28")));
+    fn the_spans_are_30_90_and_180_days_and_90_comes_first() {
+        assert_eq!(SPANS, [30, 90, 180]);
+        assert_eq!(DEFAULT_SPAN, 90);
+        assert!(SPANS.contains(&DEFAULT_SPAN));
     }
 
     #[test]
-    fn counting_is_full_once_it_has_counted_for_6_months() {
+    fn a_span_looks_back_to_its_days_ago_or_to_when_counting_started() {
         let today = d(TODAY);
-        let none = counting(&Days::default(), today);
-        assert_eq!((none.since, none.full_from, none.full), (None, None, false));
-        let recent = counting(&days(Some("2026-12-01"), &[]), today);
-        assert_eq!(recent.full_from, Some(d("2027-06-01")));
-        assert!(!recent.full);
-        assert!(counting(&days(Some("2026-06-17"), &[]), today).full);
-        assert!(!counting(&days(Some("2026-06-18"), &[]), today).full);
+        // Plain days, no calendar months: 90 days before December 17 is
+        // September 18.
+        let long = days(Some("2025-01-01"), &[]);
+        assert_eq!(window(&long, today, 90), Some(d("2026-09-18")));
+        assert_eq!(window(&long, today, 30), Some(d("2026-11-17")));
+        assert_eq!(window(&long, today, 180), Some(d("2026-06-20")));
+        // Counting started later than that: W is when it started.
+        let recent = days(Some("2026-12-05"), &[]);
+        assert_eq!(window(&recent, today, 90), Some(d("2026-12-05")));
+        // Nothing counted: no W, and nothing listed.
+        assert_eq!(window(&Days::default(), today, 90), None);
+    }
+
+    #[test]
+    fn the_heading_says_the_span_once_its_counted_and_since_when_until_then() {
+        let today = d(TODAY);
+        let long = days(Some("2025-01-01"), &[]);
+        assert!(full(&long, today, 180));
+        assert_eq!(heading(&long, today, 90), "Not used in the last 90 days");
+        assert_eq!(heading(&long, today, 30), "Not used in the last 30 days");
+        assert_eq!(heading(&long, today, 180), "Not used in the last 180 days");
+        // Exactly the span ago is full; a day less isn't.
+        assert!(full(&days(Some("2026-09-18"), &[]), today, 90));
+        let short = days(Some("2026-09-19"), &[]);
+        assert!(!full(&short, today, 90));
+        assert!(full(&short, today, 30));
+        assert_eq!(
+            heading(&short, today, 90),
+            "Not used since September 19, 2026 (89 days)"
+        );
+        assert_eq!(
+            heading(&days(Some("2026-12-05"), &[]), today, 30),
+            "Not used since December 5, 2026 (12 days)"
+        );
+        assert_eq!(
+            heading(&days(Some("2026-12-16"), &[]), today, 30),
+            "Not used since December 16, 2026 (1 day)"
+        );
+        assert_eq!(
+            heading(&days(Some(TODAY), &[]), today, 30),
+            "Not used since December 17, 2026 (0 days)"
+        );
+        assert!(!full(&Days::default(), today, 30));
+        assert_eq!(heading(&Days::default(), today, 90), NOTHING_COUNTED);
+        assert_eq!(
+            NOTHING_COUNTED,
+            "Nothing has been counted yet. Counting starts when this vault next syncs."
+        );
+    }
+
+    #[test]
+    fn a_login_is_stale_when_its_last_use_and_its_making_are_before_the_window() {
+        let w = d("2026-09-18");
+        let old = Some(d("2025-06-01"));
+        // Never used, or used before W, and made on or before W.
+        assert!(stale(None, old, w));
+        assert!(stale(Some(d("2026-09-17")), old, w));
+        // A use exactly at W isn't stale; after it, neither.
+        assert!(!stale(Some(w), old, w));
+        assert!(!stale(Some(d("2026-12-01")), old, w));
+        // Made exactly at W counts; made after it (since counting started,
+        // say) doesn't until it's older than the span.
+        assert!(stale(None, Some(w), w));
+        assert!(!stale(None, Some(d("2026-09-19")), w));
+        // Made on a day nobody knows: never.
+        assert!(!stale(None, None, w));
+    }
+
+    #[test]
+    fn an_item_made_since_counting_started_shows_once_its_older_than_the_span() {
+        // Counting since December 1; an item made December 10 and never
+        // used. With 30 days, W is December 1 for a while...
+        let counted = days(Some("2026-12-01"), &[]);
+        let made = Some(d("2026-12-10"));
+        let w = window(&counted, d(TODAY), 30).unwrap();
+        assert_eq!(w, d("2026-12-01"));
+        assert!(!stale(None, made, w));
+        // ... until it's been 30 days since it was made.
+        let later = d("2027-01-09");
+        let w = window(&counted, later, 30).unwrap();
+        assert_eq!(w, d("2026-12-10"));
+        assert!(stale(None, made, w));
+        assert!(!stale(
+            None,
+            made,
+            window(&counted, d("2027-01-08"), 30).unwrap()
+        ));
     }
 }

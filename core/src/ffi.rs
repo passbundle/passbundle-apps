@@ -268,9 +268,9 @@ impl Target<'_> {
         }
     }
 
-    /// Health's "Not used in 6 months" and how long the account has
-    /// counted (app/last_used.rs): an account's only.
-    fn not_used(&self) -> Option<(crate::last_used::NotUsed, crate::last_used::Counting)> {
+    /// Health's "Not used in the last 30, 90 or 180 days", for each span
+    /// (app/last_used.rs): an account's only.
+    fn not_used(&self) -> Option<Vec<crate::last_used::Report>> {
         match self {
             Target::Account(app) => Some(app.not_used()),
             Target::Local(_) => None,
@@ -3958,13 +3958,14 @@ pub extern "C" fn pb_reminder_plan() -> *mut c_char {
 
 /// The logins with something to fix (health.rs), the items expired or
 /// expiring within 30 days (expiration.rs), and an account's logins not used
-/// in 6 months (last_used.rs): `{ok, items: [{id, weak, reused, unsecured,
-/// expires, notUsed}], lastUsed}`, `expires` an expiring item's label, else
-/// null, and `notUsed` when a login was last used ("Last used March 2026",
-/// or "Not used yet"), else null. `lastUsed` is how long the account has
-/// counted, for the report to say: `{since, sinceWords, fullFrom,
-/// fullFromWords, full}`, null for a local vault. Judged away from the app's
-/// other calls.
+/// in the last 30, 90, or 180 days (last_used.rs): `{ok, items: [{id, weak,
+/// reused, unsecured, expires, notUsed}], lastUsed}`. `expires` is an
+/// expiring item's label, else null. `notUsed` is, for each span by its days,
+/// when a login not used in it was last used, in words ("Last used March
+/// 2026", or "Not used yet"), else null: `{"30": .., "90": .., "180": ..}`;
+/// null for a local vault. `lastUsed` is what the report says for each span:
+/// `{since, spans: {"30": {full, heading}, "90": .., "180": ..}}`, null for a
+/// local vault. Judged away from the app's other calls.
 ///
 /// # Safety
 /// `account` is null or a NUL-terminated UTF-8 string, valid for the call.
@@ -3974,6 +3975,7 @@ pub unsafe extern "C" fn pb_health(account: *const c_char) -> *mut c_char {
     let mut logins = None;
     let mut expiring = Vec::new();
     let mut not_used = Vec::new();
+    let mut none_stale = Value::Null;
     let mut counting = Value::Null;
     let _ = vault_value(&account, |target| {
         if let Some(vault) = target.vault() {
@@ -3983,18 +3985,8 @@ pub unsafe extern "C" fn pb_health(account: *const c_char) -> *mut c_char {
                 .into_iter()
                 .map(|(item, status)| (item.id.clone(), expiration::label(status)))
                 .collect();
-            if let Some((stale, counted)) = target.not_used() {
-                not_used = stale
-                    .into_iter()
-                    .map(|(id, day)| (id, not_used_words(day, today)))
-                    .collect();
-                counting = json!({
-                    "since": counted.since.map(|d| d.iso()),
-                    "sinceWords": counted.since.map(crate::last_used::on),
-                    "fullFrom": counted.full_from.map(|d| d.iso()),
-                    "fullFromWords": counted.full_from.map(crate::last_used::on),
-                    "full": counted.full,
-                });
+            if let Some(reports) = target.not_used() {
+                (not_used, none_stale, counting) = not_used_json(&reports, today);
             }
         }
         Value::Null
@@ -4005,14 +3997,57 @@ pub unsafe extern "C" fn pb_health(account: *const c_char) -> *mut c_char {
     out(waiting(move || {
         json!({
             "ok": true,
-            "items": health_items(crate::health::report(&logins), &expiring, &not_used),
+            "items": health_items(crate::health::report(&logins), &expiring, &not_used, &none_stale),
             "lastUsed": counting,
         })
     }))
 }
 
-/// A login not used in 6 months, as Health says it beside the login:
-/// "Last used March 2026", or "Not used yet".
+/// Health's "Not used in the last 30, 90 or 180 days" as `pb_health` says
+/// it: each login not used in a span, by its id, with what it says for each
+/// span (`{"30": words or null, ..}`), in the vault's order; what an item
+/// not used in none says (every span null); and `lastUsed`, the heading for
+/// each span.
+fn not_used_json(
+    reports: &[crate::last_used::Report],
+    today: expiration::Date,
+) -> (Vec<(String, Value)>, Value, Value) {
+    let none: serde_json::Map<String, Value> = reports
+        .iter()
+        .map(|r| (r.span.to_string(), Value::Null))
+        .collect();
+    let mut stale: Vec<(String, Value)> = Vec::new();
+    for report in reports {
+        for (id, day) in &report.logins {
+            let at = match stale.iter().position(|(listed, _)| listed == id) {
+                Some(at) => at,
+                None => {
+                    stale.push((id.clone(), Value::Object(none.clone())));
+                    stale.len() - 1
+                }
+            };
+            stale[at].1[report.span.to_string()] = json!(not_used_words(*day, today));
+        }
+    }
+    let spans: serde_json::Map<String, Value> = reports
+        .iter()
+        .map(|r| {
+            (
+                r.span.to_string(),
+                json!({ "full": r.full, "heading": r.heading }),
+            )
+        })
+        .collect();
+    let since = reports.first().and_then(|r| r.since).map(|d| d.iso());
+    (
+        stale,
+        Value::Object(none),
+        json!({ "since": since, "spans": spans }),
+    )
+}
+
+/// A login not used in a span, as Health says it beside the login: "Last
+/// used March 2026", or "Not used yet".
 fn not_used_words(day: Option<expiration::Date>, today: expiration::Date) -> String {
     match day {
         Some(_) => format!("Last used {}", crate::last_used::words(day, today)),
@@ -4066,11 +4101,13 @@ pub unsafe extern "C" fn pb_test_own_health_seen_by(names: *const c_char) -> *mu
 
 /// Health's items: each login with a password to fix, each item expired or
 /// expiring within 30 days (`expires`, its label), and each login not used
-/// in 6 months (`notUsed`, in words), each item once.
+/// in one of the spans (`notUsed`, by span; `none_stale` for the others),
+/// each item once.
 fn health_items(
     issues: Vec<crate::health::Issues>,
     expiring: &[(String, String)],
-    not_used: &[(String, String)],
+    not_used: &[(String, Value)],
+    none_stale: &Value,
 ) -> Vec<Value> {
     let label = |id: &str| {
         expiring
@@ -4082,14 +4119,14 @@ fn health_items(
         not_used
             .iter()
             .find(|(n, _)| n == id)
-            .map(|(_, words)| words.clone())
+            .map_or_else(|| none_stale.clone(), |(_, spans)| spans.clone())
     };
     let mut items: Vec<Value> = issues
         .iter()
         .map(|i| {
             let mut v = json!(i);
             v["expires"] = json!(label(&i.id));
-            v["notUsed"] = json!(stale(&i.id));
+            v["notUsed"] = stale(&i.id);
             v
         })
         .collect();
@@ -4098,9 +4135,9 @@ fn health_items(
             items.push(json!({ "id": id, "weak": false, "reused": 0, "unsecured": false, "expires": label, "notUsed": stale(id) }));
         }
     }
-    for (id, words) in not_used {
+    for (id, spans) in not_used {
         if !issues.iter().any(|i| &i.id == id) && !expiring.iter().any(|(e, _)| e == id) {
-            items.push(json!({ "id": id, "weak": false, "reused": 0, "unsecured": false, "expires": null, "notUsed": words }));
+            items.push(json!({ "id": id, "weak": false, "reused": 0, "unsecured": false, "expires": null, "notUsed": spans }));
         }
     }
     items
