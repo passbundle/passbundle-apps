@@ -1304,6 +1304,11 @@ pub struct Vault {
     /// (work_or_personal.rs), together.
     pub org_domains: Vec<String>,
     pub work_sites: Vec<String>,
+    /// A work account: one of its organizations has "Remove individual
+    /// vault" on, whether or not it binds the person (the meta repo's
+    /// DESIGN.md, "Work and personal", "Nudges both ways"). Any other
+    /// account is a personal one.
+    pub work_account: bool,
     pub organizations: HashMap<String, String>,
     /// The organizations whose key the person has where they may make shared
     /// folders (`OrganizationData::makes_folders`).
@@ -1493,6 +1498,15 @@ impl Vault {
             .collect();
         work_sites.sort();
         work_sites.dedup();
+        let work_account = sync.policies.as_array().into_iter().flatten().any(|p| {
+            p["type"].as_u64() == Some(5)
+                && p["enabled"] == true
+                && sync
+                    .profile
+                    .organizations
+                    .iter()
+                    .any(|o| p["organizationId"] == o.id.as_str())
+        });
         let restricted = RestrictedTypes::read(
             &sync.policies,
             sync.profile.organizations.iter().map(|o| o.id.as_str()),
@@ -1551,6 +1565,7 @@ impl Vault {
             own_folders,
             org_domains,
             work_sites,
+            work_account,
             organizations,
             makes_folders,
             items,
