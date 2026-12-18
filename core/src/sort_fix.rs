@@ -167,7 +167,7 @@ impl Accounts {
             (
                 "Move to Personal".to_owned(),
                 format!(
-                    "Move {named} to your personal account? It leaves {organization}, and {organization}'s event log shows that one of your items moved to your personal account."
+                    "Move {named} to your personal account? It goes to {organization}'s trash, where its owners and admins can restore it, and {organization}'s event log shows that one of your items moved to your personal account."
                 ),
                 "Moved to Personal.".to_owned(),
             )

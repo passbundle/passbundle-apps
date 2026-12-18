@@ -167,7 +167,7 @@ fn a_login_sorted_into_work_moves_to_the_personal_account_and_the_work_server_ta
     assert_eq!(fix.menu, "Move to Personal");
     assert_eq!(
         fix.question,
-        "Move Office Wi-Fi to your personal account? It leaves Contoso, and Contoso's event log shows that one of your items moved to your personal account."
+        "Move Office Wi-Fi to your personal account? It goes to Contoso's trash, where its owners and admins can restore it, and Contoso's event log shows that one of your items moved to your personal account."
     );
     assert_eq!(fix.done, "Moved to Personal.");
 

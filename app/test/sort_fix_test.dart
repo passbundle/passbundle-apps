@@ -107,7 +107,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(
         find.text(
-          'Move Office Wi-Fi to your personal account? It leaves Contoso, and Contoso\'s event log shows that one of your items moved to your personal account.',
+          'Move Office Wi-Fi to your personal account? It goes to Contoso\'s trash, where its owners and admins can restore it, and Contoso\'s event log shows that one of your items moved to your personal account.',
         ),
         findsOneWidget,
       );
