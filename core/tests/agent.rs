@@ -609,7 +609,10 @@ fn a_local_vault_keeps_its_own_key_under_its_id_here_beside_an_account_with_its_
     agent.answers(&[true]);
     assert!(accounts.local_biometric_enroll(id).unwrap());
 
-    // A new master password removes the vault's own, and only its own.
+    // A new master password removes the vault's own, and only its own. A
+    // backup from before it, for "Replace" below.
+    let backup = dir.join("before.pbvault");
+    accounts.local(id).unwrap().back_up(&backup, false).unwrap();
     let new = "Hx7$kTq2-Rn5!wBz8mc pacific";
     accounts
         .local_new_password(id, &password, new.as_bytes())
@@ -620,10 +623,23 @@ fn a_local_vault_keeps_its_own_key_under_its_id_here_beside_an_account_with_its_
     );
     assert_eq!(agent.connect(vault_id).status().unwrap(), Status::SetUp);
 
+    // On again, then "Replace" with that backup (D45): the key opened the
+    // vault that was here, under the newer master password, so it goes, and
+    // only it.
+    agent.answers(&[true]);
+    assert!(accounts.local_biometric_enroll(id).unwrap());
+    accounts.restore_open(&backup, &password).unwrap();
+    assert_eq!(accounts.restore(id).unwrap(), id);
+    assert_eq!(
+        accounts.local_biometric_status(id).unwrap(),
+        Status::NotSetUp
+    );
+    assert_eq!(agent.connect(vault_id).status().unwrap(), Status::SetUp);
+
     // On again, then deleting the vault removes it, and only it.
     agent.answers(&[true]);
     assert!(accounts.local_biometric_enroll(id).unwrap());
-    accounts.delete_local(id, new.as_bytes()).unwrap();
+    accounts.delete_local(id, &password).unwrap();
     assert_eq!(agent.connect(id).status().unwrap(), Status::NotSetUp);
     assert_eq!(agent.connect(vault_id).status().unwrap(), Status::SetUp);
     let _ = std::fs::remove_dir_all(&dir);
