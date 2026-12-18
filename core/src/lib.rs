@@ -3,6 +3,7 @@
 //! test vectors in docs/vectors/core-v1.json (a copy is in tests/vectors).
 
 pub mod accounts;
+pub mod activity;
 pub mod agent;
 pub mod app;
 pub mod asset_links;

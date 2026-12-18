@@ -78,6 +78,10 @@ pub struct OrganizationData {
     /// apps read `createNewCollections`.
     #[serde(default)]
     pub permissions: Option<serde_json::Value>,
+    /// Whether its event log takes what the apps report (upstream's
+    /// `useEvents`; activity.rs). An organization that doesn't say doesn't.
+    #[serde(default)]
+    pub use_events: bool,
 }
 
 impl OrganizationData {
@@ -1272,6 +1276,10 @@ pub struct Vault {
     /// The organizations whose key the person has where they may make shared
     /// folders (`OrganizationData::makes_folders`).
     pub makes_folders: std::collections::HashSet<String>,
+    /// The organizations whose key the person has whose event log takes
+    /// what the apps report about their items (upstream's `useEvents`;
+    /// activity.rs): none for a local vault.
+    pub uses_events: std::collections::HashSet<String>,
     pub items: Vec<Item>,
     pub damaged: Vec<DamagedItem>,
     /// The account's Sends, each opened with the user key (send.rs).
@@ -1420,6 +1428,13 @@ impl Vault {
             .filter(|o| o.makes_folders() && organization_keys.contains_key(&o.id))
             .map(|o| o.id.clone())
             .collect();
+        let uses_events = sync
+            .profile
+            .organizations
+            .iter()
+            .filter(|o| o.use_events && organization_keys.contains_key(&o.id))
+            .map(|o| o.id.clone())
+            .collect();
         let keys = Keyring {
             user,
             private,
@@ -1530,6 +1545,7 @@ impl Vault {
             collection_looks,
             organizations,
             makes_folders,
+            uses_events,
             items,
             damaged,
             sends: crate::send::open_all(&sync.sends, &keys.user),

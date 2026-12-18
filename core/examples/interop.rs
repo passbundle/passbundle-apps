@@ -30,6 +30,13 @@
 //! its link, and `{"action": "sends"}` lists the account's Sends as the app
 //! opens them (their text and file names too).
 //!
+//! What the person does with an item, for its organization's event log,
+//! through the app's own calls (e2e/tests/core-activity.spec.ts):
+//! `{"action": "activity", item, steps}` takes each step on the item with
+//! that name ("viewed", "shown:password", or "copied:password", copied as
+//! the app copies it, without the clipboard), then sends what waits, and
+//! prints the item's id, what each step noted, and how many went.
+//!
 //!   cargo run --release --features test-trust --example interop -- \
 //!     <server> <certificate.pem> <email> <password> [<draft.json>]
 //!
@@ -110,6 +117,11 @@ fn main() {
             if matches!(action, "signInRequests" | "approveSignIn" | "denySignIn") {
                 let answer = sign_in_request(action, &d, server_url, &pem, email, password);
                 println!("{}", json!({ "items": items, "signIn": answer }));
+                return;
+            }
+            if action == "activity" {
+                let answer = activity(&d, server_url, &pem, email, password);
+                println!("{}", json!({ "items": items, "activity": answer }));
                 return;
             }
             if matches!(action, "attach" | "readAttachment" | "deleteAttachment") {
@@ -331,6 +343,58 @@ fn attachment(
     };
     let _ = std::fs::remove_dir_all(dir);
     done.unwrap_or_else(|e| json!({ "refused": e.to_string() }))
+}
+
+/// What the person does with an item, through the app's own calls, signed in
+/// afresh: each step taken on the item with the given name, as the screens
+/// and the copying take them, then what waits sent to the server, as the
+/// app sends it after a sync. The item's id, whether each step was noted
+/// (`noted`), how many waited (`waiting`), and how many went (`sent`), or
+/// why not (`refused`).
+fn activity(d: &Value, server: &str, pem: &[u8], email: &str, password: &str) -> Value {
+    use passbundle_core::activity::Action;
+
+    passbundle_core::server::trust_only_for_tests(pem);
+    let dir = std::env::temp_dir().join(format!("pb-interop-{}", uuid::Uuid::new_v4().simple()));
+    let mut app = App::open(Store::new(&dir), Box::new(MemorySecretStore::default()));
+    app.sign_in(server, email, password).expect("signing in");
+    let name = d["item"].as_str().unwrap_or_default();
+    let id = app
+        .vault()
+        .expect("the vault")
+        .items
+        .iter()
+        .find(|i| i.name == name)
+        .map(|i| i.id.clone())
+        .expect("an item with that name");
+    let mut noted = Vec::new();
+    for step in d["steps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        let before = app.activity_waiting();
+        match step.strip_prefix("copied:") {
+            Some(what) => {
+                app.value_to_copy(&id, what).expect("copying");
+            }
+            None => {
+                app.note(
+                    &id,
+                    Action::from_words(step).expect("a step the bridge takes"),
+                );
+            }
+        }
+        noted.push(json!(app.activity_waiting() > before));
+    }
+    let waiting = app.activity_waiting();
+    let answer = match app.send_activity() {
+        Ok(sent) => json!({ "id": id, "noted": noted, "waiting": waiting, "sent": sent }),
+        Err(e) => json!({ "id": id, "noted": noted, "refused": e.to_string() }),
+    };
+    let _ = std::fs::remove_dir_all(dir);
+    answer
 }
 
 /// A Send action, through the app's own calls, signed in afresh: a text
