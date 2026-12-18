@@ -156,8 +156,8 @@ jobs:
         with:
           ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
-      # As CI's Android job builds them (ci.yml), without its cache: a
-      # release is built from scratch.
+      # As CI's Android job builds them (ci.yml), without its Rust cache: a
+      # release builds the core from scratch.
       - name: Install the pinned Rust toolchain, with Android's targets
         run: cd core && rustup toolchain install && rustup target add aarch64-linux-android x86_64-linux-android
       - name: Build the core for phones and the emulator
@@ -166,6 +166,18 @@ jobs:
           # A release doesn't have the network recorder (the core's test-hooks
           # feature, which only CI's builds have).
           tools/check-recorder.sh without app/android/app/src/main/jniLibs/*/libpassbundle_core.so
+      # Gradle's downloads, kept between runs the way CI's Android job keeps
+      # them (the same cache): without them every release fetches everything
+      # from Maven Central again, which sometimes answers 429 (too many
+      # requests) and fails the build (December 4, 2026). A new Gradle file or
+      # Flutter release starts from the last cache and saves a new one.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ env.FLUTTER_COMMIT }}-${{ hashFiles('app/android/**/*.gradle.kts', 'app/android/gradle.properties', 'app/android/gradle/wrapper/gradle-wrapper.properties', 'app/pubspec.lock') }}
+          restore-keys: gradle-${{ runner.os }}-
       - name: Install Flutter at the pinned release
         run: |
           git clone --quiet --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"

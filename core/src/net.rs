@@ -8,19 +8,22 @@
 //! purpose, so there are no shared defaults. What every client has: proxy
 //! settings from the environment, read as ureq reads them as the client is
 //! made (`Proxying`), but never a proxy for this computer (`this_computer`),
-//! and nothing sent where a proxy is set that PassBundle can't use; and no
-//! redirects followed, which each client says. What ureq's own defaults add:
-//! 10 idle connections (3 to a host, 15 seconds) where a client doesn't say,
-//! and no cookies or compression, which are features the core doesn't turn
-//! on.
+//! and nothing sent where a proxy is set that PassBundle can't use; no
+//! redirects followed, which each client says; and the same TLS (`tls`):
+//! rustls with aws-lc-rs, whose key agreement offers X25519MLKEM768 first.
+//! What ureq's own defaults add: 10 idle connections (3 to a host, 15
+//! seconds) where a client doesn't say, and no cookies or compression, which
+//! are features the core doesn't turn on.
 //!
 //! Builds with the test-hooks feature make every client over `recorder`,
 //! which can write down and refuse everything below it. Other builds, and so
 //! every release, don't have it at all.
 
 use std::net::IpAddr;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
+use rustls::crypto::CryptoProvider;
 use ureq::config::ConfigBuilder;
 use ureq::middleware::{Middleware, MiddlewareNext};
 use ureq::tls::TlsConfig;
@@ -30,13 +33,16 @@ use ureq::{Agent, Proxy, ProxyProtocol, RequestBuilder};
 // What the rest of the core needs of the library: what's sent, what comes
 // back, errors, and the certificates to trust. None of them makes a client,
 // or a request without one.
-#[cfg(feature = "test-trust")]
+#[cfg(any(test, feature = "test-trust"))]
 pub(crate) use ureq::tls::Certificate;
 pub(crate) use ureq::tls::RootCerts;
 pub(crate) use ureq::{http, Body, Error, SendBody};
 
 #[cfg(feature = "test-hooks")]
 pub mod recorder;
+
+#[cfg(test)]
+mod tls_tests;
 
 /// What a client is for. Making one takes a purpose, so there's none for
 /// "other": a new kind of request adds its own, and whoever reviews it sees
@@ -318,6 +324,23 @@ pub(crate) fn unusable_proxy(e: &Error) -> Option<UnusableProxy> {
     }
 }
 
+/// Every client's TLS, with the certificates it trusts (`roots`, checked as
+/// they always were): rustls with aws-lc-rs (meta DESIGN.md, "Quantum-safe
+/// encryption", "TLS"). Its key agreement offers X25519MLKEM768 first, the
+/// post-quantum hybrid with X25519, so a recording of the traffic can't be
+/// opened later by a quantum computer wherever the server takes it; then
+/// P-384, X25519, and P-256 (rustls's order), so a server that doesn't still
+/// connects. Never ring, which has no ML-KEM: ureq is built without it, and
+/// would have no provider at all without this one.
+fn tls(roots: RootCerts) -> TlsConfig {
+    static AWS_LC_RS: LazyLock<Arc<CryptoProvider>> =
+        LazyLock::new(|| Arc::new(rustls::crypto::aws_lc_rs::default_provider()));
+    TlsConfig::builder()
+        .root_certs(roots)
+        .unversioned_rustls_crypto_provider(Arc::clone(&AWS_LC_RS))
+        .build()
+}
+
 /// Says which client version's format the core reads, on every call.
 fn client_version(
     mut request: http::Request<SendBody>,
@@ -343,7 +366,7 @@ pub(crate) fn account_server(https_only: bool, roots: RootCerts) -> Client {
             .max_redirects(0)
             .timeout_global(Some(Duration::from_secs(30)))
             .user_agent(format!("PassBundle/{}", crate::version()))
-            .tls_config(TlsConfig::builder().root_certs(roots).build())
+            .tls_config(tls(roots))
             .middleware(client_version),
     )
 }
@@ -359,11 +382,7 @@ pub(crate) fn asset_links() -> Client {
             // Not "PassBundle": a site whose file is fetched shouldn't learn
             // which password manager its visitor uses.
             .user_agent("assetlinks-fetcher")
-            .tls_config(
-                TlsConfig::builder()
-                    .root_certs(RootCerts::PlatformVerifier)
-                    .build(),
-            ),
+            .tls_config(tls(RootCerts::PlatformVerifier)),
     )
 }
 
@@ -386,11 +405,7 @@ pub(crate) fn updates(loopback: bool, seconds: u64) -> Client {
             .timeout_connect(Some(Duration::from_secs(15)))
             .timeout_global(Some(Duration::from_secs(seconds.max(1) + 5)))
             .user_agent("PassBundle")
-            .tls_config(
-                TlsConfig::builder()
-                    .root_certs(RootCerts::PlatformVerifier)
-                    .build(),
-            ),
+            .tls_config(tls(RootCerts::PlatformVerifier)),
     )
 }
 

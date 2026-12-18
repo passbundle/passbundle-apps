@@ -26,13 +26,23 @@ saving turned off among them, so it starts here without those
 (remote.prefs.recommended): the saving this reads is the profile's own.
 `seed` ends with each browser saying its saving is on, so that `check`
 finding it off is the import's doing.
+
+Each step of each browser (starting it, opening a page, running a script,
+quitting it) has a time limit of its own (START_SECONDS, STEP_SECONDS). A step
+that runs out of time prints which browser, which step, and the end of its
+driver's log (in <root>/driver-logs), and the script fails then: a hung
+browser or driver fails here in a minute or two and says where, instead of
+using up the job's time and saying nothing.
 """
 
+import contextlib
 import json
 import os
 import pathlib
+import signal
 import sqlite3
 import sys
+import threading
 
 from selenium import webdriver
 from selenium.webdriver.chrome.service import Service as ChromeService
@@ -45,9 +55,98 @@ home = root / "home"
 chrome_dir = home / ".config" / "google-chrome"
 firefox_root = home / ".mozilla" / "firefox"
 FIREFOX_PROFILES = {"plain.default-release": None, "primary.work": fakes["firefoxPrimary"]["password"]}
+logs = root / "driver-logs"
+logs.mkdir(parents=True, exist_ok=True)
+
+# Time limits, in seconds. In the 111 green runs from November 21 to
+# December 15, 2026, starting a browser took up to 36 s (Firefox, the first
+# time on its new profile; Chrome up to 28 s), and all of one browser's other
+# steps together never more than 6 s. These are several times that, for a
+# slow runner, and well under the job's own limit.
+START_SECONDS = 120
+STEP_SECONDS = 45
+# A script's own limit inside the browser, under its step's, so that a
+# browser that still answers says itself that the script didn't finish.
+SCRIPT_SECONDS = 30
+
+
+class Browser:
+    """One browser under its driver, each step with a time limit. The driver
+    gets a process group of its own, with the browser it starts, so that a
+    step that runs out of time can stop both."""
+
+    def __init__(self, name, log_name):
+        self.name = name
+        self.log = logs / f"{step}-{log_name}.log"
+        self.service = None
+        self.driver = None
+
+    @contextlib.contextmanager
+    def doing(self, what, seconds=STEP_SECONDS):
+        timer = threading.Timer(seconds, self.ran_out, (what, seconds))
+        timer.daemon = True
+        timer.start()
+        try:
+            yield
+        except Exception:
+            print(f"{self.name}: {what} failed", flush=True)
+            raise
+        finally:
+            timer.cancel()
+
+    def ran_out(self, what, seconds):
+        """On the timer's thread, while the step still hangs on the main one:
+        say where, stop the driver and its browser, and fail."""
+        if self.driver is not None:
+            name = f"{self.name} {self.driver.capabilities['browserVersion']}"
+        else:
+            name = self.name
+        said = self.log.read_text(errors="replace").splitlines()[-40:] if self.log.exists() else []
+        print(f"::error::{name}: {what} took more than {seconds} s", flush=True)
+        print(f"{name}: {what} took more than {seconds} s. Its driver last said ({self.log}):", flush=True)
+        print("\n".join(f"    {line}" for line in said) or "    (nothing)", flush=True)
+        process = getattr(self.service, "process", None)
+        if process is not None:
+            with contextlib.suppress(OSError):
+                os.killpg(process.pid, signal.SIGKILL)
+        os._exit(1)
+
+    def start(self, make_driver, service):
+        self.service = service
+        with self.doing("starting it", START_SECONDS):
+            self.driver = make_driver()
+            self.driver.set_script_timeout(SCRIPT_SECONDS)
+        print(f"Started {self.driver.capabilities['browserName']} {self.driver.capabilities['browserVersion']}", flush=True)
+        return self
+
+    def open(self, url):
+        with self.doing(f"opening {url}"):
+            self.driver.get(url)
+
+    def run(self, what, script, *args):
+        """Runs an async script; it calls done(null) or done(<what went wrong>)."""
+        with self.doing(what):
+            problem = self.driver.execute_async_script(script, *args)
+        if problem:
+            name, version = self.driver.capabilities["browserName"], self.driver.capabilities["browserVersion"]
+            raise SystemExit(
+                f"{name} {version}: {problem}\n"
+                "If the browser no longer has what this asks it for, see the top of "
+                "tools/real-browsers/seed.py for which of its own pages to follow."
+            )
+
+    def privileged(self):
+        """Firefox's own privileged scripts (Marionette's chrome context)."""
+        with self.doing("switching to its privileged scripts"):
+            self.driver.set_context(self.driver.CONTEXT_CHROME)
+
+    def quit(self):
+        with self.doing("quitting it"):
+            self.driver.quit()
 
 
 def chrome():
+    browser = Browser("Chrome", "chrome")
     options = webdriver.ChromeOptions()
     for arg in [
         "--headless=new",
@@ -57,11 +156,16 @@ def chrome():
         "--no-default-browser-check",
     ]:
         options.add_argument(arg)
-    service = ChromeService(os.path.join(os.environ["CHROMEWEBDRIVER"], "chromedriver"))
-    return started(webdriver.Chrome(options=options, service=service))
+    service = ChromeService(
+        os.path.join(os.environ["CHROMEWEBDRIVER"], "chromedriver"),
+        log_output=str(browser.log),
+        popen_kw={"start_new_session": True},
+    )
+    return browser.start(lambda: webdriver.Chrome(options=options, service=service), service)
 
 
 def firefox(folder):
+    browser = Browser(f"Firefox (profile {folder})", f"firefox-{folder}")
     profile = firefox_root / "Profiles" / folder
     profile.mkdir(parents=True, exist_ok=True)
     options = webdriver.FirefoxOptions()
@@ -71,30 +175,15 @@ def firefox(folder):
     # off for as long as it runs: the profile's own, as the person has them.
     options.set_preference("remote.prefs.recommended", False)
     # Firefox's own privileged scripts (Marionette's chrome context), which
-    # newer Firefox runs only when geckodriver asks for them.
+    # newer Firefox runs only when geckodriver asks for them. Its log at
+    # debug has each command it passed to Firefox and each answer.
     service = FirefoxService(
         os.path.join(os.environ["GECKOWEBDRIVER"], "geckodriver"),
-        service_args=["--allow-system-access"],
+        service_args=["--allow-system-access", "--log", "debug"],
+        log_output=str(browser.log),
+        popen_kw={"start_new_session": True},
     )
-    return started(webdriver.Firefox(options=options, service=service))
-
-
-def run(driver, script, *args):
-    """Runs an async script; it calls done(null) or done(<what went wrong>)."""
-    driver.set_script_timeout(60)
-    problem = driver.execute_async_script(script, *args)
-    if problem:
-        name, version = driver.capabilities["browserName"], driver.capabilities["browserVersion"]
-        raise SystemExit(
-            f"{name} {version}: {problem}\n"
-            "If the browser no longer has what this asks it for, see the top of "
-            "tools/real-browsers/seed.py for which of its own pages to follow."
-        )
-
-
-def started(driver):
-    print(f"Started {driver.capabilities['browserName']} {driver.capabilities['browserVersion']}", flush=True)
-    return driver
+    return browser.start(lambda: webdriver.Firefox(options=options, service=service), service)
 
 
 SAVE_CHROME = """
@@ -171,14 +260,14 @@ try {
 
 def seed():
     chrome_dir.mkdir(parents=True, exist_ok=True)
-    driver = chrome()
+    browser = chrome()
     try:
-        driver.get("chrome://password-manager/passwords")
-        run(driver, SAVE_CHROME, fakes["chrome"])
-        driver.get("chrome://settings/passwords")
-        run(driver, CHROME_SAVING, True)
+        browser.open("chrome://password-manager/passwords")
+        browser.run("saving the made-up passwords", SAVE_CHROME, fakes["chrome"])
+        browser.open("chrome://settings/passwords")
+        browser.run("reading whether its password saving is on", CHROME_SAVING, True)
     finally:
-        driver.quit()
+        browser.quit()
         for name in ["Login Data", "Login Data For Account"]:
             store = chrome_dir / "Default" / name
             if store.exists():
@@ -192,31 +281,31 @@ def seed():
     )
     logins = {"plain.default-release": fakes["firefox"], "primary.work": fakes["firefoxPrimary"]["logins"]}
     for folder, primary in FIREFOX_PROFILES.items():
-        driver = firefox(folder)
+        browser = firefox(folder)
         try:
-            with driver.context(driver.CONTEXT_CHROME):
-                run(driver, SAVE_FIREFOX, logins[folder], primary)
-                run(driver, FIREFOX_SAVING, True)
+            browser.privileged()
+            browser.run("saving the made-up passwords", SAVE_FIREFOX, logins[folder], primary)
+            browser.run("reading whether its password saving is on", FIREFOX_SAVING, True)
         finally:
-            driver.quit()
+            browser.quit()
         # What the automation left for itself, not the person's.
         (firefox_root / "Profiles" / folder / "user.js").unlink(missing_ok=True)
 
 
 def check():
-    driver = chrome()
+    browser = chrome()
     try:
-        driver.get("chrome://settings/passwords")
-        run(driver, CHROME_SAVING, False)
+        browser.open("chrome://settings/passwords")
+        browser.run("reading whether its password saving is off", CHROME_SAVING, False)
     finally:
-        driver.quit()
+        browser.quit()
     for folder in FIREFOX_PROFILES:
-        driver = firefox(folder)
+        browser = firefox(folder)
         try:
-            with driver.context(driver.CONTEXT_CHROME):
-                run(driver, FIREFOX_SAVING, False)
+            browser.privileged()
+            browser.run("reading whether its password saving is off", FIREFOX_SAVING, False)
         finally:
-            driver.quit()
+            browser.quit()
 
 
 {"seed": seed, "check": check}[step]()

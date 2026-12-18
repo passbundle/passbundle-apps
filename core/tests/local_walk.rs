@@ -258,6 +258,15 @@ fn every_call_on(on: &On, walked: &mut Walked) {
             pb_recovery_at_unlock(id, none.as_ptr()),
         );
         put("pb_dismiss_two_step_nudge", pb_dismiss_two_step_nudge(id));
+        put("pb_passkey_ask_again", pb_passkey_ask_again(id));
+        // With a password that isn't it: refused on the device, before the
+        // server is asked.
+        let every_site = c("everySite");
+        let not_it = c("not the master password");
+        put(
+            "pb_set_passkey_ask_again",
+            pb_set_passkey_ask_again(id, every_site.as_ptr(), none.as_ptr(), not_it.as_ptr()),
+        );
         put("pb_plans", pb_plans(id));
         put("pb_own_health_seen_by", pb_own_health_seen_by(id));
         let org = c(stand_in::ORG);
@@ -1321,6 +1330,7 @@ fn every_call_on_a_local_vault_sends_nothing_and_each_refusal_says_so() {
     assert_eq!(shown["here"]["items"], 3);
     assert_eq!(shown["here"]["savesApart"], 0);
     assert_eq!(shown["here"]["mayReplace"], true);
+    assert_eq!(shown["here"]["otherPassword"], false);
     let beside = get("pb_local_restore beside");
     assert_eq!(
         (beside["ok"].clone(), beside["local"].clone()),
@@ -1490,6 +1500,8 @@ fn every_call_on_a_local_vault_sends_nothing_and_each_refusal_says_so() {
         ("pb_password_hint", ACCOUNT),
         ("pb_recovery_at_unlock", ACCOUNT),
         ("pb_dismiss_two_step_nudge", ACCOUNT),
+        ("pb_passkey_ask_again", ACCOUNT),
+        ("pb_set_passkey_ask_again", ACCOUNT),
         ("pb_plans", ACCOUNT),
         ("pb_own_health_seen_by", ACCOUNT),
         ("pb_create_collection", ACCOUNT),

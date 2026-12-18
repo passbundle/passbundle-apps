@@ -10,7 +10,9 @@
 #
 # The bundle is a build with test hooks (the core's test-hooks feature and
 # PB_TEST_HOOKS, as CI's are): it reads PB_UPDATE_SOURCE (the stand-in),
-# PB_UPDATE_KEY (this run's throwaway key), and PB_UPDATE_NOW (update as it
+# PB_UPDATE_KEY (this run's throwaway composite key, which
+# ../release-signature's test signer makes and signs with; it needs cargo),
+# and PB_UPDATE_NOW (update as it
 # opens, without a click). A release reads none of them. The core folder has
 # the core and passbundle-update (core/target/release). On Linux, it needs a
 # display (DISPLAY); CI runs it under Xvfb.
@@ -35,13 +37,6 @@ case "$(uname -s)" in
     esac ;;
   *) echo "This tests the Windows and Linux updater." >&2; exit 1 ;;
 esac
-# Ed25519 signing as the releases do it (pkeyutl -rawin) needs OpenSSL 3 or
-# later; CI's Windows machines have OpenSSL 4 since December 2026.
-openssl_major=$(openssl version | sed -n 's/^OpenSSL \([0-9][0-9]*\)\..*/\1/p')
-if [ -z "$openssl_major" ] || [ "$openssl_major" -lt 3 ]; then
-  echo "Signing needs OpenSSL 3 or later ($(openssl version))." >&2
-  exit 1
-fi
 
 native() { if [ "$os" = windows ]; then cygpath -w "$1"; else printf '%s' "$1"; fi; }
 temp=${RUNNER_TEMP:-${TMPDIR:-/tmp}}
@@ -65,10 +60,15 @@ if [ "$os" = windows ]; then
   elevated_ok=1
 fi
 
-# This run's key: the throwaway one the app trusts here, in place of the
-# release key (only builds with test hooks take PB_UPDATE_KEY).
-openssl genpkey -algorithm ed25519 -out "$work/key.pem" 2> /dev/null
-public=$(openssl pkey -in "$work/key.pem" -pubout -outform DER | tail -c 32 | od -An -tx1 | tr -d ' \n')
+# This run's key: a throwaway composite (ML-DSA-87 and ECDSA P-384) key the
+# app trusts here, in place of the release key (only builds with test hooks
+# take PB_UPDATE_KEY), made and used by ../release-signature's test signer
+# (examples/sign.rs), which signs as the release workflows do.
+signer() {
+  cargo run --quiet --locked --manifest-path "$(native "$root/release-signature/Cargo.toml")" \
+    --features sign --example sign -- "$@"
+}
+public=$(signer key "$(native "$work/key")" | tr -d '\r')
 
 # The stand-in for GitHub.
 "$python" "$root/tools/github-stand-in.py" "$(native "$serve")" "$(native "$work/port")" &
@@ -141,9 +141,8 @@ release() {
     --arg name "$name" --arg platform "$platform" --argjson size "$size" --arg sha "$sha" \
     '{format: 1, app: "com.passbundle.app", tag: $tag, version: $version, commit: $commit, notes: $notes,
       files: [{name: $name, platform: $platform, size: $size, sha256: $sha}]}' > "$serve/$tag/manifest.json"
-  { printf 'PassBundle desktop release v1\n'; cat "$serve/$tag/manifest.json"; } > "$work/signed"
-  openssl pkeyutl -sign -inkey "$work/key.pem" -rawin -in "$work/signed" -out "$work/signature"
-  openssl base64 -A -in "$work/signature" > "$serve/$tag/manifest.json.sig"
+  signer sign "$(native "$work/key")" desktop "$(native "$serve/$tag/manifest.json")" \
+    "$(native "$serve/$tag/manifest.json.csig")"
   rm -rf "$stage"
   # GitHub's list, newest first, with an Android release too.
   local url="$base/passbundle/passbundle-apps/releases/download/$tag"
@@ -152,7 +151,7 @@ release() {
        assets: [
          {name: $name, size: $size, digest: ("sha256:" + $sha), browser_download_url: ($url + "/" + $name)},
          {name: "manifest.json", browser_download_url: ($url + "/manifest.json")},
-         {name: "manifest.json.sig", browser_download_url: ($url + "/manifest.json.sig")}
+         {name: "manifest.json.csig", browser_download_url: ($url + "/manifest.json.csig")}
        ]}] + .' "$serve/releases.json" > "$serve/releases.next"
   mv "$serve/releases.next" "$serve/releases.json"
 }
@@ -204,7 +203,7 @@ install_old
 open_app
 wait_for 0.1.2 "$opened"
 grep -q "GET /assets/$os-v0.1.2/PassBundle-0.1.2-$platform" "$serve/requests.log"
-grep -q "GET /assets/$os-v0.1.2/manifest.json.sig" "$serve/requests.log"
+grep -q "GET /assets/$os-v0.1.2/manifest.json.csig" "$serve/requests.log"
 # What the new version heard as it opened (builds with test hooks note it).
 grep -q '"updated":"0.1.2"' "$work/data/update-test.log"
 # Nothing left beside it: no old version, no download, no updater.

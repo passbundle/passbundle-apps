@@ -47,14 +47,17 @@ path = "src/bin/passbundle-update.rs"
 [dependencies]
 # The desktop agent's socket, shared with the agent (../ipc).
 passbundle-ipc = { path = "../ipc" }
+# The Windows and Linux test releases' composite ML-DSA-87 and ECDSA P-384
+# signatures (src/updates), checked as the desktop agent checks its own
+# (../release-signature).
+passbundle-release-signature = { path = "../release-signature" }
 aes = "0.8"
 argon2 = { version = "0.5", default-features = false, features = ["alloc", "zeroize"] }
 base64 = "0.22"
 cbc = { version = "0.1", features = ["alloc"] }
 dirs = "6"
 # An SSH key's public half from its private one, for an imported Ed25519
-# key (src/import/ssh_key.rs); and the Windows and Linux test releases'
-# signatures (src/updates).
+# key (src/import/ssh_key.rs).
 ed25519-dalek = "2"
 hkdf = "0.12"
 hmac = "0.12"
@@ -87,7 +90,17 @@ sha2 = "0.10"
 # one could also look up or connect somewhere the recorder doesn't see, so
 # take one only with tests/network.rs and tests/network_proxy.rs passing,
 # after reading what changed in its agent.rs, pool.rs, run.rs, and transport/.
-ureq = { version = "=3.4.2", default-features = false, features = ["rustls", "platform-verifier", "json"] }
+# Its TLS is rustls without ring: net.rs gives every client aws-lc-rs (below),
+# through TlsConfig's unversioned_rustls_crypto_provider, which the pin covers
+# too. "rustls" with "_ring" taken out: the same roots and verifier as before.
+ureq = { version = "=3.4.2", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "platform-verifier", "json"] }
+# TLS for every client net.rs makes, with aws-lc-rs: its key agreement offers
+# X25519MLKEM768 first (post-quantum, with X25519) and falls back where a
+# server doesn't take it (meta DESIGN.md, "Quantum-safe encryption", "TLS").
+# 0.23.48 or later: from then the hybrid comes first whatever the features.
+# aws-lc-rs builds C code: it needs a C compiler on every platform, and on
+# Windows NASM or its prebuilt objects, which rustls's aws-lc-rs feature turns on.
+rustls = { version = "0.23.48", default-features = false, features = ["aws-lc-rs", "prefer-post-quantum", "std", "tls12"] }
 uuid = { version = "1", features = ["v4"] }
 zeroize = { version = "1", features = ["derive"] }
 # Zips, read in memory: 1Password's .1pux export (src/import/one_password.rs)
@@ -107,8 +120,9 @@ arboard = { version = "3", default-features = false }
 # a person chooses (src/browser_import.rs; ../browsers). Never on phones.
 passbundle-browsers = { path = "../browsers" }
 # Windows and Linux test releases (src/updates): each release's manifest is
-# signed with Ed25519, and names a zip (Windows) or a tarball (Linux).
-# ed25519-dalek, flate2, and zip are above: phones use them too.
+# signed with ML-DSA-87 and ECDSA P-384 together (../release-signature, above),
+# and names a zip (Windows) or a tarball (Linux). flate2 and zip are above:
+# phones use them too.
 tar = { version = "0.4", default-features = false }
 
 # The OS's secret store: Keychain, Credential Manager, Secret Service. Android
@@ -171,6 +185,9 @@ serde_json = "1"
 # A stand-in for GitHub's releases, for the updater's tests (src/updates).
 [dev-dependencies]
 tiny_http = "0.12"
+# Releases signed for the updater's tests, with fixed test keys (never one a
+# build trusts).
+passbundle-release-signature = { path = "../release-signature", features = ["sign"] }
 
 # Made-up browser profiles with known fake passwords, for the import's tests
 # (tests/browser_import.rs). Never the real ones.

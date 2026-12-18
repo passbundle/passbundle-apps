@@ -120,7 +120,9 @@ class PasskeyActivity : Activity() {
                         it.optString("id") == item && it.optString("account") == account
                     }
                 } ?: return@background failGet("PassBundle doesn't have that passkey anymore.")
-            prove(account, item.takeIf { entry.optBoolean("reprompt") }, json.optString("userVerification", "preferred")) { verified ->
+            // The person's setting or an organization's may ask again before a
+            // passkey sign-in on this site, whatever it wants (D38).
+            prove(account, item.takeIf { entry.optBoolean("reprompt") }, json.optString("userVerification", "preferred"), entry.optBoolean("askAgain")) { verified ->
                 if (verified == null) return@prove failGet(null)
                 val clientData = if (caller.browser && option.clientDataHash != null) null else Passkeys.clientData("webauthn.get", challenge, caller)
                 val hash = clientData?.let(Passkeys::sha256) ?: option.clientDataHash!!
@@ -564,10 +566,11 @@ class PasskeyActivity : Activity() {
      * Has the person prove who they are when it's wanted, for the passkey's
      * account: its master password for a login that asks for it again
      * (`reprompt`, its id), else Face ID or a fingerprint (or the master
-     * password without them) when the site requires it or prefers it.
-     * `done(verified)`, null if they cancelled.
+     * password without them) when the site requires it or prefers it, or
+     * always where a setting asks again on the site (`askAgain`, D38;
+     * PasskeyProof.kt). `done(verified)`, null if they cancelled.
      */
-    private fun prove(account: String, reprompt: String?, wanted: String, done: (Boolean?) -> Unit) {
+    private fun prove(account: String, reprompt: String?, wanted: String, askAgain: Boolean = false, done: (Boolean?) -> Unit) {
         // Locked (making one, say): unlocking is the proof, and it's needed anyway.
         val (shownAccount, locked) = shown()
         if (locked && shownAccount == account) {
@@ -582,21 +585,21 @@ class PasskeyActivity : Activity() {
             }
         }
         if (reprompt != null) return masterPassword("This login asks for your master password.", account, reprompt, done)
-        if (wanted == "discouraged") return done(false)
-        if (Biometric.status(this, account) == "setUp") {
-            return Biometric.unlock(this, account) { unlocked, error ->
-                when {
-                    unlocked -> done(true)
-                    // "Use master password", or a key Android voided.
-                    else -> {
-                        error?.let { Toast.makeText(this, it, Toast.LENGTH_LONG).show() }
-                        masterPassword("Use your master password.", account, null, done)
+        when (PasskeyProof.way(wanted, askAgain, Biometric.status(this, account) == "setUp")) {
+            PasskeyProof.Way.NOTHING -> done(false)
+            PasskeyProof.Way.BIOMETRIC ->
+                Biometric.unlock(this, account) { unlocked, error ->
+                    when {
+                        unlocked -> done(true)
+                        // "Use master password", or a key Android voided.
+                        else -> {
+                            error?.let { Toast.makeText(this, it, Toast.LENGTH_LONG).show() }
+                            masterPassword("Use your master password.", account, null, done)
+                        }
                     }
                 }
-            }
+            PasskeyProof.Way.MASTER_PASSWORD -> masterPassword(PasskeyProof.masterPasswordWords(askAgain), account, null, done)
         }
-        if (wanted == "required") return masterPassword("This site wants to know it's you.", account, null, done)
-        done(false)
     }
 
     private fun masterPassword(message: String, account: String, item: String?, done: (Boolean?) -> Unit) {
