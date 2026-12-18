@@ -478,7 +478,7 @@ jobs:
       # vault that stays on the phone (December 2026).
       - name: The app's tests, on the emulator (unlock, copying through Kotlin, locking, Android's certificate checks, signing in with the Keystore keeping the session, biometric unlock, and a vault that stays on the phone, with nothing sent)
         timeout-minutes: 30
-        run: ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" ANDROID_SERIAL=emulator-5554 PB_TEST_LOGCAT="$RUNNER_TEMP/logcat.txt" tools/android-app-test.sh
+        run: ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" ANDROID_SERIAL=emulator-5554 PB_TEST_LOGCAT="$RUNNER_TEMP/logcat.txt" PB_TEST_SERVERS_REQUIRED=1 tools/android-app-test.sh
       - name: Filling another app's sign-in form through Android's autofill, and saving a new one
         timeout-minutes: 15
         run: ANDROID_SERIAL=emulator-5554 tools/android-autofill-test.sh
@@ -566,7 +566,7 @@ jobs:
       # out the job.
       - name: The app's tests, on an iPhone simulator (unlock, copying through Swift, locking, iOS's certificate checks, signing in with the Keychain keeping the session, and Face ID unlock)
         timeout-minutes: 40
-        run: tools/ios-app-test.sh
+        run: PB_TEST_SERVERS_REQUIRED=1 tools/ios-app-test.sh
       - name: The AutoFill extension's screens and the core under them, on an iPhone simulator (two accounts, each unlocked on its own, and Face ID with debug builds' stand-in)
         timeout-minutes: 20
         run: tools/ios-autofill-screens.sh
@@ -806,8 +806,12 @@ jobs:
           curl -fsS http://127.0.0.1:8590/alive > /dev/null
           echo "PB_TEST_ENTRA=http://127.0.0.1:8590" >> "$GITHUB_ENV"
           echo "PB_TEST_SERVER_SSO=$(SSO_ENTRA_AUTHORITY=http://127.0.0.1:8590 tools/test-server.sh server/target/debug/vaultwarden 8599 "$RUNNER_TEMP/server-sso")" >> "$GITHUB_ENV"
+      # Every server above is started for these tests, so one that's missing
+      # fails them (core/tests/server.rs) rather than letting them pass.
       - name: The core against it (test-hooks for the software security key, core/src/security_key/soft.rs)
         working-directory: core
+        env:
+          PB_TEST_SERVERS_REQUIRED: "1"
         run: cargo test --locked --features test-hooks --test server
       - name: The server's log
         if: failure()
