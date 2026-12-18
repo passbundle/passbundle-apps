@@ -552,6 +552,14 @@ class Core {
   late final _setAccountLabel = _lib.lookupFunction<_Str2, _Str2>(
     'pb_set_account_label',
   );
+  late final _saveNudge = _lib.lookupFunction<_Str2, _Str2>('pb_save_nudge');
+  late final _sortFix = _lib.lookupFunction<_Str2, _Str2>('pb_sort_fix');
+  late final _moveSorted = _lib.lookupFunction<_Str2, _Str2>(
+    'pb_move_sorted',
+  );
+  late final _saveNudgeNo = _lib.lookupFunction<_Str1, _Str1>(
+    'pb_save_nudge_no',
+  );
   late final _switch = _lib.lookupFunction<_Str1, _Str1>('pb_switch');
   late final _cancelSignIn = _lib.lookupFunction<_Str0, _Str0>(
     'pb_cancel_sign_in',
@@ -726,6 +734,36 @@ class Core {
           as Map<String, dynamic>,
     ),
   );
+
+  /// The save prompt's nudge to the other account, for a new login
+  /// Android's autofill offered to save into the account shown
+  /// (core/src/save_nudge.rs; DESIGN.md, "Work and personal", "Nudges both
+  /// ways"): `{account, toWork, line, button, email, site, unlocked}`, or
+  /// null for none. Nothing is sent anywhere.
+  Map<String, dynamic>? saveNudge(String? username, List<String> uris) =>
+      _with([
+            account,
+            jsonEncode({'username': username, 'uris': uris}),
+          ], (p) => _answer(_saveNudge(p[0], p[1])))
+          as Map<String, dynamic>?;
+
+  /// The move "All accounts" offers for a login an import sorted, in the
+  /// account shown (core/src/sort_fix.rs; DESIGN.md, "Work and personal",
+  /// "Fixing a sort"): `{toWork, other, menu, question, done}`, or null.
+  Map<String, dynamic>? sortFix(String id) =>
+      _with([account, id], (p) => _answer(_sortFix(p[0], p[1])))
+          as Map<String, dynamic>?;
+
+  /// Moves a login an import sorted to the other account: `{ok, id}`, or
+  /// the words to show. Slow: both accounts' servers.
+  static Future<Answer> moveSorted(String id) => _background(
+    (c, a) => c._with([a, id], (p) => c._answer(c._moveSorted(p[0], p[1]))),
+  );
+
+  /// "No" to the nudge for [site]: remembered on this device only, and
+  /// that site never nudges again.
+  void saveNudgeNo(String site) =>
+      _with([site], (p) => _answer(_saveNudgeNo(p[0])));
 
   /// What a search finds in every unlocked account (the "All accounts"
   /// place), by name: each item as [list] has it, with its `account`.

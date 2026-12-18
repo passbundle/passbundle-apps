@@ -436,6 +436,12 @@ fn every_call_on(on: &On, walked: &mut Walked) {
         put("pb_accounts", pb_accounts());
         put("pb_list beside pb_list_all", pb_list(id, none.as_ptr()));
         put("pb_list_all", pb_list_all(none.as_ptr()));
+        // Work and personal (save_nudge.rs, sort_fix.rs): with one account
+        // or vault, no nudge and no move, and nothing sent.
+        let login = c(r#"{"username": "ana@example.test", "uris": ["https://mail.example.test"]}"#);
+        put("pb_save_nudge", pb_save_nudge(id, login.as_ptr()));
+        put("pb_sort_fix", pb_sort_fix(id, item.as_ptr()));
+        put("pb_move_sorted", pb_move_sorted(id, item.as_ptr()));
         let passkey = c(&json!({
             "rpId": "walk.example.test",
             "userHandle": "dXNlcg",
@@ -451,7 +457,7 @@ fn every_call_on(on: &On, walked: &mut Walked) {
 
 /// The calls that aren't about a vault, and why: the walk doesn't make
 /// them.
-const NOT_ABOUT_A_VAULT: [(&str, &str); 60] = [
+const NOT_ABOUT_A_VAULT: [(&str, &str); 61] = [
     ("pb_sign_in", "signing in to an account"),
     ("pb_sign_up", "making an account"),
     ("pb_finish_sign_in", "signing in: two-step login"),
@@ -499,6 +505,7 @@ const NOT_ABOUT_A_VAULT: [(&str, &str); 60] = [
     ("pb_set_appearance", "the device's own choice"),
     ("pb_screenshots", "the device's own choice"),
     ("pb_set_screenshots", "the device's own choice"),
+    ("pb_save_nudge_no", "the device's own choice"),
     (
         "pb_password_strength",
         "what's typed, before there's a vault",
@@ -1491,6 +1498,10 @@ fn every_call_on_a_local_vault_sends_nothing_and_each_refusal_says_so() {
     assert!(all.iter().all(|i| i["account"] == json!(id)), "{all:?}");
     // Passkeys are accounts' until piece 9.
     assert_eq!(get("pb_passkeys")["signedOut"], true);
+    // Work and personal: nothing to offer with one vault.
+    assert_eq!(get("pb_save_nudge"), &Value::Null);
+    assert_eq!(get("pb_sort_fix"), &Value::Null);
+    assert_eq!(get("pb_move_sorted")["ok"], false);
 
     // What refuses a local vault, with its reason.
     for (name, words) in [

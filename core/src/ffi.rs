@@ -896,6 +896,100 @@ pub unsafe extern "C" fn pb_set_account_label(
     })
 }
 
+/// The save prompt's nudge to the other account for a new login Android's
+/// autofill offered to save into `account` (`Accounts::save_nudge`; the
+/// meta repo's DESIGN.md, "Work and personal", "Nudges both ways"):
+/// `{account, toWork, line, button, email, site, unlocked}`, or null for
+/// none. `login` is `{username, uris}`. Nothing is sent anywhere.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_save_nudge(
+    account: *const c_char,
+    login: *const c_char,
+) -> *mut c_char {
+    let account = text(account);
+    let login: Value = serde_json::from_str(&text(login)).unwrap_or(Value::Null);
+    let username = login["username"].as_str().map(str::to_owned);
+    let uris: Vec<String> = login["uris"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    with_accounts(
+        |accounts| match accounts.save_nudge(&account, username.as_deref(), &uris) {
+            Some(n) => json!({
+                "account": n.account,
+                "toWork": n.to_work,
+                "line": n.line,
+                "button": n.button,
+                "email": n.email,
+                "site": n.site,
+                "unlocked": n.unlocked,
+            }),
+            None => Value::Null,
+        },
+    )
+}
+
+/// The move "All accounts" offers for a login an import sorted, in its
+/// own account (`Accounts::sort_fix`; the meta repo's DESIGN.md, "Work and
+/// personal", "Fixing a sort"): `{toWork, other, menu, question, done}`,
+/// or null for none.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_sort_fix(account: *const c_char, id: *const c_char) -> *mut c_char {
+    let account = text(account);
+    let id = text(id);
+    with_accounts(|accounts| match accounts.sort_fix(&account, &id) {
+        Some(fix) => json!({
+            "toWork": fix.to_work,
+            "other": fix.other,
+            "menu": fix.menu,
+            "question": fix.question,
+            "done": fix.done,
+        }),
+        None => Value::Null,
+    })
+}
+
+/// Moves a login an import sorted to the other account (`Accounts::
+/// move_sorted`): `{ok, id}` with its id there, or the words to show.
+/// Slow: both accounts' servers.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_move_sorted(account: *const c_char, id: *const c_char) -> *mut c_char {
+    let account = text(account);
+    let id = text(id);
+    with_accounts_waiting(move |accounts| match accounts.move_sorted(&account, &id) {
+        Ok(moved) => json!({ "ok": true, "id": moved }),
+        Err(e) => failed(e),
+    })
+}
+
+/// "No" to the nudge for a site (`Accounts::save_nudge_no`): remembered on
+/// this device, and that site never nudges again. `{ok}`.
+///
+/// # Safety
+/// `site` is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_save_nudge_no(site: *const c_char) -> *mut c_char {
+    let site = text(site);
+    with_accounts(|accounts| match accounts.save_nudge_no(&site) {
+        Ok(()) => json!({ "ok": true }),
+        Err(e) => failed(e),
+    })
+}
+
 /// What a search finds in every unlocked account and local vault (the "All
 /// accounts" place; a local vault's from piece 7): each item's summary, as
 /// `pb_list` gives it, with its account's or vault's id on this device

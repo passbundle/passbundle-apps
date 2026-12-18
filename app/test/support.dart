@@ -97,11 +97,18 @@ const gateCode = '60718293-a4b5-4c63-def4-05162738495a';
 /// master password, and none locks when the computer sleeps. The work
 /// account is shown. Their ids on this device, in that order. The work
 /// account's and the personal one's shared folders (by id) have the fields
-/// in [work] and [personal] set as given, such as a `keykeeperLook`.
+/// in [work] and [personal] set as given, such as a `keykeeperLook`. The
+/// work account's sync has [workPolicies] as its organizations' policies,
+/// and the fields in [workOrganization] on each of its organizations (its
+/// `keykeeperEmailDomains`, say), as the server sends them, and its items
+/// (by id) the fields in [workItems] (a `keykeeperSortedAt`, say).
 List<String> openAccounts({
   int more = 0,
   Map<String, Map<String, dynamic>> work = const {},
   Map<String, Map<String, dynamic>> personal = const {},
+  List<Map<String, dynamic>>? workPolicies,
+  Map<String, dynamic> workOrganization = const {},
+  Map<String, Map<String, dynamic>> workItems = const {},
 }) {
   final dir = Directory.systemTemp.createTempSync('pb-app-test-').path;
   final settings =
@@ -119,8 +126,16 @@ List<String> openAccounts({
     String server, {
     required bool gate,
     Map<String, Map<String, dynamic>> changed = const {},
+    List<Map<String, dynamic>>? policies,
+    Map<String, dynamic> organization = const {},
+    Map<String, Map<String, dynamic>> items = const {},
   }) {
     final id = '${ids.length}'.padLeft(32, 'a');
+    final profile = Map<String, dynamic>.from(sync['profile'] as Map);
+    profile['organizations'] = [
+      for (final o in (profile['organizations'] as List? ?? const []))
+        {...(o as Map<String, dynamic>), ...organization},
+    ];
     ids.add(id);
     final folder = Directory('$dir/accounts/$id')..createSync(recursive: true);
     File('${folder.path}/settings.json').writeAsStringSync(
@@ -129,9 +144,11 @@ List<String> openAccounts({
     File('${folder.path}/sync.json').writeAsStringSync(
       jsonEncode({
         ...sync,
+        'profile': profile,
+        'policies': policies ?? sync['policies'],
         'ciphers': [
           for (final c in ciphers)
-            if ((c['id'] == gateCode) == gate) c,
+            if ((c['id'] == gateCode) == gate) {...c, ...?items[c['id']]},
         ],
         'collections': [
           for (final c in collections) {...c, ...?changed[c['id']]},
@@ -148,6 +165,9 @@ List<String> openAccounts({
     'https://vault.example.test',
     gate: false,
     changed: work,
+    policies: workPolicies,
+    organization: workOrganization,
+    items: workItems,
   );
   keep(
     'ana@home.example.test',

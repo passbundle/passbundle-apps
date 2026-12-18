@@ -150,6 +150,11 @@ class _PassBundleAppState extends State<PassBundleApp> {
   VaultStart? start;
   String? startScreen;
 
+  /// A sign-in to save, sent to another account that's locked (the nudge
+  /// to the other account, vault.dart): it waits on that account's lock
+  /// screen, and its editor opens once it's unlocked.
+  String? startWaits;
+
   /// Unlocked just now with the master password (signing in, or the lock
   /// screen's field), not biometrics: a phone may offer biometrics for next
   /// time (unlock_offer.dart).
@@ -299,6 +304,7 @@ class _PassBundleAppState extends State<PassBundleApp> {
   void switchTo(String id) {
     core.switchTo(id);
     start = null;
+    startWaits = null;
     refresh();
   }
 
@@ -308,6 +314,7 @@ class _PassBundleAppState extends State<PassBundleApp> {
     if (core.switchTo(id).ok) {
       start = where;
       startScreen = '$id unlocked';
+      startWaits = where.save != null ? '$id locked' : null;
     }
     refresh();
   }
@@ -620,7 +627,11 @@ class _PassBundleAppState extends State<PassBundleApp> {
         ? 'restoring'
         : '${adding ? 'adding' : Core.account} ${state['state']}';
     final shown = pages.putIfAbsent(screen, WindowPages.new);
-    if (screen != startScreen) start = null;
+    if (screen == startScreen) startWaits = null;
+    if (screen != startScreen && screen != startWaits) {
+      start = null;
+      startWaits = null;
+    }
     return Listener(
       onPointerDown: (_) => used(),
       onPointerMove: (_) => used(),

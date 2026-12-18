@@ -1688,6 +1688,46 @@ impl Server {
         )
     }
 
+    /// Marks items as ones an import sorted, with that import's date (the
+    /// meta repo's DESIGN.md, "Work and personal", "Fixing a sort";
+    /// `POST /api/keykeeper/ciphers/sorted`), so their person can move them
+    /// to the other account for 7 days after it. Only the person's own
+    /// Personal items and items in their own folder are marked. False from a
+    /// server without it (an older or other server).
+    pub fn post_sorted_marks(
+        &self,
+        session: &mut Session,
+        ids: &[String],
+        sorted_at: &str,
+    ) -> Result<bool> {
+        let (status, body) = self.call_answered(
+            session,
+            "POST",
+            "/api/keykeeper/ciphers/sorted",
+            Some(json!({ "ids": ids, "sortedAt": sorted_at })),
+        )?;
+        if matches!(status, 404 | 405) {
+            return Ok(false);
+        }
+        Self::checked(status, body).map(|_| true)
+    }
+
+    /// Takes a login an import sorted into the person's own folder out of
+    /// the organization, once its copy is in their personal account
+    /// (`POST /api/keykeeper/ciphers/<id>/move-to-personal`): the server
+    /// deletes it for good and logs it in the organization's event log.
+    /// Refused after the 7 days, or for anyone but its person.
+    pub fn move_to_personal(&self, session: &mut Session, id: &str) -> Result<()> {
+        let id = path_id(id)?;
+        self.call(
+            session,
+            "POST",
+            &format!("/api/keykeeper/ciphers/{id}/move-to-personal"),
+            Some(json!({})),
+        )
+        .map(|_| ())
+    }
+
     /// "Not now", to either nudge about two-step login: the server hides
     /// both for 90 days, on every device.
     pub fn dismiss_two_step_nudge(&self, session: &mut Session) -> Result<()> {

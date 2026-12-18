@@ -301,6 +301,11 @@ pub struct CipherData {
     /// Whether the item's organization gives two-step codes (codes.rs).
     #[serde(default)]
     pub organization_use_totp: Option<bool>,
+    /// When an import sorted it into this account, sent to its person only
+    /// (`keykeeperSortedAt`; the meta repo's DESIGN.md, "Work and personal",
+    /// "Fixing a sort").
+    #[serde(default)]
+    pub keykeeper_sorted_at: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -1304,6 +1309,9 @@ pub struct Vault {
     /// (work_or_personal.rs), together.
     pub org_domains: Vec<String>,
     pub work_sites: Vec<String>,
+    /// When an import sorted each item, by id, as the server says it to
+    /// the item's person (sort_fix.rs): only those it marked.
+    pub sorted_at: HashMap<String, String>,
     /// A work account: one of its organizations has "Remove individual
     /// vault" on, whether or not it binds the person (the meta repo's
     /// DESIGN.md, "Work and personal", "Nudges both ways"). Any other
@@ -1498,6 +1506,11 @@ impl Vault {
             .collect();
         work_sites.sort();
         work_sites.dedup();
+        let sorted_at = sync
+            .ciphers
+            .iter()
+            .filter_map(|c| Some((c.id.clone(), c.keykeeper_sorted_at.clone()?)))
+            .collect();
         let work_account = sync.policies.as_array().into_iter().flatten().any(|p| {
             p["type"].as_u64() == Some(5)
                 && p["enabled"] == true
@@ -1565,6 +1578,7 @@ impl Vault {
             own_folders,
             org_domains,
             work_sites,
+            sorted_at,
             work_account,
             organizations,
             makes_folders,

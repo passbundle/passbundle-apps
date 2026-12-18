@@ -1180,6 +1180,69 @@ impl Accounts {
             .chain(self.list.iter().filter(move |a| Some(a.id()) != shown))
     }
 
+    /// The save prompt's nudge to the other account for a new login saved
+    /// into `saving_in` (save_nudge.rs; the meta repo's DESIGN.md, "Work and
+    /// personal", "Nudges both ways"): only with a work account and a
+    /// personal account signed in here, when the login looks like the other
+    /// one's, and never for a site the person said "No" for. The other
+    /// account may be locked: it tells what its kept sync says in the clear.
+    pub fn save_nudge(
+        &self,
+        saving_in: &str,
+        username: Option<&str>,
+        uris: &[String],
+    ) -> Option<crate::save_nudge::Nudge> {
+        use crate::save_nudge::{self, Sides};
+        let sides = |app: &App| match app.vault() {
+            Some(vault) => Some(Sides::of(vault)),
+            None => Sides::kept(&app.kept_sync()?),
+        };
+        let here = sides(self.get(saving_in)?)?;
+        let login = crate::work_or_personal::LoginToSort {
+            username,
+            uris: uris.iter().map(String::as_str).collect(),
+        };
+        let site = save_nudge::site(&login)?;
+        if self.device.work_personal_no().contains(&site) {
+            return None;
+        }
+        let (other, to_work) = self
+            .shown_first()
+            .filter(|a| a.id() != saving_in)
+            .find_map(|a| {
+                let theirs = sides(a)?;
+                save_nudge::offer(&here, &theirs, &login).map(|to_work| (a, to_work))
+            })?;
+        let name = self.labels.get(other.id()).and_then(|l| l.name.clone());
+        let (line, button) = save_nudge::words(to_work, name.as_deref());
+        Some(save_nudge::Nudge {
+            account: other.id().to_owned(),
+            to_work,
+            line,
+            button,
+            email: other
+                .account()
+                .map(|(_, e)| e.to_owned())
+                .unwrap_or_default(),
+            site,
+            unlocked: other.vault().is_some(),
+        })
+    }
+
+    /// "No" to the nudge: that site never nudges again on this device,
+    /// either way. Nothing is sent.
+    pub fn save_nudge_no(&self, site: &str) -> Result<()> {
+        let site = site.trim().to_lowercase();
+        if site.is_empty() {
+            return Ok(());
+        }
+        let mut sites = self.device.work_personal_no();
+        if !sites.contains(&site) {
+            sites.push(site);
+        }
+        self.device.save_work_personal_no(&sites)
+    }
+
     /// Each unlocked account's vault, the one shown first.
     fn unlocked_shown_first(&self) -> impl Iterator<Item = (&str, &Vault)> {
         self.shown_first()
@@ -3789,6 +3852,103 @@ mod tests {
             .join(&w)
             .join("appearance.json")
             .exists());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// As `keep`, with the account a member of Harbor Dental, whose
+    /// "Remove individual vault" is on: a work account (the meta repo's
+    /// DESIGN.md, "Work and personal").
+    fn keep_as_work(dir: &Path, made: &Made) -> String {
+        let id = new_id();
+        let store = Store::new(dir.join("accounts").join(&id));
+        store.save_settings(&settings(made, "the-install")).unwrap();
+        let mut sync: serde_json::Value = serde_json::from_str(&made.sync).unwrap();
+        sync["profile"]["organizations"] = serde_json::json!([{
+            "id": "o1",
+            "name": "Harbor Dental",
+            "type": 2,
+            "keykeeperEmailDomains": ["harbor-dental.example"],
+        }]);
+        sync["policies"] =
+            serde_json::json!([{ "organizationId": "o1", "type": 5, "enabled": true }]);
+        store.save_sync(&sync.to_string()).unwrap();
+        id
+    }
+
+    // The save prompt's nudge to the other account (save_nudge.rs; the meta
+    // repo's DESIGN.md, "Work and personal", "Nudges both ways").
+    #[test]
+    fn the_save_nudge_offers_the_other_account_and_remembers_no_per_site() {
+        let dir = new_dir();
+        let w = keep_as_work(&dir, work());
+        let p = keep(&dir, personal());
+        let mut accounts = open(&dir);
+        accounts
+            .app(&p)
+            .unwrap()
+            .unlock(personal().password)
+            .unwrap();
+        let portal = vec!["https://portal.harbor-dental.example/".to_owned()];
+        let billing = Some("billing@harbor-dental.example");
+
+        // A work login saved into the personal account, with the work
+        // account locked: its kept sync says it's work.
+        let n = accounts.save_nudge(&p, billing, &portal).unwrap();
+        assert_eq!(n.account, w);
+        assert!(n.to_work);
+        assert!(!n.unlocked);
+        assert_eq!(
+            n.line,
+            "This looks like a work login. Save it in Work instead?"
+        );
+        assert_eq!(n.button, "Save in Work");
+        assert_eq!(n.email, work().email);
+        assert_eq!(n.site, "portal.harbor-dental.example");
+        // Called by the name the person gave it here.
+        accounts.set_label(&w, Some("Harbor"), None).unwrap();
+        let named = accounts.save_nudge(&p, billing, &portal).unwrap();
+        assert_eq!(
+            named.line,
+            "This looks like a work login. Save it in Harbor instead?"
+        );
+        assert_eq!(named.button, "Save in Harbor");
+
+        // A personal login saved into the work account, unlocked now.
+        accounts.app(&w).unwrap().unlock(work().password).unwrap();
+        let netflix = vec!["https://www.netflix.com/".to_owned()];
+        let back = accounts
+            .save_nudge(&w, Some("ana.home@gmail.com"), &netflix)
+            .unwrap();
+        assert_eq!(back.account, p);
+        assert!(!back.to_work);
+        assert!(back.unlocked);
+        assert_eq!(
+            back.line,
+            "This looks like a personal login. Save it in Personal instead?"
+        );
+        assert_eq!(back.email, personal().email);
+
+        // Where it already belongs, and unsure: nothing.
+        assert_eq!(accounts.save_nudge(&w, billing, &portal), None);
+        let forum = vec!["https://forum.example.org/".to_owned()];
+        assert_eq!(
+            accounts.save_nudge(&p, Some("someone-else-42"), &forum),
+            None
+        );
+
+        // "No": that site never nudges again here, with or without "www.".
+        accounts.save_nudge_no(&n.site).unwrap();
+        assert_eq!(accounts.save_nudge(&p, billing, &portal), None);
+        let www = vec!["https://www.portal.harbor-dental.example/x".to_owned()];
+        assert_eq!(accounts.save_nudge(&p, billing, &www), None);
+        // Another site still does.
+        let other = vec!["https://intranet.harbor-dental.example/".to_owned()];
+        assert!(accounts.save_nudge(&p, billing, &other).is_some());
+        // Kept on this device, across a restart, with both locked.
+        drop(accounts);
+        let accounts = open(&dir);
+        assert_eq!(accounts.save_nudge(&p, billing, &portal), None);
+        assert!(accounts.save_nudge(&p, billing, &other).is_some());
         let _ = fs::remove_dir_all(dir);
     }
 }
