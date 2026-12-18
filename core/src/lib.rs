@@ -56,6 +56,7 @@ pub mod two_step_nudge;
 #[cfg(not(phone))]
 pub mod updates;
 pub mod vault;
+pub mod work_or_personal;
 
 #[cfg(target_os = "android")]
 pub mod android;
