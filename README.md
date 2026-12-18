@@ -64,6 +64,8 @@ Against a real server (`tools/test-server.sh` starts a throwaway one from a pass
 PB_TEST_SERVER=$(tools/test-server.sh <passbundle-server binary> 8591 /tmp/pb-server) cargo test --test server
 ```
 
+Without a server they say so and pass. CI sets `PB_TEST_SERVERS_REQUIRED=1` where it starts the servers (here, and for the phone tests in `tools/android-app-test.sh` and `tools/ios-app-test.sh`), so there a server that's missing fails them instead.
+
 Single sign-on's tests there (`sso_`) also need the meta repo's stand-in for Microsoft Entra ID (`KK_ENTRA_PORT=8590 node e2e/entra-standin.mjs`, with `KK_BRAND` naming any brand.json) as `PB_TEST_ENTRA=http://127.0.0.1:8590`, and a server that signs in there, `PB_TEST_SERVER_SSO=$(SSO_ENTRA_AUTHORITY=http://127.0.0.1:8590 tools/test-server.sh <binary> 8599 /tmp/pb-server-sso)`, as CI runs them.
 
 `flutter test --tags screenshots --update-goldens` redraws `app/test/screenshots/`. With `PB_SHOWCASE` set to a folder `cargo run --example showcase -- <folder>` filled, they're drawn on a fuller sample vault (folders in folders, shared folders, items from templates), which isn't committed. Without Flutter, the App screenshots workflow (`.github/workflows/screenshots.yml`, started from the Actions tab) draws them that way and pushes them to the branch `screenshots-update`, for someone to open the pull request.
