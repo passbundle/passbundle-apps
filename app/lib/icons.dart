@@ -1,8 +1,13 @@
 // Websites' icons on logins' tiles, as the web vault and the extension show
-// them: from the server's icon service, through the core, which keeps them in
-// memory while the vault is open (core/src/icons.rs). A few at a time, once
-// each, drawn no larger than a tile needs, and none at all when Settings
-// turns them off. Nothing of them is written to the device.
+// them: for an account, from its server's icon service, through the core,
+// which keeps them in memory while the vault is open (core/src/icons.rs). A
+// few at a time, once each, drawn no larger than a tile needs, and none at
+// all when Settings turns them off. Nothing of them is written to the
+// device. A local vault's come from each site itself, only while its own
+// setting is on: the core asks the sites that are due as the vault opens
+// and keeps the icons inside the vault, encrypted, for a month
+// (core/src/site_icons.rs; the meta repo's DESIGN.md, "Website icons for a
+// local vault, and icons people pick (D44)").
 import 'dart:async';
 import 'dart:collection';
 import 'dart:math' as math;
@@ -38,10 +43,41 @@ class SiteIcons {
   final changes = StreamController<void>.broadcast();
 
   bool? _on;
+
+  /// Whether accounts' logins show their websites' icons (Settings, "Show
+  /// website icons"), which never reaches a local vault.
   bool get on => _on ??= Core().appearance()['showIcons'] != false;
+
+  /// Whether each local vault's website icons are on, by its id: its own
+  /// setting, or the device's, as the core last said.
+  final _localOn = <String, bool>{};
+
+  /// The local vaults whose due sites were asked since they opened, and
+  /// those being asked now.
+  final _refreshed = <String>{};
+  final _refreshing = <String>{};
 
   void turn(bool on) {
     _on = on;
+    _forgetIcons();
+    changes.add(null);
+  }
+
+  /// Whether the logins of [account] (the one shown, when null) show their
+  /// websites' icons: a local vault's own setting, or the device's, and
+  /// for an account, "Show website icons".
+  bool shows([String? account]) {
+    final id = account ?? Core.account;
+    if (!Core.isLocal(id)) return on;
+    return _localOn[id] ??= Core().localIcons(id)['on'] == true;
+  }
+
+  /// A local vault's website icon setting changed (its own, or the
+  /// device's): what each shows is asked again, and a vault that turned
+  /// them on asks its sites that are due.
+  void localChanged() {
+    _localOn.clear();
+    _refreshed.clear();
     _forgetIcons();
     changes.add(null);
   }
@@ -50,7 +86,30 @@ class SiteIcons {
   /// the person signs out): the next vault's are asked for again.
   void forget() {
     _on = null;
+    _localOn.clear();
+    _refreshed.clear();
     _forgetIcons();
+  }
+
+  /// Asks the sites of the local vault [id] that are due, once each time
+  /// it opens: in the core, which keeps what they answer in the vault.
+  /// Once any came, the vault's tiles ask again.
+  void _refresh(String id) {
+    if (_refreshed.contains(id) || _refreshing.contains(id)) return;
+    _refreshed.add(id);
+    _refreshing.add(id);
+    Core.localIconsRefresh(id).then(
+      (answer) {
+        _refreshing.remove(id);
+        final kept = (answer.body['kept'] as num?) ?? 0;
+        if (!answer.ok || kept == 0) return;
+        _known.removeWhere((key, _) => key.startsWith('$id '));
+        changes.add(null);
+      },
+      onError: (Object _) {
+        _refreshing.remove(id);
+      },
+    );
   }
 
   void _forgetIcons() {
@@ -78,11 +137,12 @@ class SiteIcons {
   static const unknown = Object();
 
   /// A host's icon, or null: asked of the core four at a time, of [account]'s
-  /// server (the account shown's when null).
+  /// server (the account shown's when null). For a local vault, what it
+  /// keeps, once its sites that are due were asked.
   Future<ui.Image?> of(String host, [String? account]) {
-    // A local vault's items show their letter: nothing is asked about its
-    // sites, of anyone (DESIGN.md in the meta repo, choice 8).
-    if (!on || Core.isLocal(account)) return Future.value(null);
+    if (!shows(account)) return Future.value(null);
+    final id = account ?? Core.account;
+    if (Core.isLocal(id)) _refresh(id);
     final key = _key(host, account);
     if (_known.containsKey(key)) return Future.value(_known[key]);
     final waiting = _waiting[key];
@@ -116,6 +176,9 @@ class SiteIcons {
           });
     }
   }
+
+  /// A login's picked picture (picked_icons.dart), drawn as an icon is.
+  static Future<ui.Image?> picture(Uint8List bytes) => draw(bytes);
 
   /// An icon drawn from its file, no larger than [drawn] a side; null for
   /// a file whose header says it's larger than an icon ([maxSide]), which

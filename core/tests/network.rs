@@ -18,6 +18,7 @@ use passbundle_core::asset_links;
 use passbundle_core::net::recorder::{Contact, Mode, Probe, Recorder, Step};
 use passbundle_core::net::Purpose;
 use passbundle_core::server::{Device, Server};
+use passbundle_core::site_icons::{fetch_all, Asker, Fetched, Site};
 use passbundle_core::updates::fetch;
 
 /// One test at a time, for those that make requests with no recorder on.
@@ -112,6 +113,40 @@ fn the_cores_own_calls_have_their_purposes_and_fail_as_they_do_offline() {
             "site.example.test",
             443
         )]
+    );
+
+    // A local vault's website icons: each site asked itself, and nothing
+    // about one site in another's request. Refused, as offline, nothing is
+    // asked after the home page, and nothing is kept until the next opening.
+    let sites = [
+        Site {
+            host: "icons.example.test".into(),
+            https: true,
+            port: None,
+        },
+        Site {
+            host: "plain.example.test".into(),
+            https: false,
+            port: Some(8080),
+        },
+    ];
+    let mut found = fetch_all(&Asker::new(), &sites);
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(
+        found,
+        [
+            ("icons.example.test".to_owned(), Fetched::NoAnswer),
+            ("plain.example.test".to_owned(), Fetched::NoAnswer),
+        ]
+    );
+    let mut asked = network.take();
+    asked.sort_by(|a, b| a.host.cmp(&b.host));
+    assert_eq!(
+        asked,
+        [
+            contact(Purpose::SiteIcons, Step::Lookup, "icons.example.test", 443),
+            contact(Purpose::SiteIcons, Step::Lookup, "plain.example.test", 8080),
+        ]
     );
 
     let source = passbundle_core::updates::Source::github();

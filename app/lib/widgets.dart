@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'core.dart';
 import 'glyphs.dart';
 import 'icons.dart';
+import 'picked_icons.dart';
 import 'theme.dart';
 
 /// True while a slow core call runs; the screens don't read from the core then.
@@ -156,6 +157,7 @@ class Avatar extends StatelessWidget {
     this.template,
     this.iconHost,
     this.account,
+    this.picked,
     this.size = 36,
   });
 
@@ -170,6 +172,7 @@ class Avatar extends StatelessWidget {
         template: item['templateId'] as String?,
         iconHost: item['iconHost'] as String?,
         account: item['account'] as String?,
+        picked: item['picked'] as Map?,
         size: size,
       );
 
@@ -189,6 +192,10 @@ class Avatar extends StatelessWidget {
   /// Its account, when it's listed beside other accounts' ("All
   /// accounts"): its icon comes from that account's server.
   final String? account;
+
+  /// A login's picked icon (picked_icons.dart): `{symbol, tone}` or `{png}`,
+  /// which wins over its website's icon and its category.
+  final Map? picked;
   final double size;
 
   /// The first letter or digit of a name, or nothing when it has none.
@@ -203,6 +210,22 @@ class Avatar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (kind == 'login') {
+      switch (picked) {
+        case {'symbol': final String symbol, 'tone': final String tone}:
+          return JewelTile(
+            key: const ValueKey('picked-symbol'),
+            jewel: PickedIcons.jewel(symbol, tone),
+            size: size,
+          );
+        case {'png': final String png}:
+          return PickedPictureTile(
+            png: png,
+            size: size,
+            letter: letterTile(context),
+          );
+      }
+    }
     final category = this.category ?? (kind == 'login' ? 'login' : null);
     if (category != 'login') {
       return JewelTile(
@@ -308,7 +331,7 @@ class _SiteIconState extends State<_SiteIcon> {
   @override
   Widget build(BuildContext context) {
     final icon = this.icon;
-    if (icon == null || !siteIcons.on) return widget.letter;
+    if (icon == null || !siteIcons.shows(widget.account)) return widget.letter;
     final c = context.colors;
     final size = widget.size;
     return Container(
