@@ -24,6 +24,7 @@ pub mod generator;
 pub mod generator_policy;
 pub mod health;
 pub mod history;
+pub mod hybrid;
 pub mod icons;
 pub mod import;
 pub mod kdf;

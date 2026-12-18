@@ -3087,6 +3087,8 @@ mod tests {
             user_key: key.encrypt(b"user key"),
             public_key: Vec::new(),
             private_key: key.encrypt(b"private key"),
+            hybrid_public_key: String::new(),
+            hybrid_private_key: key.encrypt(b"hybrid private form"),
         }
     }
 

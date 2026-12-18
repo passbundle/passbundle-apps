@@ -10,7 +10,7 @@
 //! writes sync.json and settings.json there, as the app keeps them.
 
 use base64::{engine::general_purpose::STANDARD, Engine};
-use passbundle_core::crypto::{EncString, PrivateKey, SymmetricKey};
+use passbundle_core::crypto::SymmetricKey;
 use serde_json::{json, Value};
 
 const SETTINGS: &str = include_str!("../../app/test/sample/settings.json");
@@ -28,23 +28,16 @@ fn main() {
             .unwrap(),
     )
     .unwrap();
-    let private = PrivateKey::from_pkcs8_der(
-        &STANDARD
-            .decode(v["keys"]["privateKey"].as_str().unwrap())
-            .unwrap(),
-    )
-    .unwrap();
     let mut sync: Value = serde_json::from_str(SYNC).unwrap();
     let org_id = sync["profile"]["organizations"][0]["id"]
         .as_str()
         .unwrap()
         .to_owned();
+    // The organization's key, which the sample sync wraps to the account's
+    // quantum-safe key (`pq1.`), as the vectors give it.
     let org = SymmetricKey::from_bytes(
-        &private
-            .decrypt(
-                &EncString::parse(sync["profile"]["organizations"][0]["key"].as_str().unwrap())
-                    .unwrap(),
-            )
+        &STANDARD
+            .decode(v["keys"]["organizationKey"].as_str().unwrap())
             .unwrap(),
     )
     .unwrap();
