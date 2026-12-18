@@ -4,8 +4,12 @@
 #
 # There's no Windows code-signing certificate yet, so what's signed is the
 # release's manifest (its tag, version, and file's name, size, and SHA-256),
-# with PassBundle's Ed25519 test release key, whose public half the app has
-# (core/src/updates/mod.rs, PINNED_KEYS). Four jobs, as the Android and Mac
+# with PassBundle's composite ML-DSA-87 and ECDSA P-384 test release key
+# (manifest.json.csig, both halves required; DESIGN.md in the meta repo,
+# "Quantum-safe encryption", "Signatures"), whose public half the app has
+# (core/src/updates/mod.rs, PINNED_KEYS), and, while its secret is there,
+# the Ed25519 test release key that builds from before read
+# (manifest.json.sig). Four jobs, as the Android and Mac
 # releases' (release.yml, macos-release.yml), so the key and the token that
 # can publish never meet the build's own code (Rust crates' build scripts and
 # macros, CMake, Flutter):
@@ -13,9 +17,10 @@
 #   plan     the version, whether there's anything new, and the notes (git only)
 #   build    the app, the core and its updater, and the desktop agent, without
 #            test hooks, packed as the release's zip; no secrets, read-only
-#   sign     the only job with the key: checks the zip, then writes and signs
-#            its manifest with jq, OpenSSL, and this file's own shell, running
-#            nothing from the repository; read-only
+#   sign     the only job with the keys: checks the zip, then writes and
+#            signs its manifest with jq, OpenSSL, Node (setup-node's), and this
+#            file's own shell and script, running nothing from the repository;
+#            read-only
 #   publish  the only job that can write: gh release create; no secrets
 #
 # Tagged windows-v<major>.<minor>.<build>: the major and minor are
@@ -45,9 +50,21 @@ concurrency:
 env:
   FLUTTER_VERSION: 3.47.6
   FLUTTER_COMMIT: 5fc346839b5d0eef006ed8404392afb4dfae428d
-  # The release key's public half (the PASSBUNDLE_DESKTOP_UPDATE_KEY secret's),
-  # as the app pins it: a release is published only signed with it.
+  # The Ed25519 test release key's public half (the
+  # PASSBUNDLE_DESKTOP_UPDATE_KEY secret's), as builds from before the
+  # composite signature pin it: while that secret is there, each release also
+  # has manifest.json.sig, so those builds update to one that reads
+  # manifest.json.csig.
   UPDATE_PUBLIC_KEY: 5db5f4827dab67b3d7ef0726a202921728e5159ee70199d6e4ea059a1e72b0c5
+  # The composite test release key's public half (the
+  # PASSBUNDLE_DESKTOP_UPDATE_COMPOSITE_KEY secret's): RFC 10073's ML-DSA-87
+  # and ECDSA P-384 public key in base64, as the app pins it (PINNED_KEYS in
+  # core/src/updates/mod.rs; CI checks the two agree). A release is published
+  # only with manifest.json.csig signed with it. Empty until the owner makes
+  # the key (the meta repo's tools/release-signing/make-key.sh desktop-test,
+  # docs/cli.md, "Making the signing keys"): until then this workflow stops
+  # at sign and says so.
+  UPDATE_COMPOSITE_PUBLIC_KEY: ""
 
 jobs:
   plan:
@@ -128,7 +145,7 @@ jobs:
             echo
             echo "${changes:-- Maintenance}"
             echo
-            echo "Files: PassBundle-$VERSION-windows-x64.zip is the app, for 64-bit Windows 10 and 11. manifest.json names it, with its size and SHA-256, and manifest.json.sig is the manifest's signature. SHA256SUMS lists their SHA-256."
+            echo "Files: PassBundle-$VERSION-windows-x64.zip is the app, for 64-bit Windows 10 and 11. manifest.json names it, with its size and SHA-256, and manifest.json.csig is the manifest's signature (ML-DSA-87 and ECDSA P-384 together). SHA256SUMS lists their SHA-256."
             echo
             echo "A test build, not code-signed (there's no Windows certificate yet): its manifest is signed with PassBundle's Ed25519 test release key (public key ${UPDATE_PUBLIC_KEY}). Unzip it and move the PassBundle folder to %LOCALAPPDATA%\\Programs, then open passbundle.exe in it. The first time, SmartScreen may stop it: choose More info, then Run anyway. After that, PassBundle updates itself from these releases (Settings, Updates)."
           )
@@ -274,14 +291,31 @@ jobs:
             '{format: 1, app: "com.passbundle.app", tag: $tag, version: $version, commit: $commit, notes: $notes,
               files: [{name: $name, platform: "windows-x64", size: $size, sha256: $sha}]}' > dist/manifest.json
           cat dist/manifest.json
-      - name: The release key, from the repository's secrets
+      - name: The release keys, from the repository's secrets
         id: key
         env:
           UPDATE_KEY: ${{ secrets.PASSBUNDLE_DESKTOP_UPDATE_KEY }}
+          COMPOSITE_KEY: ${{ secrets.PASSBUNDLE_DESKTOP_UPDATE_COMPOSITE_KEY }}
         run: |
-          if [ -z "$UPDATE_KEY" ]; then
+          if [ -z "$UPDATE_KEY" ] && [ -z "$COMPOSITE_KEY" ]; then
             echo "::notice::No release key in this repository's secrets: the zip stays unsigned (the build's artifact), and nothing is published."
             echo "signed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Builds from this one read only manifest.json.csig: nothing is
+          # published that they couldn't check.
+          if [ -z "$COMPOSITE_KEY" ]; then
+            echo "::error::The composite update key isn't in this repository's secrets (PASSBUNDLE_DESKTOP_UPDATE_COMPOSITE_KEY), so nothing is published: builds from this one read only manifest.json.csig. The owner makes the key with the meta repo's tools/release-signing/make-key.sh desktop-test (docs/cli.md, \"Making the signing keys\"), which says how to set the secret."
+            exit 1
+          fi
+          if [ -z "$UPDATE_COMPOSITE_PUBLIC_KEY" ]; then
+            echo "::error::The composite update key is in the secrets, but no public key is pinned for it: put the public key make-key.sh printed in UPDATE_COMPOSITE_PUBLIC_KEY in windows-release.yml and linux-release.yml, and in PINNED_KEYS in core/src/updates/mod.rs."
+            exit 1
+          fi
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+          if [ -z "$UPDATE_KEY" ]; then
+            echo "::notice::No Ed25519 release key (PASSBUNDLE_DESKTOP_UPDATE_KEY): this release has manifest.json.csig only, which builds from before the composite signature can't check."
+            echo "ed25519=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           umask 077
@@ -292,9 +326,9 @@ jobs:
             echo "The secret isn't the release key the app pins ($public)." >&2
             exit 1
           fi
-          echo "signed=true" >> "$GITHUB_OUTPUT"
-      - name: Sign the manifest, and check the signature
-        if: steps.key.outputs.signed == 'true'
+          echo "ed25519=true" >> "$GITHUB_OUTPUT"
+      - name: Sign the manifest with the Ed25519 key, for builds from before the composite signature, and check it
+        if: steps.key.outputs.ed25519 == 'true'
         run: |
           { printf 'PassBundle desktop release v1\n'; cat dist/manifest.json; } > "$RUNNER_TEMP/signed"
           openssl pkeyutl -sign -inkey "$RUNNER_TEMP/update-key.pem" -rawin -in "$RUNNER_TEMP/signed" -out "$RUNNER_TEMP/signature"
@@ -305,7 +339,90 @@ jobs:
           openssl base64 -d -A -in dist/manifest.json.sig > "$RUNNER_TEMP/check"
           openssl pkeyutl -verify -pubin -keyform DER -inkey "$RUNNER_TEMP/public.der" -rawin \
             -in "$RUNNER_TEMP/signed" -sigfile "$RUNNER_TEMP/check"
-          (cd dist && sha256sum "PassBundle-$VERSION-windows-x64.zip" manifest.json manifest.json.sig > SHA256SUMS && cat SHA256SUMS)
+      # The composite signature (DESIGN.md in the meta repo, "Quantum-safe
+      # encryption", "Signatures"): Node's own crypto, from the pinned
+      # setup-node, and this file's own script, which CI runs on every commit
+      # with a throwaway key (ci.yml, release-signing): the runner's OpenSSL
+      # has no ML-DSA. ML-DSA-87 from its seed, with a context, is Node 24.8's.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: steps.key.outputs.signed == 'true'
+        with:
+          node-version: 24.21.0
+      - name: Sign the manifest with the composite update key, and check it
+        if: steps.key.outputs.signed == 'true'
+        env:
+          COMPOSITE_KEY: ${{ secrets.PASSBUNDLE_DESKTOP_UPDATE_COMPOSITE_KEY }}
+          PINNED: ${{ env.UPDATE_COMPOSITE_PUBLIC_KEY }}
+          CTX: PassBundle desktop release v2
+          MANIFEST: dist/manifest.json
+          OUT: dist/manifest.json.csig
+        run: |
+          node <<'SIGN'
+          // RFC 10073's composite signature (id-MLDSA87-ECDSA-P384-SHA512) of
+          // MANIFEST's exact bytes for CTX, with COMPOSITE_KEY (RFC 10073's
+          // private key in base64: ML-DSA-87's 32-byte seed, then P-384's
+          // ECPrivateKey, as the meta repo's tools/release-signing writes
+          // it), written to OUT in base64: only if the key is the one PINNED
+          // names, and only once both halves check with PINNED alone. Node's
+          // own crypto (OpenSSL). Nothing secret is printed.
+          const crypto = require("node:crypto");
+          const fs = require("node:fs");
+          const { COMPOSITE_KEY, PINNED, CTX, MANIFEST, OUT } = process.env;
+          const fail = (why) => {
+            console.error(why);
+            process.exit(1);
+          };
+          const LABEL = Buffer.from("COMPSIG-MLDSA87-ECDSA-P384-SHA512");
+          const MLDSA_SPKI = Buffer.from("30820a32300b060960864801650304031303820a2100", "hex");
+          const P384_SPKI = Buffer.from("3076301006072a8648ce3d020106052b81040022036200", "hex");
+          const key = Buffer.from((COMPOSITE_KEY || "").trim(), "base64");
+          let ml;
+          let ec;
+          try {
+            ml = crypto.createPrivateKey({ key: key.subarray(0, 32), format: "raw-seed", asymmetricKeyType: "ml-dsa-87" });
+            ec = crypto.createPrivateKey({ key: key.subarray(32), format: "der", type: "sec1" });
+          } catch {
+            fail("The secret isn't a composite private key (RFC 10073's, in base64).");
+          }
+          if (ec.asymmetricKeyDetails.namedCurve !== "secp384r1") {
+            fail("The secret's ECDSA key isn't on P-384.");
+          }
+          const tail = (k, n) => crypto.createPublicKey(k).export({ format: "der", type: "spki" }).subarray(-n);
+          if (Buffer.concat([tail(ml, 2592), tail(ec, 97)]).toString("base64") !== PINNED) {
+            fail("The secret isn't the composite key this workflow pins.");
+          }
+          const manifest = fs.readFileSync(MANIFEST);
+          const ctx = Buffer.from(CTX);
+          const m = Buffer.concat([
+            Buffer.from("CompositeAlgorithmSignatures2025"),
+            LABEL,
+            Buffer.from([ctx.length]),
+            ctx,
+            crypto.createHash("sha512").update(manifest).digest(),
+          ]);
+          const signature = Buffer.concat([
+            crypto.sign(null, m, { key: ml, context: LABEL }),
+            crypto.sign("sha384", m, { key: ec, dsaEncoding: "der" }),
+          ]);
+          // Checked as the apps check it: both halves, with the pinned public key alone.
+          const pinned = Buffer.from(PINNED, "base64");
+          const mlPublic = crypto.createPublicKey({ key: Buffer.concat([MLDSA_SPKI, pinned.subarray(0, 2592)]), format: "der", type: "spki" });
+          const ecPublic = crypto.createPublicKey({ key: Buffer.concat([P384_SPKI, pinned.subarray(2592)]), format: "der", type: "spki" });
+          if (
+            signature.length <= 4627 ||
+            signature.length > 4627 + 104 ||
+            !crypto.verify(null, m, { key: mlPublic, context: LABEL }, signature.subarray(0, 4627)) ||
+            !crypto.verify("sha384", m, { key: ecPublic, dsaEncoding: "der" }, signature.subarray(4627))
+          ) {
+            fail("The signature doesn't check with the pinned key.");
+          }
+          fs.writeFileSync(OUT, signature.toString("base64"));
+          console.log(`Signed ${MANIFEST} for "${CTX}": ${OUT}.`);
+          SIGN
+      - name: SHA256SUMS
+        if: steps.key.outputs.signed == 'true'
+        run: |
+          (cd dist && sha256sum "PassBundle-$VERSION-windows-x64.zip" manifest.json manifest.json.csig $(ls manifest.json.sig 2> /dev/null) > SHA256SUMS && cat SHA256SUMS)
           ls -l dist
       - name: Remove the key
         if: always()
@@ -352,5 +469,5 @@ jobs:
             --title "PassBundle $VERSION for Windows" \
             --notes-file "$RUNNER_TEMP/notes.md" \
             --latest=false \
-            "dist/PassBundle-$VERSION-windows-x64.zip" dist/manifest.json dist/manifest.json.sig dist/SHA256SUMS
+            "dist/PassBundle-$VERSION-windows-x64.zip" dist/manifest.json dist/manifest.json.csig $(ls dist/manifest.json.sig 2> /dev/null) dist/SHA256SUMS
           echo "Published https://github.com/$GITHUB_REPOSITORY/releases/tag/windows-v$VERSION" | tee -a "$GITHUB_STEP_SUMMARY"

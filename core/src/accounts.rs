@@ -833,7 +833,10 @@ impl Accounts {
     /// vault of its own, under a new id here, open, refused while a vault
     /// here is a copy of it (no "Keep both") or five accounts and vaults
     /// are here; otherwise in place of the vault here with that id, which
-    /// must be a copy of it, kept as a previous copy. Gives its id. The
+    /// must be a copy of it, under any master password, kept as a previous
+    /// copy and under a name of its own in its folder (D45); where it had
+    /// another master password, its PIN and biometric key go, as after a
+    /// new master password (`local_new_password`). Gives its id. The
     /// backup is let go once it's restored; a refusal or a failure keeps it,
     /// to try again. Either is refused first while this device doesn't allow
     /// local vaults (managed.rs). The vault restored is the one shown, and
@@ -880,7 +883,13 @@ impl Accounts {
                 .iter_mut()
                 .find(|vault| vault.id().as_str() == replace)
                 .ok_or(LocalError::Missing)?;
-            vault.replace_with(backup)?;
+            let replaced = vault.replace_with(backup);
+            // Under another master password, the biometric key opened the
+            // vault that was here: it goes, as after a new one.
+            if vault.take_stale_biometric() {
+                let _ = self.remove_local_biometric(replace);
+            }
+            replaced?;
             replace.to_owned()
         };
         self.restoring = None;

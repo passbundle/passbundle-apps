@@ -1544,6 +1544,50 @@ impl App {
         server.two_step_nudge(session).ok().flatten()
     }
 
+    /// Whether a sign-in with this account's passkeys asks the person first,
+    /// and where (passkey_ask_again.rs; the meta repo's DESIGN.md, "Asking
+    /// again before a passkey sign-in (D38)"), from the last sync: their own
+    /// setting, or an organization's. Their chosen sites are opened with the
+    /// user key while the vault is open; locked, they ask on every site.
+    pub fn passkey_ask_again(&self) -> crate::passkey_ask_again::AskAgain {
+        crate::passkey_ask_again::AskAgain::from_sync(
+            self.store.sync().as_deref(),
+            self.vault.as_ref().map(|vault| vault.user_key()),
+        )
+    }
+
+    /// Changes the person's own setting, `mode` ("off", "everySite", or
+    /// "chosenSites", with `sites` one per line, checked here and encrypted
+    /// with the user key), with their master password: checked on this
+    /// device first, then sent as the server's hash, never kept (DESIGN.md,
+    /// "Confirming sensitive changes"). Then a sync brings it back.
+    pub fn set_passkey_ask_again(&mut self, mode: &str, sites: &str, password: &str) -> Result<()> {
+        use crate::passkey_ask_again::{chosen_sites, seal_sites, Mode};
+        let mode =
+            Mode::parse(mode).ok_or(Error::Refused("Choose off, every site, or these sites."))?;
+        let vault = self.vault.as_ref().ok_or(Error::SignedOut)?;
+        let sealed = match mode {
+            Mode::ChosenSites => Some(seal_sites(
+                &chosen_sites(sites.lines()).map_err(Error::PasskeySites)?,
+                vault.user_key(),
+            )),
+            Mode::Off | Mode::EverySite => None,
+        };
+        // A wrong master password is said here, and never reaches the server.
+        self.check_master_password(password)?;
+        let email = self.account().ok_or(Error::SignedOut)?.1.to_owned();
+        let prelogin = self.settings.as_ref().ok_or(Error::SignedOut)?.prelogin();
+        let kdf = crate::kdf::Kdf::from_prelogin(&prelogin)?;
+        let hash = Zeroizing::new(
+            crate::kdf::MasterKey::derive(password, &email, &kdf)?.login_hash(password),
+        );
+        let (Some(server), Some(session)) = (&self.server, self.session.as_mut()) else {
+            return Err(Error::SignedOut);
+        };
+        server.set_passkey_ask_again(session, mode.as_str(), sealed.as_deref(), &hash)?;
+        self.sync()
+    }
+
     /// "Not now", to either nudge about two-step login: the server hides
     /// both for 90 days, on every device.
     pub fn dismiss_two_step_nudge(&mut self) -> Result<()> {

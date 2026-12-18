@@ -36,6 +36,7 @@ import 'core.dart';
 import 'icons.dart';
 import 'local_vault.dart';
 import 'own_health.dart';
+import 'passkey_ask_again.dart';
 import 'pin.dart';
 import 'plan.dart';
 import 'sign_in_requests.dart';
@@ -661,6 +662,10 @@ class _SettingsListState extends State<SettingsList> {
             email: email,
             touchIdOn: isMac && status?['status'] == 'setUp',
           ),
+        // Asking again before a passkey sign-in: the account's own setting,
+        // and what its organizations ask (meta DESIGN.md, "Asking again
+        // before a passkey sign-in (D38)").
+        if (!widget.local) const PasskeyAskAgainSettings(),
         // On a phone: who sees how many of this account's own passwords are
         // weak, reused, or exposed, as Health says it.
         if (seenByLine(seenBy) case final line?)

@@ -1,9 +1,9 @@
 //! Making an account (docs/core.md, "Making an account"), as upstream's apps
 //! make one, so it opens anywhere: the master key from the master password
-//! and the email (PBKDF2-SHA256, 600,000 iterations, upstream's default), a
-//! new user key sealed with the stretched master key, and a new RSA key pair
-//! with its private key under the user key. The server gets the login hash,
-//! never the password or a key that opens the vault.
+//! and the email (Argon2id at 64 MiB, 6 passes, 4 lanes: DESIGN.md, "Password
+//! KDFs"), a new user key sealed with the stretched master key, and a new RSA
+//! key pair with its private key under the user key. The server gets the
+//! login hash, never the password or a key that opens the vault.
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
@@ -13,9 +13,14 @@ use crate::crypto::{EncString, PrivateKey, SymmetricKey};
 use crate::error::{Error, Result};
 use crate::kdf::{normalize_email, Kdf, MasterKey};
 
-/// The key derivation a new account uses: upstream's default for new accounts.
-pub const KDF: Kdf = Kdf::Pbkdf2 {
-    iterations: 600_000,
+/// The key derivation a new account uses (DESIGN.md, "Password KDFs"):
+/// Argon2id at 64 MiB, 6 passes, 4 lanes, what a local vault writes. An
+/// account made before keeps its own settings: signing in and unlocking
+/// always go by the server's prelogin, never by this.
+pub const KDF: Kdf = Kdf::Argon2id {
+    iterations: 6,
+    memory_mib: 64,
+    parallelism: 4,
 };
 
 /// A new account, ready for the server: everything in it is safe to send.
@@ -36,7 +41,8 @@ pub struct NewAccount {
 
 impl NewAccount {
     /// A new account's keys for this email and master password, all new.
-    /// Slow: the master key's 600,000 iterations, and an RSA key pair.
+    /// Slow: the master key's Argon2id (64 MiB of memory, reserved first, so
+    /// a device without it says so), and an RSA key pair.
     pub fn make(
         email: &str,
         name: Option<&str>,
@@ -228,9 +234,10 @@ mod tests {
             PrivateKey::from_pkcs8_der(&account.private_key.decrypt(&user_key).unwrap()).unwrap();
         assert_eq!(private.public_key_der(), account.public_key);
         let body = account.finish_body("token");
-        assert_eq!(body["kdf"], 0);
-        assert_eq!(body["kdfIterations"], 600_000);
-        assert!(body["kdfMemory"].is_null());
+        assert_eq!(body["kdf"], 1);
+        assert_eq!(body["kdfIterations"], 6);
+        assert_eq!(body["kdfMemory"], 64);
+        assert_eq!(body["kdfParallelism"], 4);
         assert_eq!(body["emailVerificationToken"], "token");
         assert!(body["masterPasswordHint"].is_null());
     }
