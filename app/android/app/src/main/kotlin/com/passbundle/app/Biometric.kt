@@ -12,6 +12,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.security.keystore.StrongBoxUnavailableException
+import android.util.Log
 import java.io.File
 import java.security.GeneralSecurityException
 import java.security.KeyStore
@@ -35,8 +36,8 @@ import javax.crypto.spec.GCMParameterSpec
  *
  * For tests, debug builds have a stand-in for Android's prompt that says yes,
  * with a key that needs no biometrics, as the desktop agent's test
- * authenticator does; release builds refuse it. Real prompts are checked by
- * hand on real phones.
+ * authenticator does, and logs each time it's asked; release builds refuse
+ * it. Real prompts are checked by hand on real phones.
  */
 object Biometric {
     private const val ALIAS = "passbundle-biometric-"
@@ -192,7 +193,12 @@ object Biometric {
         cipher: Cipher,
         done: (Cipher?, String?) -> Unit,
     ) {
-        if (standIn) return done(cipher, null)
+        if (standIn) {
+            // Each time it's asked, for the tests that count them
+            // (tools/android-autofill-test.sh): debug builds only.
+            Log.d("PassBundle", "biometric stand-in asked: $title")
+            return done(cipher, null)
+        }
         val executor = activity.mainExecutor
         val builder =
             BiometricPrompt.Builder(activity)
