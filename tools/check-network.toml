@@ -22,11 +22,15 @@ why = "ureq is the core's HTTP library, used only in src/net.rs. rustls is its T
 
 ["core/src/net.rs"]
 uses = ["rustls", "std::net::IpAddr", "ureq"]
-why = "The core's one way out: every HTTP client it has, each with its purpose (the account's server, a website's asset links, GitHub's updates, and Have I Been Pwned's Pwned Passwords: api.pwnedpasswords.com, asked directly and never through the account's server, with only the first 5 characters of a new master password's SHA-1 hash, to know whether it's in a list of leaked passwords; pwned_passwords.rs), and their TLS (rustls's aws-lc-rs provider, which makes no connection of its own). It reads addresses to know which are this computer's, which never go through a proxy."
+why = "The core's one way out: every HTTP client it has, each with its purpose (the account's server, a website's asset links, GitHub's updates, a website's own icon for a local vault, from the website itself (site_icons.rs), and Have I Been Pwned's Pwned Passwords: api.pwnedpasswords.com, asked directly and never through the account's server, with only the first 5 characters of a new master password's SHA-1 hash, to know whether it's in a list of leaked passwords; pwned_passwords.rs), and their TLS (rustls's aws-lc-rs provider, which makes no connection of its own). It reads addresses to know which are this computer's, which never go through a proxy."
 
 ["core/src/net/tls_tests.rs"]
 uses = ["rustls (tests)", "std::net::TcpListener (tests)", "std::net::TcpStream (tests)"]
 why = "Tests of the clients' TLS: servers on 127.0.0.1 that each take one key agreement group, which the core's own clients connect to."
+
+["core/src/net/pretend.rs"]
+uses = ["std::net::IpAddr (tests)", "std::net::SocketAddr (tests)", "ureq (tests)"]
+why = "Only in the core's own tests: a pretend network for site icons' client, whose names are what a test says and which never connects, so a test sees which addresses a request would go to, with no lookup."
 
 ["core/src/net/recorder.rs"]
 uses = ["std::net::IpAddr", "ureq"]
@@ -45,6 +49,10 @@ why = "Single sign-on on computers: a listener on 127.0.0.1 for the browser's an
 ["core/src/matching.rs"]
 uses = ["std::net::IpAddr"]
 why = "Only reads IP addresses, to match websites."
+
+["core/src/site_icons.rs"]
+uses = ["std::net::IpAddr", "std::net::Ipv4Addr", "std::net::Ipv6Addr"]
+why = "Only reads IP addresses: a local vault asks a website for its icon only at public ones, by its host as written and by each address it's looked up as (src/net.rs checks those with this). Its requests go through src/net.rs."
 
 ["core/src/security_key/webauthn.rs"]
 uses = ["std::net::Ipv4Addr"]
@@ -110,6 +118,14 @@ why = "Tests: stand-ins for GitHub, on this computer."
 ["core/src/updates/tests.rs"]
 uses = ["tiny_http (tests)"]
 why = "Tests: a stand-in for GitHub, on this computer."
+
+["core/src/site_icons/tests.rs"]
+uses = ["std::net::TcpListener (tests)", "tiny_http (tests)"]
+why = "Tests: stand-ins for websites, one that takes a connection and never answers, and a port nothing listens on, all on this computer."
+
+["core/src/pictures/tests.rs"]
+uses = ["std::net::TcpListener (tests)"]
+why = "Tests: a port on this computer that an SVG points to, which drawing it must never reach."
 
 ["core/src/app.rs"]
 uses = ["tiny_http (tests)"]
@@ -202,6 +218,10 @@ why = "Tests on a phone: a server whose certificate must be refused, and what an
 ["app/test/sso_test.dart"]
 uses = ["HttpClient", "HttpServer"]
 why = "Tests: a stand-in for the server, and the browser's answer to the listener, on this computer."
+
+["app/test/vault_icons_test.dart"]
+uses = ["HttpServer"]
+why = "Tests: a stand-in website on this computer that a vault on this device asks for its icon, and a port an SVG points to, which must never be asked."
 
 ["app/android/autofilltest/src/main/kotlin/com/passbundle/autofilltest/WebSignInActivity.kt"]
 uses = ["WebView", "android.webkit"]

@@ -234,6 +234,7 @@ fn delete_for_good(vault: &mut LocalVault, id: &str, text: &str) {
         removed: vec![(id.to_owned(), crate::vault::now_iso8601())],
         emptied: Vec::new(),
         folders: Vec::new(),
+        icons: None,
     };
     vault.commit_for_tests(&change).unwrap();
 }
@@ -320,6 +321,7 @@ fn a_change_made_on_a_body_touches_only_what_it_names_and_refuses_what_isnt_what
         removed: vec![("old".into(), "2026-12-02T00:00:00.000Z".into())],
         emptied: Vec::new(),
         folders: Vec::new(),
+        icons: None,
     };
     assert_eq!(
         *folder.made_on(bare).unwrap(),

@@ -463,6 +463,27 @@ class Core {
   late final _restrictedKinds = _lib.lookupFunction<_Str1, _Str1>('pb_restricted_kinds');
   late final _icon = _lib.lookupFunction<_Str2, _Str2>('pb_icon');
   late final _testIcons = _lib.lookupFunction<_Str1, _Str1>('pb_test_icons');
+  late final _localIcons = _lib.lookupFunction<_Str1, _Str1>(
+    'pb_local_icons',
+  );
+  late final _setLocalIcons = _lib.lookupFunction<_Str2, _Str2>(
+    'pb_set_local_icons',
+  );
+  late final _localIconsDevice = _lib.lookupFunction<_Str0, _Str0>(
+    'pb_local_icons_device',
+  );
+  late final _setLocalIconsDevice = _lib.lookupFunction<_Str1, _Str1>(
+    'pb_set_local_icons_device',
+  );
+  late final _localIconsRefresh = _lib.lookupFunction<_Str1, _Str1>(
+    'pb_local_icons_refresh',
+  );
+  late final _iconPicture = _lib.lookupFunction<_Str1, _Str1>(
+    'pb_icon_picture',
+  );
+  late final _testSiteIcons = _lib.lookupFunction<_Str1, _Str1>(
+    'pb_test_site_icons',
+  );
   late final _keepGenerated = _lib.lookupFunction<_Str2, _Str2>('pb_keep_generated');
   late final _copyTyped = _lib.lookupFunction<_Str2, _Str2>('pb_copy_typed');
   late final _keepTyped = _lib.lookupFunction<_Str2, _Str2>('pb_keep_typed');
@@ -1394,7 +1415,8 @@ class Core {
 
   /// Asks the person for a file to attach (or, with [send], to send in a
   /// file Send; with [import], to import; with [restore], a local vault's
-  /// backup to restore), with the device's own picker: `{path, name}`,
+  /// backup to restore; with [picture], a picture for a login's icon), with
+  /// the device's own picker: `{path, name}`,
   /// `{tooLarge: true}` for one larger than [limit] bytes, or null when they
   /// chose none. A phone copies the file into the app's cache (docs/phones.md,
   /// "Attachments"), for [forgetPicked] to delete once it's uploaded; a
@@ -1405,12 +1427,14 @@ class Core {
     bool send = false,
     bool import = false,
     bool restore = false,
+    bool picture = false,
   }) async {
     final picked = await platform.invokeMethod<Map>('pickFile', {
       'limit': limit,
       if (send) 'send': true,
       if (import) 'import': true,
       if (restore) 'restore': true,
+      if (picture) 'picture': true,
     });
     return picked == null ? null : Map<String, dynamic>.from(picked);
   }
@@ -2114,12 +2138,11 @@ class Core {
   /// core keeps it in memory while the vault is open; it waits on the
   /// server the first time, on a background isolate. Asked of the login's
   /// own account's server ([id], or the one the screens show), never
-  /// another's.
+  /// another's. For a local vault, only what it keeps, while its own icon
+  /// setting is on: nothing is asked of anyone here ([localIconsRefresh]
+  /// asks each site itself).
   static Future<Uint8List?> icon(String host, [String? id]) async {
     final asked = id;
-    // A local vault's items show their letter: nothing is asked of anyone
-    // about its sites (choice 8).
-    if (isLocal(asked)) return null;
     final answer = await _background(
       (c, a) => c._with([
         asked ?? a,
@@ -2136,6 +2159,59 @@ class Core {
   void testIcons(Map<String, List<int>> icons) => _with([
     jsonEncode({for (final e in icons.entries) e.key: base64Encode(e.value)}),
   ], (p) => _answer(_testIcons(p[0])));
+
+  // A local vault's website icons (the meta repo's DESIGN.md, "Website
+  // icons for a local vault, and icons people pick (D44)"; icons.dart).
+
+  /// A local vault's own website icon setting, [id] or the one shown:
+  /// `{ok, setting, device, on}`: its own ("device", "on", or "off"), the
+  /// device's (true for on), and whether icons are on for it.
+  Map<String, dynamic> localIcons([String? id]) =>
+      _with([id ?? account], (p) => _answer(_localIcons(p[0])))
+          as Map<String, dynamic>;
+
+  /// Chooses a local vault's own setting: "device", "on", or "off".
+  /// `{ok, on}`, or the core's words.
+  Answer setLocalIcons(String setting, [String? id]) => Answer(
+    _with([
+          id ?? account,
+          setting,
+        ], (p) => _answer(_setLocalIcons(p[0], p[1])))
+        as Map<String, dynamic>,
+  );
+
+  /// The device's website icon setting, for the local vaults that use it:
+  /// off until the person turns it on.
+  bool localIconsDevice() =>
+      (_answer(_localIconsDevice()) as Map<String, dynamic>)['on'] == true;
+
+  Answer setLocalIconsDevice(bool on) => Answer(
+    _with([
+          jsonEncode({'on': on}),
+        ], (p) => _answer(_setLocalIconsDevice(p[0])))
+        as Map<String, dynamic>,
+  );
+
+  /// Asks each site in the local vault [id] that's due for its own icon,
+  /// while its setting is on, and keeps the answers in the vault in one
+  /// save: `{ok, asked, kept}`. On a background isolate: sites take time.
+  static Future<Answer> localIconsRefresh(String id) => _background(
+    (c, _) => c._with([id], (p) => c._answer(c._localIconsRefresh(p[0]))),
+  );
+
+  /// A picture from the person's files, at [path], made by the core into a
+  /// login's picked icon: `{ok, png}` (base64, a small square PNG), or the
+  /// words to show.
+  static Future<Answer> iconPicture(String path) => _background(
+    (c, _) => c._with([path], (p) => c._answer(c._iconPicture(p[0]))),
+  );
+
+  /// Website icons for tests, with a core built with its test hooks:
+  /// `{"here": true}` lets local vaults ask stand-in sites on this
+  /// computer, and `{"laterDays": n}` makes the icons' clock n days later.
+  @visibleForTesting
+  void testSiteIcons(Map<String, dynamic> given) =>
+      _with([jsonEncode(given)], (p) => _answer(_testSiteIcons(p[0])));
 
   /// Items given an expiration date (`expires`, "YYYY-MM-DD") and reminder
   /// days (`remind`, as `keykeeper.remind` holds them), by id, whenever a

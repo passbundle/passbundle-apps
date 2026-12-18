@@ -489,13 +489,16 @@ static void platform_call_cb(FlMethodChannel* channel, FlMethodCall* call,
     const gboolean sending = flag(call, "send");
     const gboolean importing = flag(call, "import");
     const gboolean restoring = flag(call, "restore");
+    const gboolean picture = flag(call, "picture");
     GtkFileChooserNative* dialog = gtk_file_chooser_native_new(
         restoring   ? "Choose a backup to restore"
         : importing ? "Choose a file to import"
         : sending   ? "Choose a file to send"
+        : picture   ? "Choose a picture"
                     : "Attach a file",
         self->window, GTK_FILE_CHOOSER_ACTION_OPEN,
-        restoring || importing || sending ? "Choose" : "Attach", "Cancel");
+        restoring || importing || sending || picture ? "Choose" : "Attach",
+        "Cancel");
     gtk_native_dialog_set_modal(GTK_NATIVE_DIALOG(dialog), TRUE);
     gtk_file_chooser_set_local_only(GTK_FILE_CHOOSER(dialog), TRUE);
     g_signal_connect(dialog, "response", G_CALLBACK(picked_cb),

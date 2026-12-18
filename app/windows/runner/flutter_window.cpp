@@ -132,8 +132,9 @@ bool FlagAt(const EncodableMap* arguments, const char* key) {
 }
 
 // Asks the person for a file to attach to an item, to send in a file Send
-// (`sending`), to import (`importing`; app/lib/transfer.dart), or a local
-// vault's backup to restore (`restoring`; app/lib/local_vault.dart), with
+// (`sending`), to import (`importing`; app/lib/transfer.dart), a local
+// vault's backup to restore (`restoring`; app/lib/local_vault.dart), or a
+// picture for a login's icon (`picture`; app/lib/picked_icons.dart), with
 // Windows' own picker (app/lib/attaching.dart): its path and name, or null
 // when they chose none. The core reads the file where it is, so nothing is
 // copied.
@@ -141,6 +142,7 @@ void PickFile(HWND owner,
               bool sending,
               bool importing,
               bool restoring,
+              bool picture,
               flutter::MethodResult<EncodableValue>& result) {
   IFileOpenDialog* dialog = nullptr;
   if (FAILED(::CoCreateInstance(CLSID_FileOpenDialog, nullptr,
@@ -156,9 +158,11 @@ void PickFile(HWND owner,
   dialog->SetTitle(restoring   ? L"Choose a backup to restore"
                    : importing ? L"Choose a file to import"
                    : sending   ? L"Choose a file to send"
+                   : picture   ? L"Choose a picture"
                                : L"Attach a file");
-  dialog->SetOkButtonLabel(restoring || importing || sending ? L"Choose"
-                                                             : L"Attach");
+  dialog->SetOkButtonLabel(restoring || importing || sending || picture
+                               ? L"Choose"
+                               : L"Attach");
   const HRESULT shown = dialog->Show(owner);
   std::string path;
   IShellItem* item = nullptr;
@@ -305,7 +309,7 @@ bool FlutterWindow::OnCreate() {
         if (call.method_name() == "pickFile") {
           PickFile(GetHandle(), FlagAt(arguments, "send"),
                    FlagAt(arguments, "import"), FlagAt(arguments, "restore"),
-                   *result);
+                   FlagAt(arguments, "picture"), *result);
         } else if (call.method_name() == "saveFile") {
           std::string name;
           if (arguments) {
