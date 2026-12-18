@@ -522,6 +522,10 @@ class Core {
   late final _importRead = _lib.lookupFunction<_Str4, _Str4>('pb_import_read');
   late final _importSave = _lib.lookupFunction<_Str2, _Str2>('pb_import_save');
   late final _importCancel = _lib.lookupFunction<_Str1, _Str1>('pb_import_cancel');
+  late final _importSort = _lib.lookupFunction<_Str1, _Str1>('pb_import_sort');
+  late final _importSaveSorted = _lib.lookupFunction<_Str2, _Str2>(
+    'pb_import_save_sorted',
+  );
   late final _list = _lib.lookupFunction<_Str2, _Str2>('pb_list');
   late final _item = _lib.lookupFunction<_Str2, _Str2>('pb_item');
   late final _reveal = _lib.lookupFunction<_Str3, _Str3>('pb_reveal');
@@ -2514,6 +2518,27 @@ class Core {
   static Future<Answer> importSave(String to) => _background(
     (c, a) => c._with([a, to], (p) => c._answer(c._importSave(p[0], p[1]))),
   );
+
+  /// Sorts the file read last for a work account (DESIGN.md in the meta
+  /// repo, "Work and personal", "Imports sort before saving"): `review`,
+  /// the items nothing said were work or personal, each with its `site`,
+  /// `username`, and `start`. Nothing is sent.
+  static Future<Answer> importSort() => _background(
+    (c, a) => c._with([a], (p) => c._answer(c._importSort(p[0]))),
+  );
+
+  /// Saves the file sorted last, with the review's [answers] in its order:
+  /// `toWork`, `toPersonal`, `personalEmail`, `notImported`, `skipped`,
+  /// `weak`, `reused`.
+  static Future<Answer> importSaveSorted(List<String?> answers) {
+    final list = jsonEncode(answers);
+    return _background(
+      (c, a) => c._with([
+        a,
+        list,
+      ], (p) => c._answer(c._importSaveSorted(p[0], p[1]))),
+    );
+  }
 
   /// Forgets the file read last, wiping what it held.
   void importCancel() => _with([account], (p) => _answer(_importCancel(p[0])));

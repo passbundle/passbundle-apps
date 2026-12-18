@@ -458,6 +458,87 @@ void main() {
   );
 
   testWidgets(
+    'in a work account with its own folder, the import sorts first and asks about what nothing sorted, before anything is saved',
+    (tester) async {
+      final dir = openSample(
+        policies: [
+          {
+            'organizationId': '8f9a7c1e-3b2d-4e5f-9a8b-7c6d5e4f3a2b',
+            'type': 5,
+            'enabled': true,
+          },
+        ],
+      );
+      // A member of Contoso, whom the policy binds, with its shared folder
+      // as their own (DESIGN.md in the meta repo, "Work and personal").
+      final syncFile = Directory('$dir/accounts')
+          .listSync()
+          .whereType<Directory>()
+          .map((d) => File('${d.path}/sync.json'))
+          .firstWhere((f) => f.existsSync());
+      final sync = jsonDecode(syncFile.readAsStringSync()) as Map;
+      final memberships = (sync['profile'] as Map)['organizations'] as List;
+      (memberships.first as Map)['type'] = 2;
+      final folder = (sync['collections'] as List).first as Map;
+      folder['type'] = 1;
+      folder['defaultUserCollectionEmail'] = null;
+      syncFile.writeAsStringSync(jsonEncode(sync));
+      Dialogs(tester).picks.add(
+        fileToPick(
+          'export.json',
+          jsonEncode({
+            'encrypted': false,
+            'folders': [],
+            'items': [
+              {
+                'type': 1,
+                'name': 'Made-up login',
+                'login': {'username': 'ana', 'password': 'made-up-password'},
+              },
+            ],
+          }),
+        ),
+      );
+      await unlockHere(tester);
+      await tester.tap(await menuEntry(tester, 'Import'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('import-choose-file')));
+      await pumpUntil(tester, find.byKey(const ValueKey('import-go')));
+      // Sorting is offered, and chosen.
+      expect(find.byKey(const ValueKey('import-to-sorted')), findsOneWidget);
+      expect(
+        tester
+            .widget<RadioGroup<String>>(find.byType(RadioGroup<String>))
+            .groupValue,
+        'sorted',
+      );
+      expect(
+        find.text(
+          'Work logins go to My items in Contoso, personal ones to your personal account, and PassBundle asks about the rest.',
+        ),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const ValueKey('import-go')));
+      // Nothing says whether the login is work or personal: it's asked
+      // about, starting at Skip, with no Personal (no personal account
+      // here).
+      await pumpUntil(tester, find.text('Work or personal?'));
+      expect(find.text('Made-up login'), findsOneWidget);
+      expect(find.text('ana'), findsOneWidget);
+      final choices = find.byKey(const ValueKey('import-review-0'));
+      expect(
+        tester.widget<SegmentedButton<String>>(choices).selected,
+        {'skip'},
+      );
+      expect(
+        find.descendant(of: choices, matching: find.text('Personal')),
+        findsNothing,
+      );
+      expect(find.byKey(const ValueKey('import-review-go')), findsOneWidget);
+    },
+  );
+
+  testWidgets(
     'LastPass\'s CSV: its steps, its cards in secure notes, and what came in before anything is saved',
     (tester) async {
       final standIn = await signIn(tester);

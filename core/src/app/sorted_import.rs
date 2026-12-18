@@ -21,14 +21,12 @@ use serde_json::Value;
 #[cfg(not(phone))]
 use zeroize::Zeroizing;
 
-use super::App;
-#[cfg(not(phone))]
+use super::{App, Destination};
 use crate::error::{Error, Result};
-use crate::import_sort::Place;
+use crate::import_sort::{Place, Sorted};
 
 /// An import into a work account whose own folder isn't there yet: nothing
 /// is read, and nothing is sent. The screens name the organization.
-#[cfg(not(phone))]
 pub(crate) const OWN_FOLDER_NOT_READY: Error = Error::Refused(
     "your folder in your organization isn't ready yet. It's made the next time an owner or admin has PassBundle open. Try again later",
 );
@@ -36,7 +34,14 @@ pub(crate) const OWN_FOLDER_NOT_READY: Error = Error::Refused(
 #[cfg(not(phone))]
 const NOTHING_SORTED: Error = Error::Refused("choose the profiles to import first");
 
-#[cfg(not(phone))]
+const FILE_NOT_SORTED: Error = Error::Refused("choose a file to import first");
+
+/// A file import that was sent in part already keeps going where it was
+/// going: what arrived is kept by its place in the file.
+const SENT_ALREADY: Error = Error::Refused(
+    "part of this file was imported already. Import it again into the same place, or choose the file again",
+);
+
 const DOESNT_SORT: Error =
     Error::Refused("this account's imports go to Personal, so there's nothing to sort");
 
@@ -73,6 +78,40 @@ pub(crate) struct SavedLogins {
     /// Each new login's password and username, for the weak and reused
     /// counts, wiped when this goes.
     pub judged: Vec<(Zeroizing<String>, String)>,
+}
+
+/// A file import into a work account, sorted (app/transfer.rs reads it).
+pub(crate) struct FileSort {
+    organization: String,
+    own_folder: String,
+    /// Before the review's answers: what the classifier said about each
+    /// item, by its place. None once the file is split.
+    sorted: Option<Vec<Sorted>>,
+    /// After: the personal account's part, until it's saved.
+    personal: Option<crate::import::Parsed>,
+    to_work: usize,
+    not_imported: usize,
+    skipped: usize,
+    weak: usize,
+    reused: usize,
+}
+
+/// What a sorted file import came to, for the last screen. Nothing secret.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SortedFileImport {
+    pub organization: String,
+    /// Items that went to the person's own folder.
+    pub to_work: usize,
+    /// Items that went to the personal account on this device, by email.
+    pub to_personal: usize,
+    pub personal_email: Option<String>,
+    /// Personal items left out: no personal account was unlocked here.
+    pub not_imported: usize,
+    /// Left out by the person, on the review.
+    pub skipped: usize,
+    pub weak: usize,
+    pub reused: usize,
+    pub synced: bool,
 }
 
 /// A browser import read and sorted, waiting for the review's answers.
@@ -189,23 +228,220 @@ impl App {
     }
 
     /// Unlocked, with a session: an import can save here.
-    #[cfg(not(phone))]
     fn can_save(&self) -> bool {
         self.vault.is_some() && self.server.is_some() && self.session.is_some()
     }
 
-    /// Marks the items an import sent, found by their encrypted names in
-    /// the sync kept since, as sorted, on this account's own server
+    /// Marks these items as sorted, on this account's own server
     /// (sorted.rs). A server without it leaves them as they are.
-    #[cfg(not(phone))]
-    fn mark_sorted(&mut self, names: &HashSet<String>) {
-        let ids = crate::sorted::ids_sent(self.store.sync().as_deref(), names);
+    fn mark(&mut self, ids: &[String]) {
         if ids.is_empty() {
             return;
         }
         if let (Some(server), Some(session)) = (&self.server, self.session.as_mut()) {
-            crate::sorted::mark(server, session, &ids);
+            crate::sorted::mark(server, session, ids);
         }
+    }
+
+    /// Marks the items an import sent, found by their encrypted names in
+    /// the sync kept since, as sorted.
+    #[cfg(not(phone))]
+    fn mark_sorted(&mut self, names: &HashSet<String>) {
+        let ids = crate::sorted::ids_sent(self.store.sync().as_deref(), names);
+        self.mark(&ids);
+    }
+
+    /// Sorts the file read last (`read_import`) for this work account: each
+    /// item to Work, to Personal (with `personal`, what the personal account
+    /// unlocked on this device knows), or to the review, which this
+    /// answers, as the browser import sorts (a card or a note, with no
+    /// username or website, is asked about). Nothing is sent. Refused when
+    /// the person's own folder isn't made yet.
+    pub fn sort_pending_import(
+        &mut self,
+        personal: Option<&crate::work_or_personal::PersonalSide>,
+    ) -> Result<Vec<ReviewRow>> {
+        self.pending_file_sort = None;
+        let pending = self.pending_import.as_ref().ok_or(FILE_NOT_SORTED)?;
+        if pending.sending.requests > 0 {
+            return Err(SENT_ALREADY);
+        }
+        let sorting = self.import_sorting().ok_or(DOESNT_SORT)?;
+        let own_folder = sorting.own_folder.clone().ok_or(OWN_FOLDER_NOT_READY)?;
+        let vault = self.vault.as_ref().ok_or(Error::SignedOut)?;
+        let work_side = vault.work_side();
+        let mut rows = Vec::new();
+        let sorted: Vec<Sorted> = pending
+            .items
+            .iter()
+            .map(|item| {
+                let uris: Vec<&str> = item.uris.iter().map(|(u, _)| u.as_str()).collect();
+                let sorted =
+                    crate::import_sort::sort(item.username.as_deref(), &uris, &work_side, personal);
+                if let Sorted::Review(start) = sorted {
+                    rows.push(ReviewRow {
+                        site: uris
+                            .first()
+                            .map(|u| crate::import_sort::site_of(u))
+                            .unwrap_or_else(|| item.name.clone()),
+                        username: item.username.clone().unwrap_or_default(),
+                        start,
+                    });
+                }
+                sorted
+            })
+            .collect();
+        self.pending_file_sort = Some(FileSort {
+            organization: sorting.organization,
+            own_folder,
+            sorted: Some(sorted),
+            personal: None,
+            to_work: 0,
+            not_imported: 0,
+            skipped: 0,
+            weak: 0,
+            reused: 0,
+        });
+        Ok(rows)
+    }
+
+    /// Saves the file sorted last (`sort_pending_import`), with the
+    /// review's answers in its order (None leaves a row where it started):
+    /// Work to the person's own folder, under the organization's key;
+    /// Personal to `personal`, the personal account on this device, when
+    /// it's unlocked, into its Personal with the file's folders, else
+    /// counted, not imported; Skip nowhere. Each part is saved as any import
+    /// is, never twice (import/sending.rs), then marked sorted on its own
+    /// account's server. When a part fails, what's left of it waits here:
+    /// saving again goes on from there, without sorting again.
+    pub fn save_sorted_import(
+        &mut self,
+        answers: &[Option<Place>],
+        personal: Option<&mut App>,
+    ) -> Result<SortedFileImport> {
+        let mut personal = personal.filter(|p| p.can_save());
+        let mut sort = self.pending_file_sort.take().ok_or(FILE_NOT_SORTED)?;
+        if let Some(sorted) = sort.sorted.take() {
+            let pending = self.pending_import.as_mut().ok_or(FILE_NOT_SORTED)?;
+            let starts: Vec<Place> = sorted
+                .iter()
+                .filter_map(|s| match s {
+                    Sorted::Review(start) => Some(*start),
+                    Sorted::Goes(_) => None,
+                })
+                .collect();
+            let mut answered =
+                crate::import_sort::answered(&starts, answers, personal.is_some()).into_iter();
+            let places: Vec<Place> = sorted
+                .iter()
+                .map(|s| match s {
+                    Sorted::Goes(place) => *place,
+                    Sorted::Review(_) => answered.next().unwrap_or(Place::Skip),
+                })
+                .collect();
+            let here = personal.is_some();
+            let judged: Vec<(&str, &str)> = pending
+                .items
+                .iter()
+                .zip(&places)
+                .filter(|(item, place)| {
+                    item.kind == 1
+                        && (**place == Place::Work || (**place == Place::Personal && here))
+                })
+                .filter_map(|(item, _)| {
+                    Some((
+                        item.password.as_deref()?.as_str(),
+                        item.username.as_deref().unwrap_or(""),
+                    ))
+                })
+                .collect();
+            (sort.weak, sort.reused) = crate::import_sort::weak_and_reused(&judged);
+            let to_personal: Vec<usize> = (0..places.len())
+                .filter(|at| places[*at] == Place::Personal)
+                .collect();
+            let part = pending.take_items(&to_personal);
+            // What's left is Work and Skip, in order.
+            let rest: Vec<Place> = places
+                .into_iter()
+                .filter(|p| *p != Place::Personal)
+                .collect();
+            let to_skip: Vec<usize> = (0..rest.len())
+                .filter(|at| rest[*at] == Place::Skip)
+                .collect();
+            sort.skipped = pending.take_items(&to_skip).items.len();
+            sort.to_work = pending.items.len();
+            if here {
+                sort.personal = Some(part);
+            } else {
+                sort.not_imported = part.items.len();
+            }
+        }
+        // The work part first, into the person's own folder.
+        let work_left = self
+            .pending_import
+            .as_ref()
+            .is_some_and(|p| p.saved < p.items.len());
+        let mut synced = true;
+        if work_left {
+            let before = crate::sorted::ids(self.store.sync().as_deref());
+            let own_folder = sort.own_folder.clone();
+            match self.save_import(&Destination::SharedFolder(own_folder.clone())) {
+                Ok(saved) => synced &= saved.synced,
+                Err(why) => {
+                    self.pending_file_sort = Some(sort);
+                    return Err(why);
+                }
+            }
+            let new = crate::sorted::ids_new(self.store.sync().as_deref(), &before, |c| {
+                c["collectionIds"]
+                    .as_array()
+                    .is_some_and(|ids| ids.iter().any(|id| *id == own_folder.as_str()))
+            });
+            self.mark(&new);
+        } else {
+            self.pending_import = None;
+        }
+        // Then the personal part, in the personal account's own Personal.
+        let mut to_personal = 0;
+        let personal_email = personal
+            .as_ref()
+            .and_then(|p| p.vault.as_ref().map(|v| v.email.clone()));
+        if let Some(part) = sort.personal.take() {
+            match personal.as_deref_mut() {
+                Some(p) => {
+                    let before = crate::sorted::ids(p.store.sync().as_deref());
+                    p.pending_import = Some(part);
+                    match p.save_import(&Destination::Personal) {
+                        Ok(saved) => {
+                            to_personal = saved.added;
+                            synced &= saved.synced;
+                        }
+                        Err(why) => {
+                            // What's left waits here, to go on from.
+                            sort.personal = p.pending_import.take();
+                            self.pending_file_sort = Some(sort);
+                            return Err(why);
+                        }
+                    }
+                    let new = crate::sorted::ids_new(p.store.sync().as_deref(), &before, |c| {
+                        c["organizationId"].is_null()
+                    });
+                    p.mark(&new);
+                }
+                None => sort.not_imported += part.items.len(),
+            }
+        }
+        Ok(SortedFileImport {
+            organization: sort.organization,
+            to_work: sort.to_work,
+            to_personal,
+            personal_email,
+            not_imported: sort.not_imported,
+            skipped: sort.skipped,
+            weak: sort.weak,
+            reused: sort.reused,
+            synced,
+        })
     }
 
     /// Reads the browser profiles the person chose, and no others, and sorts

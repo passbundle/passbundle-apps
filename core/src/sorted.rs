@@ -35,6 +35,41 @@ pub fn ids_sent(sync: Option<&str>, names: &HashSet<String>) -> Vec<String> {
         .collect()
 }
 
+/// Every item's id in a sync, as kept.
+pub fn ids(sync: Option<&str>) -> HashSet<String> {
+    let Some(sync) = sync.and_then(|s| serde_json::from_str::<Value>(s).ok()) else {
+        return HashSet::new();
+    };
+    sync["ciphers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| c["id"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// The items in a sync that weren't in `before`, of those `here` says are
+/// where an import put them: what a file import saved (it keeps its own
+/// record of what arrived, by place, not by id).
+pub fn ids_new(
+    sync: Option<&str>,
+    before: &HashSet<String>,
+    here: impl Fn(&Value) -> bool,
+) -> Vec<String> {
+    let Some(sync) = sync.and_then(|s| serde_json::from_str::<Value>(s).ok()) else {
+        return Vec::new();
+    };
+    sync["ciphers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|c| here(c))
+        .filter_map(|c| c["id"].as_str())
+        .filter(|id| !before.contains(*id))
+        .map(str::to_owned)
+        .collect()
+}
+
 /// The encrypted names of items as an import sends them.
 pub fn names_of(ciphers: &[Value]) -> impl Iterator<Item = String> + '_ {
     ciphers
@@ -70,6 +105,25 @@ mod tests {
         assert!(ids_sent(Some(sync.as_str()), &HashSet::new()).is_empty());
         assert!(ids_sent(None, &names).is_empty());
         assert!(ids_sent(Some("not json"), &names).is_empty());
+    }
+
+    #[test]
+    fn finds_the_items_an_import_added_where_it_put_them() {
+        let sync = |ids: &[(&str, Option<&str>)]| {
+            serde_json::json!({
+                "ciphers": ids
+                    .iter()
+                    .map(|(id, org)| serde_json::json!({ "id": id, "organizationId": org }))
+                    .collect::<Vec<_>>()
+            })
+            .to_string()
+        };
+        let before = ids(Some(sync(&[("a", None), ("b", Some("o"))]).as_str()));
+        assert_eq!(before.len(), 2);
+        let after = sync(&[("a", None), ("b", Some("o")), ("c", None), ("d", Some("o"))]);
+        let personal = |c: &Value| c["organizationId"].is_null();
+        assert_eq!(ids_new(Some(after.as_str()), &before, personal), vec!["c"]);
+        assert!(ids_new(None, &before, personal).is_empty());
     }
 
     #[test]

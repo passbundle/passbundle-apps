@@ -3577,6 +3577,89 @@ pub unsafe extern "C" fn pb_import_save(account: *const c_char, to: *const c_cha
     })
 }
 
+/// Sorts the file read last (`pb_import_read`) for a work account, before
+/// anything is saved (meta repo DESIGN.md, "Work and personal", "Imports
+/// sort before saving"; `pb_import_sorting` says when): `{ok, review:
+/// [{site, username, start}]}`, the items nothing said were work or
+/// personal, each starting at "work" or "skip". `pb_import_save_sorted`
+/// saves it with the person's answers.
+///
+/// # Safety
+/// `account` is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_import_sort(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_accounts(|accounts| {
+        if accounts.is_local(&account) {
+            return NotLocal::NotYet.refused();
+        }
+        // What the personal account on this device knows, while it's
+        // unlocked: only for sorting here, never sent.
+        let personal = accounts
+            .personal_beside(&account)
+            .and_then(|id| accounts.get(id))
+            .and_then(App::import_personal_side);
+        let Some(app) = accounts.app(&account) else {
+            return failed(Error::SignedOut);
+        };
+        match app.sort_pending_import(personal.as_ref()) {
+            Ok(rows) => json!({
+                "ok": true,
+                "review": rows.iter().map(|r| json!({
+                    "site": r.site,
+                    "username": r.username,
+                    "start": r.start.key(),
+                })).collect::<Vec<_>>(),
+            }),
+            Err(e) => failed(e),
+        }
+    })
+}
+
+/// Saves the file sorted last, with the review's answers: `answers` as
+/// `pb_browser_import_finish` takes them. Work goes to the person's own
+/// folder, Personal to the personal account on this device when it's
+/// unlocked (else counted, not imported). `{ok, organization, toWork,
+/// toPersonal, personalEmail, notImported, skipped, weak, reused, synced}`.
+/// When a part fails, saving again goes on from what's left.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_import_save_sorted(
+    account: *const c_char,
+    answers: *const c_char,
+) -> *mut c_char {
+    let account = text(account);
+    let answers = crate::import_sort::answers_from(
+        &serde_json::from_str::<Value>(&text(answers)).unwrap_or(Value::Null),
+    );
+    with_accounts_waiting(|accounts| {
+        if accounts.is_local(&account) {
+            return NotLocal::NotYet.refused();
+        }
+        let personal = accounts.personal_beside(&account).map(str::to_owned);
+        let Some((app, personal)) = accounts.import_pair(&account, personal.as_deref()) else {
+            return failed(Error::SignedOut);
+        };
+        match app.save_sorted_import(&answers, personal) {
+            Ok(done) => json!({
+                "ok": true,
+                "organization": done.organization,
+                "toWork": done.to_work,
+                "toPersonal": done.to_personal,
+                "personalEmail": done.personal_email,
+                "notImported": done.not_imported,
+                "skipped": done.skipped,
+                "weak": done.weak,
+                "reused": done.reused,
+                "synced": done.synced,
+            }),
+            Err(e) => failed(e),
+        }
+    })
+}
+
 /// Gives up the file read last, wiping what it held: `{ok}`.
 ///
 /// # Safety

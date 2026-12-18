@@ -50,7 +50,7 @@ pub use sends::SavedSend;
 mod sorted_import;
 #[cfg(not(phone))]
 pub use sorted_import::SortedImported;
-pub use sorted_import::{ReviewRow, Sorting as ImportSorting};
+pub use sorted_import::{ReviewRow, SortedFileImport, Sorting as ImportSorting};
 mod transfer;
 pub(crate) use transfer::CONFIRM_FIRST;
 pub use transfer::{Destination, Exported, ImportRead, ImportSaved, EXPORT_CONFIRMATION_LASTS};
@@ -305,6 +305,10 @@ pub struct App {
     /// when it's saved or given up, or the vault locks.
     #[cfg(not(phone))]
     pending_sort: Option<sorted_import::PendingSort>,
+    /// The file read last, sorted for a work account (app/sorted_import.rs):
+    /// what goes where, and the personal account's part until it's saved.
+    /// Forgotten with the file, and when the vault locks.
+    pending_file_sort: Option<sorted_import::FileSort>,
     /// This unlock (or sign-in) had its try at account recovery
     /// (app/recovery.rs): one per unlock, whatever happened. Forgotten when
     /// the vault locks, and at each sign-in.
@@ -457,6 +461,7 @@ impl App {
             pending_import: None,
             #[cfg(not(phone))]
             pending_sort: None,
+            pending_file_sort: None,
             recovery_tried: false,
         }
     }
@@ -1926,6 +1931,7 @@ impl App {
         {
             self.pending_sort = None;
         }
+        self.pending_file_sort = None;
         self.recovery_tried = false;
     }
 

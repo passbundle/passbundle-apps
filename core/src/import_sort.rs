@@ -83,6 +83,15 @@ pub fn sort(
     }
 }
 
+/// A website as the review shows it: its host without "www.", or the
+/// address as it is when it isn't a website (an Android app's).
+pub fn site_of(uri: &str) -> String {
+    match crate::work_or_personal::website_host(uri) {
+        Some(host) => crate::work_or_personal::bare_host(&host).to_owned(),
+        None => uri.trim().to_owned(),
+    }
+}
+
 /// Each review row's place: the person's answer, or where it started when
 /// they left it. Personal, with no personal account to put it in, is Skip:
 /// the review doesn't offer it then.
