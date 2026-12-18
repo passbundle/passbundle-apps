@@ -290,8 +290,7 @@ object Roles {
         }
 
         /** It says it takes 8 characters or fewer. */
-        private val shortBox: Boolean
-            get() = (field.maxLength ?: field.html["maxlength"]?.trim()?.toIntOrNull())?.let { it in 1..8 } ?: false
+        private val shortBox = (field.maxLength ?: html["maxlength"]?.trim()?.toIntOrNull())?.let { it in 1..8 } ?: false
 
         /** The card part its words say, if any. */
         val cardWords: Role? by lazy(LazyThreadSafetyMode.NONE) { if (says(NOT_CARDS)) null else cardRole() }
