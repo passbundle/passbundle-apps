@@ -1089,6 +1089,10 @@ pub struct ItemDraft {
     /// None keeps what the item (or the version restored) does, and a new
     /// item doesn't ask.
     pub reprompt: Option<bool>,
+    /// The editor's "Icon" (picked_icon.rs), for a login: Some(None) takes
+    /// its picked icon away, Some(Some) gives it one in the field's own
+    /// form, and None keeps what the item has.
+    pub icon: Option<Option<crate::picked_icon::PickedIcon>>,
 }
 
 /// An item's expiration date and when it reminds, as the editor sets them:
@@ -1165,6 +1169,7 @@ impl ItemDraft {
             new_template: None,
             expiration: None,
             reprompt: None,
+            icon: None,
         }
     }
 }
@@ -1971,9 +1976,16 @@ impl Vault {
             }),
             (None, set) => set.clone(),
         };
+        // A login's picked icon, when the editor sets or takes it away: only
+        // a login has one, so for anything else the editor's is ignored.
+        let icon = draft
+            .icon
+            .as_ref()
+            .filter(|_| draft.kind() == ItemKind::Login);
         let replaced = |field: &Field| {
-            expiration.is_some()
-                && (field.name == EXPIRES_FIELD || field.name == crate::expiration::REMIND_FIELD)
+            (expiration.is_some()
+                && (field.name == EXPIRES_FIELD || field.name == crate::expiration::REMIND_FIELD))
+                || (icon.is_some() && field.name == crate::picked_icon::FIELD)
         };
         // The editor's kinds for the fields go into the item's definition, if
         // it's a custom template, or else its template's marker; the rest of
@@ -2017,6 +2029,15 @@ impl Vault {
                 "name": enc(name),
                 "value": enc(&value),
                 "type": 0,
+                "linkedId": null,
+            }));
+        }
+        // And the picked icon, hidden, in exactly its own form.
+        if let Some(Some(icon)) = icon {
+            fields.push(json!({
+                "name": enc(crate::picked_icon::FIELD),
+                "value": enc(&icon.text()),
+                "type": 1,
                 "linkedId": null,
             }));
         }

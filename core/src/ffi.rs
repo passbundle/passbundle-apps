@@ -756,6 +756,9 @@ fn summary(vault: &Vault, item: &Item) -> Value {
         "website": item.uris.first(),
         // The host its tile's icon is for (icons.rs), for a login.
         "iconHost": (item.kind == ItemKind::Login).then(|| item.uris.first().and_then(|u| crate::icons::host_of(u))).flatten(),
+        // A login's picked icon (picked_icon.rs), which wins over its
+        // website's: `{symbol, tone}` or `{png}` (base64), or null.
+        "picked": crate::picked_icon::PickedIcon::of(item).map(|icon| icon.view()),
         "favorite": item.favorite,
         // In the Archive: out of the lists, search, and filling.
         "archived": item.archived,
@@ -3570,11 +3573,21 @@ pub unsafe extern "C" fn pb_set_screenshots(screenshots: *const c_char) -> *mut 
 pub unsafe extern "C" fn pb_icon(account: *const c_char, host: *const c_char) -> *mut c_char {
     use base64::{engine::general_purpose::STANDARD, Engine};
     let (account, host) = (text(account), text(host));
-    // A local vault's items show their letter, never an icon (DESIGN.md in
-    // the meta repo, choice 8): it has no server to ask, and nobody else is
-    // asked which sites are in it.
+    // A local vault's: only what it keeps, while its icon setting is on
+    // (DESIGN.md in the meta repo, "Website icons for a local vault, and
+    // icons people pick (D44)"). Nothing is fetched here: the vault asks
+    // each site itself, as it opens (`pb_local_icons_refresh`).
     if is_local(&account) {
-        return out(json!({ "ok": true, "icon": null }));
+        let icon = accounts_value(|accounts| {
+            let on = accounts.local_icons_on(&account);
+            match accounts.local(&account) {
+                Some(vault) if on => {
+                    json!(vault.kept_site_icon(&host).map(|png| STANDARD.encode(png)))
+                }
+                _ => Value::Null,
+            }
+        });
+        return out(json!({ "ok": true, "icon": icon }));
     }
     // Only a host name the core would make.
     if crate::icons::host_of(&format!("https://{host}")).as_deref() != Some(host.as_str()) {
@@ -3642,6 +3655,168 @@ pub unsafe extern "C" fn pb_test_icons(icons: *const c_char) -> *mut c_char {
     *TEST_ICONS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = decoded;
+    out(json!({ "ok": true }))
+}
+
+/// A local vault's website icon setting (DESIGN.md in the meta repo,
+/// "Website icons for a local vault, and icons people pick (D44)"):
+/// `{ok, setting, device, on}`: its own ("device", "on", or "off"), the
+/// device's (true for on), and whether icons are on for it.
+///
+/// # Safety
+/// `id` is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_local_icons(id: *const c_char) -> *mut c_char {
+    let id = text(id);
+    with_accounts(|accounts| {
+        let device = accounts.local_icons().on;
+        let on = accounts.local_icons_on(&id);
+        match accounts.local(&id) {
+            Some(vault) => json!({
+                "ok": true,
+                "setting": vault.icon_setting().name(),
+                "device": device,
+                "on": on,
+            }),
+            None => json!({ "ok": false, "error": "That vault isn't on this device." }),
+        }
+    })
+}
+
+/// Chooses a local vault's own website icon setting: "device", "on", or
+/// "off". `{ok, on}`: whether icons are on for it now. It's in the vault's
+/// folder, not its file, so it changes where local vaults are read-only too.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_set_local_icons(
+    id: *const c_char,
+    setting: *const c_char,
+) -> *mut c_char {
+    let (id, setting) = (text(id), text(setting));
+    let Some(setting) = crate::local::IconSetting::parse(&setting) else {
+        return out(failed(Error::Refused("that isn't a website icon setting")));
+    };
+    with_accounts(|accounts| {
+        let chosen = match accounts.local(&id) {
+            Some(vault) => vault.set_icon_setting(setting),
+            None => return json!({ "ok": false, "error": "That vault isn't on this device." }),
+        };
+        match chosen {
+            Ok(()) => json!({ "ok": true, "on": accounts.local_icons_on(&id) }),
+            Err(e) => local_failed(e),
+        }
+    })
+}
+
+/// The device's website icon setting, for the local vaults that use it:
+/// `{on}`, off until the person turns it on.
+#[no_mangle]
+pub extern "C" fn pb_local_icons_device() -> *mut c_char {
+    with_accounts(|accounts| json!(accounts.local_icons()))
+}
+
+/// Sets the device's website icon setting for local vaults: `{on}`.
+///
+/// # Safety
+/// `icons` is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_set_local_icons_device(icons: *const c_char) -> *mut c_char {
+    let icons = serde_json::from_str::<crate::store::LocalIcons>(&text(icons));
+    with_accounts(|accounts| match icons {
+        Ok(icons) => done(accounts.set_local_icons(icons)),
+        Err(_) => failed(Error::Damaged("that choice")),
+    })
+}
+
+/// Asks each site in a local vault that's due for its own icon, while the
+/// vault's icon setting is on (site_icons.rs), and keeps what they answered
+/// in the vault, in one save: `{ok, asked, kept}`. Nothing is asked with it
+/// off, while it's locked, or where local vaults can't change. The sites
+/// are asked without holding the app, four at a time, on a thread of the
+/// core's own; what they answered is kept only if the vault is still open
+/// as it was.
+///
+/// # Safety
+/// `id` is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_local_icons_refresh(id: *const c_char) -> *mut c_char {
+    let id = text(id);
+    out(waiting(|| {
+        let mut due = None;
+        let asked = accounts_value(|accounts| {
+            let on = accounts.local_icons_on(&id);
+            match accounts.local(&id) {
+                Some(vault) => {
+                    if on {
+                        due = vault.sites_due(crate::site_icons::now_ms());
+                    }
+                    json!({ "ok": true, "asked": 0, "kept": 0 })
+                }
+                None => json!({ "ok": false, "error": "That vault isn't on this device." }),
+            }
+        });
+        let Some((opening, sites)) = due.filter(|(_, sites)| !sites.is_empty()) else {
+            return asked;
+        };
+        let found = crate::site_icons::fetch_all(&crate::site_icons::Asker::new(), &sites);
+        accounts_value(|accounts| match accounts.local(&id) {
+            Some(vault) => {
+                match vault.keep_site_icons(opening, found, crate::site_icons::now_ms()) {
+                    Ok(kept) => json!({ "ok": true, "asked": sites.len(), "kept": kept }),
+                    Err(e) => local_failed(e),
+                }
+            }
+            None => json!({ "ok": true, "asked": sites.len(), "kept": 0 }),
+        })
+    }))
+}
+
+/// A picture from the person's files made into a login's picked icon
+/// (pictures.rs, `PICKED`): read here, drawn again on a transparent square,
+/// and encoded as a small PNG of the core's own, which the editor saves in
+/// the login (picked_icon.rs). `{ok, png}` (base64), or the words to show.
+/// Nothing is sent, and no vault is involved.
+///
+/// # Safety
+/// `path` is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_icon_picture(path: *const c_char) -> *mut c_char {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use std::io::Read;
+    let path = text(path);
+    out(waiting(|| {
+        let most = crate::pictures::PICKED.file as u64 + 1;
+        let mut bytes = Vec::new();
+        let read =
+            std::fs::File::open(&path).and_then(|file| file.take(most).read_to_end(&mut bytes));
+        if read.is_err() {
+            return json!({ "ok": false, "error": "PassBundle couldn't open that file." });
+        }
+        match crate::pictures::icon_png(&bytes, &crate::pictures::PICKED) {
+            Ok(png) => json!({ "ok": true, "png": STANDARD.encode(png) }),
+            Err(e) => json!({ "ok": false, "error": e.to_string() }),
+        }
+    }))
+}
+
+/// Website icons for tests (the test-hooks feature): `{"here": true}` lets
+/// local vaults ask stand-in sites on this computer, and `{"laterDays": n}`
+/// makes the icons' clock n days later, so kept ones come due.
+///
+/// # Safety
+/// `given` is null or a NUL-terminated UTF-8 string, valid for the call.
+#[cfg(feature = "test-hooks")]
+#[no_mangle]
+pub unsafe extern "C" fn pb_test_site_icons(given: *const c_char) -> *mut c_char {
+    let given: Value = serde_json::from_str(&text(given)).unwrap_or_default();
+    if let Some(here) = given["here"].as_bool() {
+        crate::site_icons::test_hooks::set_here(here);
+    }
+    if let Some(days) = given["laterDays"].as_u64() {
+        crate::site_icons::test_hooks::set_later_days(days);
+    }
     out(json!({ "ok": true }))
 }
 
@@ -5496,6 +5671,7 @@ pub unsafe extern "C" fn pb_save(
             // The editor's "Ask for master password"; a draft that doesn't
             // say keeps what the item does.
             reprompt: d["reprompt"].as_bool(),
+            icon: None,
         };
         // The editor's "Expires" and "Remind me": a draft that names them
         // sets both (no date clears them); one that doesn't keeps the item's.
@@ -5516,6 +5692,22 @@ pub unsafe extern "C" fn pb_save(
                 .and_then(expiration::Remind::parse)
                 .unwrap_or_default();
             draft.expiration = Some(crate::vault::Expiration { date, remind });
+        }
+        // The editor's "Icon": null takes a picked icon away, one of its
+        // forms (`{symbol, tone}` or `{png}`) gives it, and a draft that
+        // doesn't name it keeps the item's.
+        if let Some(icon) = d.get("icon") {
+            draft.icon = match icon {
+                Value::Null => Some(None),
+                given => match crate::picked_icon::PickedIcon::from_view(given) {
+                    Some(icon) => Some(Some(icon)),
+                    None => {
+                        return failed(Error::Refused(
+                            "that icon isn't one PassBundle keeps: a symbol and a color, or a small picture",
+                        ))
+                    }
+                },
+            };
         }
         if draft.name.trim().is_empty() {
             return failed(Error::Refused("an item needs a name"));
