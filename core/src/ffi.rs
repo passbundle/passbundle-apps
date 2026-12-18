@@ -6176,6 +6176,226 @@ pub unsafe extern "C" fn pb_browser_turn_off(
     })
 }
 
+// Importing into a work account sorts each login first (meta repo
+// DESIGN.md, "Work and personal", "Imports sort before saving";
+// app/sorted_import.rs and import_sort.rs).
+
+/// Whether an import into this account sorts each login first, for the
+/// import screens: `{ok, sorts, organization, ownFolder, personal}`. `sorts`
+/// when an organization's "Remove individual vault" binds the person;
+/// `organization` its name; `ownFolder` whether their own folder there is
+/// made; `personal` the personal account signed in on this device, `{id,
+/// email, unlocked}`, or null. Nothing is read or sent.
+///
+/// # Safety
+/// `account` is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_import_sorting(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_accounts(|accounts| {
+        if accounts.is_local(&account) {
+            return json!({ "ok": true, "sorts": false, "organization": null, "ownFolder": false, "personal": null });
+        }
+        let Some(app) = accounts.get(&account) else {
+            return failed(Error::SignedOut);
+        };
+        let sorting = app.import_sorting();
+        let personal = accounts
+            .personal_beside(&account)
+            .and_then(|id| accounts.get(id))
+            .map(|p| {
+                let (_, email) = p.account().unwrap_or_default();
+                json!({ "id": p.id(), "email": email, "unlocked": p.vault().is_some() })
+            });
+        json!({
+            "ok": true,
+            "sorts": sorting.is_some(),
+            "organization": sorting.as_ref().map(|s| s.organization.clone()),
+            "ownFolder": sorting.as_ref().is_some_and(|s| s.own_folder.is_some()),
+            "personal": personal,
+        })
+    })
+}
+
+/// Each profile an import read, and how: `[{id, browser, browserName,
+/// browserShort, name, outcome, logins, words}]`, as `pb_browser_import`
+/// says them.
+#[cfg(not(phone))]
+fn profiles_read(
+    profiles: &[(
+        String,
+        Option<passbundle_browsers::Profile>,
+        crate::browser_import::Outcome,
+    )],
+) -> Vec<Value> {
+    use crate::browser_import::Outcome;
+    profiles
+        .iter()
+        .map(|(id, profile, outcome)| {
+            let mut p = match profile {
+                Some(profile) => profile_json(profile),
+                None => json!({ "id": id }),
+            };
+            let (name, logins, words) = match outcome {
+                Outcome::Read { logins } => ("read", Some(*logins), None),
+                Outcome::NeedsPrimaryPassword => ("needsPrimaryPassword", None, None),
+                Outcome::WrongPrimaryPassword => ("wrongPrimaryPassword", None, None),
+                Outcome::Guided(why) => (
+                    "guided",
+                    None,
+                    profile
+                        .as_ref()
+                        .map(|p| crate::browser_import::guided_words(p.browser, *why)),
+                ),
+                Outcome::Gone => ("gone", None, None),
+            };
+            p["outcome"] = json!(name);
+            p["logins"] = json!(logins);
+            p["words"] = json!(words);
+            p
+        })
+        .collect()
+}
+
+/// Reads the browser profiles the person chose into a work account, and
+/// sorts what they hold (`pb_import_sorting` says when): `request` as
+/// `pb_browser_import` takes it. Answers `{ok, review: [{site, username,
+/// start}]}`, the logins nothing said were work or personal, each starting
+/// at "work" or "skip"; `pb_browser_import_finish` saves it all with the
+/// person's answers, or `pb_browser_import_cancel` gives it up. Nothing is
+/// sent; nothing is read when the person's own folder isn't made yet.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[cfg(not(phone))]
+#[no_mangle]
+pub unsafe extern "C" fn pb_browser_import_sort(
+    account: *const c_char,
+    request: *const c_char,
+) -> *mut c_char {
+    let account = text(account);
+    let request = Zeroizing::new(text(request));
+    with_accounts_waiting(|accounts| {
+        if accounts.is_local(&account) {
+            return NotLocal::NotYet.refused();
+        }
+        let Ok(asked) = serde_json::from_str::<Value>(&request) else {
+            return failed(Error::Malformed(
+                "an import request the core can't read".into(),
+            ));
+        };
+        let chosen: Vec<String> = asked["profiles"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|id| id.as_str().map(str::to_owned))
+            .collect();
+        let primary: std::collections::HashMap<String, Zeroizing<String>> = asked
+            ["primaryPasswords"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(id, p)| Some((id.clone(), Zeroizing::new(p.as_str()?.to_owned()))))
+            .collect();
+        drop(asked);
+        let Some((home, keys)) = browsers_here() else {
+            return failed(Error::Refused(
+                "PassBundle found no browsers on this computer",
+            ));
+        };
+        // What the personal account on this device knows, while it's
+        // unlocked: only for sorting here, never sent.
+        let personal = accounts
+            .personal_beside(&account)
+            .and_then(|id| accounts.get(id))
+            .and_then(App::import_personal_side);
+        let Some(app) = accounts.app(&account) else {
+            return failed(Error::SignedOut);
+        };
+        match app.sort_browser_import(&home, keys.as_ref(), &chosen, &primary, personal.as_ref()) {
+            Ok(rows) => json!({
+                "ok": true,
+                "review": rows.iter().map(|r| json!({
+                    "site": r.site,
+                    "username": r.username,
+                    "start": r.start.key(),
+                })).collect::<Vec<_>>(),
+            }),
+            Err(e) => failed(e),
+        }
+    })
+}
+
+/// Saves the browser import sorted last, with the review's answers:
+/// `answers` is a JSON list, one for each review row in its order, of
+/// "work", "personal", "skip", or null for one left where it started. Work
+/// goes to the person's own folder, Personal to the personal account on
+/// this device when it's unlocked (else they're counted, not imported).
+/// Answers `{ok, organization, toWork, differ, toPersonal, toCheck,
+/// checkFolders, personalEmail, notImported, skipped, alreadyThere, weak,
+/// reused, empty, neverSave, unreadable, synced, profiles}`, `profiles` as
+/// `pb_browser_import` says them.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[cfg(not(phone))]
+#[no_mangle]
+pub unsafe extern "C" fn pb_browser_import_finish(
+    account: *const c_char,
+    answers: *const c_char,
+) -> *mut c_char {
+    let account = text(account);
+    let answers = crate::import_sort::answers_from(
+        &serde_json::from_str::<Value>(&text(answers)).unwrap_or(Value::Null),
+    );
+    with_accounts_waiting(|accounts| {
+        if accounts.is_local(&account) {
+            return NotLocal::NotYet.refused();
+        }
+        let personal = accounts.personal_beside(&account).map(str::to_owned);
+        let Some((app, personal)) = accounts.import_pair(&account, personal.as_deref()) else {
+            return failed(Error::SignedOut);
+        };
+        match app.finish_browser_import(&answers, personal) {
+            Ok(done) => json!({
+                "ok": true,
+                "organization": done.organization,
+                "toWork": done.to_work,
+                "differ": done.differ,
+                "toPersonal": done.to_personal,
+                "toCheck": done.to_check,
+                "checkFolders": done.check_folders,
+                "personalEmail": done.personal_email,
+                "notImported": done.not_imported,
+                "skipped": done.skipped,
+                "alreadyThere": done.already_there,
+                "weak": done.weak,
+                "reused": done.reused,
+                "empty": done.empty,
+                "neverSave": done.never_save,
+                "unreadable": done.unreadable,
+                "synced": done.synced,
+                "profiles": profiles_read(&done.profiles),
+            }),
+            Err(e) => failed(e),
+        }
+    })
+}
+
+/// Gives up the browser import sorted last, wiping what it read. `{ok}`.
+///
+/// # Safety
+/// `account` is null or a NUL-terminated UTF-8 string, valid for the call.
+#[cfg(not(phone))]
+#[no_mangle]
+pub unsafe extern "C" fn pb_browser_import_cancel(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_app_or(&account, NotLocal::NotYet, |app| {
+        app.cancel_browser_import();
+        json!({ "ok": true })
+    })
+}
+
 /// For the app's tests (test hooks only): makes the sample browsers
 /// (browser_import.rs, `make_sample`) for `email` in the folder `root`, laid
 /// out as `platform` ("windows", "mac", "linux", or "" for this computer's)

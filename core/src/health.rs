@@ -41,6 +41,14 @@ fn username_parts(username: &str) -> Vec<String> {
         .collect()
 }
 
+/// Whether a password is weak (a score under 3), with the username's parts
+/// counting against it, as Health judges a login.
+pub fn is_weak(password: &str, username: &str) -> bool {
+    let hints = username_parts(username);
+    let hints: Vec<&str> = hints.iter().map(String::as_str).collect();
+    strength(password, &hints) < 3
+}
+
 /// What's wrong with one login.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]

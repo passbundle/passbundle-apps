@@ -490,6 +490,18 @@ class Core {
   late final _browserTurnOff = _lib.lookupFunction<_Str2, _Str2>(
     'pb_browser_turn_off',
   );
+  late final _importSorting = _lib.lookupFunction<_Str1, _Str1>(
+    'pb_import_sorting',
+  );
+  late final _browserImportSort = _lib.lookupFunction<_Str2, _Str2>(
+    'pb_browser_import_sort',
+  );
+  late final _browserImportFinish = _lib.lookupFunction<_Str2, _Str2>(
+    'pb_browser_import_finish',
+  );
+  late final _browserImportCancel = _lib.lookupFunction<_Str1, _Str1>(
+    'pb_browser_import_cancel',
+  );
   late final _testBrowsers = _lib.lookupFunction<_Str3, _Str3>(
     'pb_test_browsers',
   );
@@ -2165,6 +2177,53 @@ class Core {
       ], (p) => c._answer(c._browserImport(p[0], p[1]))),
     );
   }
+
+  /// Whether an import into the account shown sorts each login first
+  /// (DESIGN.md in the meta repo, "Work and personal", "Imports sort before
+  /// saving"): `sorts`, the `organization`, whether the person's own
+  /// folder there is made (`ownFolder`), and the personal account on this
+  /// device (`personal`: `id`, `email`, `unlocked`), or null.
+  static Future<Answer> importSorting() => _background(
+    (c, a) => c._with([a], (p) => c._answer(c._importSorting(p[0]))),
+  );
+
+  /// Reads the profiles the person chose into a work account and sorts
+  /// what they hold: `review`, the logins nothing said were work or
+  /// personal, each with its `site`, `username`, and `start` ("work" or
+  /// "skip"). Nothing is sent until [browserImportFinish].
+  static Future<Answer> browserImportSort(
+    List<String> ids, [
+    Map<String, String> primaryPasswords = const {},
+  ]) {
+    final request = jsonEncode({
+      'profiles': ids,
+      'primaryPasswords': primaryPasswords,
+    });
+    return _background(
+      (c, a) => c._with([
+        a,
+        request,
+      ], (p) => c._answer(c._browserImportSort(p[0], p[1]))),
+    );
+  }
+
+  /// Saves the import sorted last, with the review's [answers] ("work",
+  /// "personal", "skip", or null for a row left as it started), in its
+  /// order: what went where, for the last screen.
+  static Future<Answer> browserImportFinish(List<String?> answers) {
+    final list = jsonEncode(answers);
+    return _background(
+      (c, a) => c._with([
+        a,
+        list,
+      ], (p) => c._answer(c._browserImportFinish(p[0], p[1]))),
+    );
+  }
+
+  /// Gives up the import sorted last, wiping what it read.
+  static Future<Answer> browserImportCancel() => _background(
+    (c, a) => c._with([a], (p) => c._answer(c._browserImportCancel(p[0]))),
+  );
 
   /// Turns off the chosen profiles' own password saving: `profiles`, each
   /// with its `result`.

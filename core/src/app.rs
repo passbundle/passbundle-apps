@@ -47,6 +47,10 @@ mod send_files;
 pub use send_files::{send_file, MakingFileSend};
 mod sends;
 pub use sends::SavedSend;
+mod sorted_import;
+#[cfg(not(phone))]
+pub use sorted_import::SortedImported;
+pub use sorted_import::{ReviewRow, Sorting as ImportSorting};
 mod transfer;
 pub(crate) use transfer::CONFIRM_FIRST;
 pub use transfer::{Destination, Exported, ImportRead, ImportSaved, EXPORT_CONFIRMATION_LASTS};
@@ -296,6 +300,11 @@ pub struct App {
     /// say where it goes (app/transfer.rs). Forgotten, and its secrets
     /// wiped, when it's saved or given up, or the vault locks.
     pending_import: Option<crate::import::Parsed>,
+    /// A browser import into a work account, read and sorted, waiting for
+    /// the review (app/sorted_import.rs). Forgotten, and its secrets wiped,
+    /// when it's saved or given up, or the vault locks.
+    #[cfg(not(phone))]
+    pending_sort: Option<sorted_import::PendingSort>,
     /// This unlock (or sign-in) had its try at account recovery
     /// (app/recovery.rs): one per unlock, whatever happened. Forgotten when
     /// the vault locks, and at each sign-in.
@@ -305,7 +314,7 @@ pub struct App {
 /// Importing from the browsers, when an organization keeps items out of
 /// Personal (upstream's personal ownership policy), as the guided import says it.
 #[cfg(not(phone))]
-const KEEPS_ITEMS_OUT: &str = "your organization keeps items out of Personal, so PassBundle can't import your browsers' passwords there. Ask an admin for a shared folder you can add to, then export from your browser and choose Import to bring that file into the shared folder";
+const KEEPS_ITEMS_OUT: &str = "your organization keeps items out of Personal, so PassBundle sorts your browsers' passwords into your folder in it and your personal account first. Import from browsers again to sort them";
 
 /// How long a list that autofill or a passkey showed, having unlocked the
 /// vault with "Immediately" chosen, waits to be picked from (`App::offered`).
@@ -446,6 +455,8 @@ impl App {
             opened_with_pin: false,
             export_confirmed: None,
             pending_import: None,
+            #[cfg(not(phone))]
+            pending_sort: None,
             recovery_tried: false,
         }
     }
@@ -1911,6 +1922,10 @@ impl App {
         self.opened_with_pin = false;
         self.export_confirmed = None;
         self.pending_import = None;
+        #[cfg(not(phone))]
+        {
+            self.pending_sort = None;
+        }
         self.recovery_tried = false;
     }
 
@@ -2610,7 +2625,7 @@ impl App {
         chosen: &[String],
         primary_passwords: &std::collections::HashMap<String, Zeroizing<String>>,
     ) -> Result<crate::browser_import::Imported> {
-        use crate::browser_import::{self as import, Organizations, BATCH};
+        use crate::browser_import::{self as import, Organizations};
         if self.vault.is_none() || self.server.is_none() || self.session.is_none() {
             return Err(Error::SignedOut);
         }
@@ -2629,73 +2644,19 @@ impl App {
         }
         self.sync()?;
         let gathered = import::gather(home, keys, chosen, primary_passwords);
-        let vault = self.vault.as_ref().ok_or(Error::SignedOut)?;
-        let plan = import::plan(vault, gathered.logins);
-        let check_browsers = plan.check_browsers();
-        let check_folders: Vec<String> = check_browsers
-            .iter()
-            .map(|b| import::check_folder(*b))
-            .collect();
-        let mut kept: Vec<Option<String>> = check_folders
-            .iter()
-            .map(|name| {
-                vault
-                    .folders
-                    .iter()
-                    .find(|(_, n)| *n == name)
-                    .map(|(id, _)| id.clone())
-            })
-            .collect();
-        let names: Vec<String> = check_folders
-            .iter()
-            .map(|n| vault.user_key().encrypt_str(n).to_string())
-            .collect();
-        let ciphers = plan
-            .new
-            .iter()
-            .map(|new| vault.encrypt_item(&new.draft, None))
-            .collect::<Result<Vec<_>>>()?;
-        let (Some(server), Some(session)) = (&self.server, self.session.as_mut()) else {
-            return Err(Error::SignedOut);
-        };
-        // The folders first, so every request puts its items in the same ones.
-        for (id, name) in kept.iter_mut().zip(&names) {
-            if id.is_none() && !ciphers.is_empty() {
-                *id = Some(server.create_folder(session, name)?);
-            }
-        }
-        let folders: Vec<(Option<String>, String)> = kept.into_iter().zip(names).collect();
-        let mut sent = Ok(());
-        for (n, batch) in ciphers.chunks(BATCH).enumerate() {
-            let first = n * BATCH;
-            let folder_of: Vec<(usize, usize)> = plan.new[first..first + batch.len()]
-                .iter()
-                .enumerate()
-                .filter(|(_, new)| new.to_check)
-                .filter_map(|(i, new)| {
-                    check_browsers
-                        .iter()
-                        .position(|b| *b == new.browser)
-                        .map(|folder| (i, folder))
-                })
-                .collect();
-            sent = server.import_items(session, batch, &folders, &folder_of);
-            if sent.is_err() {
-                break;
-            }
-        }
-        let synced = self.sync().is_ok();
-        sent?;
+        // Saved as an import into Personal saves it (app/sorted_import.rs),
+        // and not marked sorted: nothing sorted it.
+        let (saved, _) = self.send_browser_logins(gathered.logins)?;
         Ok(import::Imported {
             profiles: gathered.profiles,
-            added: plan.new.len(),
-            to_check: plan.to_check(),
-            already_there: plan.already_there,
+            added: saved.added,
+            to_check: saved.to_check,
+            already_there: saved.already_there,
             empty: gathered.empty,
             never_save: gathered.never_save,
             unreadable: gathered.unreadable,
-            check_folders,
-            synced,
+            check_folders: saved.check_folders,
+            synced: saved.synced,
         })
     }
 

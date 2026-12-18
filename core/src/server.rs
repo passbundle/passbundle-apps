@@ -1942,6 +1942,41 @@ impl Server {
         .map(|_| ())
     }
 
+    /// Marks these of the person's own items as ones an import sorted, so
+    /// they can be moved to their other account for 7 days (meta repo
+    /// DESIGN.md, "Work and personal", "Fixing a sort"; sorted.rs): only
+    /// their own Personal items and items in their own folder. `sorted_at`
+    /// (RFC 3339) carries a moved login's import's date; None is now. The
+    /// ids the server marked, or None when it doesn't take them (an older or
+    /// other server).
+    pub fn mark_sorted(
+        &self,
+        session: &mut Session,
+        ids: &[String],
+        sorted_at: Option<&str>,
+    ) -> Result<Option<Vec<String>>> {
+        let mut body = json!({ "ids": ids });
+        if let Some(at) = sorted_at {
+            body["sortedAt"] = json!(at);
+        }
+        let (status, body) =
+            self.call_answered(session, "POST", "/api/keykeeper/ciphers/sorted", Some(body))?;
+        if matches!(status, 404 | 405) {
+            return Ok(None);
+        }
+        let body = Self::checked(status, body)?;
+        Ok(Some(
+            body["marked"]
+                .as_array()
+                .map(|ids| {
+                    ids.iter()
+                        .filter_map(|i| i.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default(),
+        ))
+    }
+
     /// An item's past versions (passbundle-server, keykeeper_cipher_history.rs):
     /// `{hidePasswords, savedBy, data: [{id, revisionDate, savedBy, cipher}]}`,
     /// newest first, each version's `cipher` encrypted as the item is.

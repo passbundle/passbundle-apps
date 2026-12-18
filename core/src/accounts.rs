@@ -1313,6 +1313,42 @@ impl Accounts {
         self.list.iter().find(|a| a.id() == id)
     }
 
+    /// The personal account beside this work account on this device, by
+    /// id: the first other account signed in here that isn't a work
+    /// account, unlocked or not (meta repo DESIGN.md, "Work and personal";
+    /// `App::is_work_account_here`). A local vault isn't an account.
+    pub fn personal_beside(&self, work: &str) -> Option<&str> {
+        self.list
+            .iter()
+            .find(|a| a.id() != work && !a.is_work_account_here())
+            .map(App::id)
+    }
+
+    /// Two accounts' apps at once, for an import into the first that puts
+    /// some of its logins in the second (app/sorted_import.rs): the first,
+    /// and the second when it's another account signed in here.
+    pub fn import_pair(
+        &mut self,
+        first: &str,
+        second: Option<&str>,
+    ) -> Option<(&mut App, Option<&mut App>)> {
+        let i = self.list.iter().position(|a| a.id() == first)?;
+        let j = second
+            .and_then(|second| self.list.iter().position(|a| a.id() == second))
+            .filter(|j| *j != i);
+        Some(match j {
+            None => (&mut self.list[i], None),
+            Some(j) if i < j => {
+                let (before, after) = self.list.split_at_mut(j);
+                (&mut before[i], Some(&mut after[0]))
+            }
+            Some(j) => {
+                let (before, after) = self.list.split_at_mut(i);
+                (&mut after[0], Some(&mut before[j]))
+            }
+        })
+    }
+
     /// The one the screens show.
     pub fn active_app(&mut self) -> Option<&mut App> {
         let id = self.active.clone()?;
