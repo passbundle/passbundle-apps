@@ -54,7 +54,7 @@ fn what_the_person_does_with_an_organizations_login_is_noted_and_sent_as_upstrea
     let (url, asked) = stand_in(vec![]);
     let sample = sample(&url, true);
     let mut app = sample.unlocked();
-    assert!(app.activity_seen());
+    assert_eq!(app.activity_seen_by(), ["Contoso"]);
 
     assert!(app.note(OFFICE_WIFI, Action::Viewed));
     assert!(app.note(OFFICE_WIFI, Action::Shown("password")));
@@ -113,7 +113,7 @@ fn what_the_person_does_with_an_organizations_login_is_noted_and_sent_as_upstrea
 
     // Locked, nothing is noted.
     app.lock();
-    assert!(!app.activity_seen());
+    assert_eq!(app.activity_seen_by(), [] as [String; 0]);
     assert!(!app.note(OFFICE_WIFI, Action::Viewed));
     assert_eq!(app.activity_waiting(), 0);
 }
@@ -123,7 +123,7 @@ fn nothing_is_noted_where_the_organization_keeps_no_events() {
     let (url, asked) = stand_in(vec![]);
     let sample = sample(&url, false);
     let mut app = sample.unlocked();
-    assert!(!app.activity_seen());
+    assert_eq!(app.activity_seen_by(), [] as [String; 0]);
     assert!(!app.note(OFFICE_WIFI, Action::Viewed));
     assert!(!app.note(OFFICE_WIFI, Action::Shown("password")));
     app.value_to_copy(OFFICE_WIFI, "password").unwrap();

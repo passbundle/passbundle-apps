@@ -2533,13 +2533,15 @@ class Core {
     _with([account, id, what], (p) => _answer(_activity(p[0], p[1], p[2])));
   }
 
-  /// Whether any of the account's organizations sees what the person does
-  /// with its items here (settings.dart, [activityLine]). False while locked,
-  /// and for a local vault.
-  bool activitySeen() {
-    if (isLocal()) return false;
+  /// The account's organizations that see what the person does with their
+  /// items here, by name (settings.dart, [activityLine]). None while
+  /// locked, and for a local vault.
+  List<String> activitySeenBy() {
+    if (isLocal()) return const [];
     final answer = _with([account], (p) => _answer(_activitySeen(p[0])));
-    return answer is Map && answer['seen'] == true;
+    return answer is Map && answer['seenBy'] is List
+        ? (answer['seenBy'] as List).cast<String>()
+        : const [];
   }
 
   /// Copies without the value passing through Dart; secrets clear after 30

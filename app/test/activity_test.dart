@@ -25,6 +25,10 @@ const officeWifi = '4e5f6071-8293-4a41-bcd2-e3f405162738';
 /// A computer's window.
 const wide = Size(1280, 1100);
 
+/// What Settings says while Contoso sees what the person does with its items.
+const contosoSees =
+    'Admins at Contoso see when you view, copy, or fill their items.';
+
 /// The sample's profile, with Contoso keeping events or not (upstream's
 /// `useEvents`).
 Map<String, dynamic> contoso({required bool events}) {
@@ -86,6 +90,21 @@ Future<void> useThePassword(WidgetTester tester, String name) async {
 void main() {
   setUpAll(loadFonts);
 
+  test('names the organizations that see it, as the own-passwords line does', () {
+    expect(activityLine(const []), isNull);
+    expect(activityLine(const ['Contoso']), contosoSees);
+    expect(
+      activityLine(const ['Contoso', 'Harbor Dental']),
+      'Admins at Contoso and Harbor Dental see when you view, copy, or fill '
+      'their items.',
+    );
+    expect(
+      activityLine(const ['Contoso', 'Fabrikam', 'Harbor Dental']),
+      'Admins at Contoso, Fabrikam, and Harbor Dental see when you view, '
+      'copy, or fill their items.',
+    );
+  });
+
   testWidgets(
     'an organization\'s login, opened, its password shown and copied, waits for its event log; the person\'s own don\'t',
     (tester) async {
@@ -125,11 +144,7 @@ void main() {
         tester,
         find.byKey(const ValueKey('settings-activity-seen')),
       );
-      expect(find.text(activityLine), findsOneWidget);
-      expect(
-        activityLine,
-        'Your organization\'s admins see when you view, copy or fill its items.',
-      );
+      expect(find.text(contosoSees), findsOneWidget);
       await tester.tap(find.text('Close'));
       await tester.pumpAndSettle();
     },
@@ -150,7 +165,7 @@ void main() {
         find.byKey(const ValueKey('settings-activity-seen')),
         findsNothing,
       );
-      expect(find.text(activityLine), findsNothing);
+      expect(find.textContaining('see when you view'), findsNothing);
       await tester.tap(find.text('Close'));
       await tester.pumpAndSettle();
     },

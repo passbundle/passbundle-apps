@@ -5267,16 +5267,17 @@ pub unsafe extern "C" fn pb_activity(
     })
 }
 
-/// Whether any of the account's organizations sees what the person does
-/// with its items in the apps (`App::activity_seen`), for Settings' line:
-/// `{seen}`. False while locked. A local vault's is refused.
+/// The account's organizations that see what the person does with their
+/// items in the apps, by name (`App::activity_seen_by`), for Settings'
+/// line: `{seenBy}`, empty while locked or while none does. A local vault's
+/// is refused.
 ///
 /// # Safety
 /// `account` is null or a NUL-terminated UTF-8 string, valid for the call.
 #[no_mangle]
 pub unsafe extern "C" fn pb_activity_seen(account: *const c_char) -> *mut c_char {
     let account = text(account);
-    with_app(&account, |app| json!({ "seen": app.activity_seen() }))
+    with_app(&account, |app| json!({ "seenBy": app.activity_seen_by() }))
 }
 
 /// The item's current one-time code and the seconds it has left; null

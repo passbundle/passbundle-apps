@@ -116,14 +116,21 @@ impl App {
         queue.save(&self.store).is_ok()
     }
 
-    /// Whether any of the account's organizations sees what the person does
-    /// with its items here: one whose event log takes what the apps report,
-    /// and whose key the person has (`Vault::uses_events`). For the line
-    /// Settings shows. False while locked.
-    pub fn activity_seen(&self) -> bool {
-        self.vault
-            .as_ref()
-            .is_some_and(|v| !v.uses_events.is_empty())
+    /// The account's organizations that see what the person does with their
+    /// items here, by name, in order: those whose event log takes what the
+    /// apps report, and whose key the person has (`Vault::uses_events`). For
+    /// the line Settings shows. None while locked.
+    pub fn activity_seen_by(&self) -> Vec<String> {
+        let Some(vault) = self.vault.as_ref() else {
+            return Vec::new();
+        };
+        let mut names: Vec<String> = vault
+            .uses_events
+            .iter()
+            .filter_map(|id| vault.organizations.get(id).cloned())
+            .collect();
+        names.sort_by_key(|name| name.to_lowercase());
+        names
     }
 
     /// How many events wait on this device for the account's server.
