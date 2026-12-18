@@ -13,7 +13,8 @@
 #   build      the archive, unsigned; no secrets, read-only. It also rehearses
 #              upload's ad hoc signing and its check, with a made-up team.
 #   simulator  the app for the iOS Simulator (a debug build, arm64, signed ad
-#              hoc), an artifact to try by hand; no secrets, read-only
+#              hoc), an artifact to try by hand, opened once on an iPhone
+#              simulator to see that it runs; no secrets, read-only
 #   upload     the only job with the key, in the "ios-release" environment:
 #              signs the archive ad hoc with this file's entitlements (so the
 #              App Store signature keeps them), has Xcode sign it for the App
@@ -346,7 +347,7 @@ jobs:
     name: Build ${{ needs.plan.outputs.version }} (${{ needs.plan.outputs.build }}) for the iOS Simulator
     needs: plan
     runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 60
     # No secrets here, and nothing it can write.
     permissions:
       contents: read
@@ -354,6 +355,9 @@ jobs:
       run:
         shell: bash
     env:
+      # Xcode 26.3, with the iOS 26.2 SDK: the newest that runs on macOS 15,
+      # so this is what a Mac still on it has to open the app with.
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
       VERSION: ${{ needs.plan.outputs.version }}
       BUILD: ${{ needs.plan.outputs.build }}
     steps:
@@ -400,12 +404,15 @@ jobs:
           test "$(plist CFBundleIdentifier "$app/PlugIns/AutoFill.appex/Info.plist")" = com.passbundle.app.autofill
           [ "$(lipo -archs "$app/Runner")" = arm64 ]
           codesign --verify --deep --strict "$app"
+          minimum=$(plist MinimumOSVersion "$app/Info.plist")
+          [ "$minimum" = 17.0 ]
+          sdk=$(plist DTSDKName "$app/Info.plist")
           mkdir -p stage dist
           ditto "$app" stage/PassBundle.app
           ditto -c -k --sequesterRsrc --keepParent stage/PassBundle.app dist/passbundle-ios-simulator.zip
           ls -l dist
           {
-            echo "PassBundle $VERSION ($BUILD) for the iOS Simulator: the passbundle-ios-simulator.zip artifact (Macs with Apple silicon). Unzip it, then drag PassBundle.app onto a booted iPhone in Simulator, or:"
+            echo "PassBundle $VERSION ($BUILD) for the iOS Simulator: the passbundle-ios-simulator.zip artifact, built with $sdk for iOS $minimum and later (Macs with Apple silicon). Unzip it, then drag PassBundle.app onto a booted iPhone in Simulator, or:"
             echo
             echo '    xcrun simctl install booted PassBundle.app && xcrun simctl launch booted com.passbundle.app'
           } >> "$GITHUB_STEP_SUMMARY"
@@ -413,6 +420,43 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           path: dist/passbundle-ios-simulator.zip
+          archive: false
+          if-no-files-found: error
+          retention-days: 7
+      # The artifact itself, unzipped, on an iPhone simulator with the SDK's
+      # iOS. simctl sometimes stalls (tools/ios-app-test.sh), so each command
+      # has a limit, and a stalled try is made once more on the simulator
+      # restarted; an app that stops by itself fails at once.
+      - name: It opens on an iPhone simulator
+        timeout-minutes: 20
+        run: |
+          ditto -x -k dist/passbundle-ios-simulator.zip try
+          version=$(xcrun --sdk iphonesimulator --show-sdk-version)
+          device=$(xcrun simctl list devices available -j | python3 -I -c 'import json, sys
+          runtime = "com.apple.CoreSimulator.SimRuntime.iOS-" + sys.argv[1].replace(".", "-")
+          phones = [d for d in json.load(sys.stdin)["devices"].get(runtime, []) if d["name"].startswith("iPhone")]
+          print(phones[0]["udid"] if phones else "")' "$version")
+          [ -n "$device" ] || { echo "No iPhone simulator with iOS $version." >&2; exit 1; }
+          limit() { perl -e 'alarm shift; exec @ARGV or die "$!\n"' "$@"; }
+          start() {
+            limit 240 xcrun simctl bootstatus "$device" -b > /dev/null \
+              && limit 120 xcrun simctl install "$device" try/PassBundle.app \
+              && limit 120 xcrun simctl launch "$device" com.passbundle.app
+          }
+          if ! start; then
+            echo "The simulator stalled or refused it; restarting it and trying once more." >&2
+            limit 60 xcrun simctl shutdown "$device" || true
+            start
+          fi
+          # Still running after it has had time to draw its first screen.
+          sleep 20
+          running=$(limit 60 xcrun simctl spawn "$device" launchctl list)
+          grep -F 'UIKitApplication:com.passbundle.app[' <<< "$running" || { echo "PassBundle stopped after it opened." >&2; exit 1; }
+          limit 60 xcrun simctl io "$device" screenshot passbundle-ios-simulator.png
+          echo "It opened on an iPhone simulator with iOS $version, and kept running." | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: passbundle-ios-simulator.png
           archive: false
           if-no-files-found: error
           retention-days: 7
