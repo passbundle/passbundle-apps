@@ -535,6 +535,9 @@ class Core {
   late final _item = _lib.lookupFunction<_Str2, _Str2>('pb_item');
   late final _reveal = _lib.lookupFunction<_Str3, _Str3>('pb_reveal');
   late final _copy = _lib.lookupFunction<_Str3, _Str3>('pb_copy');
+  late final _openedWebsite = _lib.lookupFunction<_Str2, _Str2>(
+    'pb_opened_website',
+  );
   late final _activity = _lib.lookupFunction<_Str3, _Str3>('pb_activity');
   late final _activitySeen = _lib.lookupFunction<_Str1, _Str1>(
     'pb_activity_seen',
@@ -2640,6 +2643,12 @@ class Core {
           as Map<String, dynamic>,
     );
   }
+
+  /// The person opened a login's website from it (core/src/app/last_used.rs):
+  /// noted on this device for its "Last used", and nothing sent. A local
+  /// vault keeps no last-used days, so the core refuses it.
+  void openedWebsite(String id) =>
+      _with([account, id], (p) => _answer(_openedWebsite(p[0], p[1])));
 
   Map<String, dynamic>? totp(String id) =>
       _with([account, id], (p) => _answer(_totp(p[0], p[1])))

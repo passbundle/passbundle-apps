@@ -39,6 +39,7 @@ import 'generator.dart';
 import 'glyphs.dart';
 import 'history.dart';
 import 'icons.dart';
+import 'last_used.dart';
 import 'local_vault.dart';
 import 'new_item.dart';
 import 'own_health.dart';
@@ -236,13 +237,34 @@ class VaultScreenState extends State<VaultScreen> {
   bool get readOnly => widget.readOnlyWords != null;
   Places places = Places.empty;
 
-  /// The logins with something to fix, by id (core/src/health.rs): judged
-  /// on a background isolate after each change.
+  /// The logins with something to fix, by id (core/src/health.rs), as
+  /// Health shows them for the span picked ([notUsedSpan]; last_used.dart,
+  /// `healthForSpan`): judged on a background isolate after each change.
   Map<String, Map<String, dynamic>> health = const {};
 
-  /// The report Health shows (`weak`, `reused`, `unsecured`, `expiring`),
-  /// or null for everything it has to fix.
+  /// The same, as the core judged them, with what each says for every span.
+  Map<String, Map<String, dynamic>> healthJudged = const {};
+
+  /// The report Health shows (`weak`, `reused`, `unsecured`, `expiring`,
+  /// `notUsed`), or null for everything it has to fix.
   String? report;
+
+  /// "Not used in the last 30, 90 or 180 days": the span picked, in days.
+  /// 90 each time the vault opens; never kept.
+  int notUsedSpan = defaultNotUsedSpan;
+
+  /// What that report says over its list for each span (`pb_health`'s
+  /// `lastUsed`): null for a local vault.
+  Map<String, dynamic>? lastUsed;
+
+  /// Health's count of items to fix: a login only not used in a span is in
+  /// its own report, not the count (places.dart, `toFixCounts`).
+  int get toFix => health.values.where(toFixCounts).length;
+
+  /// Whether "Not used in the last 30, 90 or 180 days" is offered: a login
+  /// isn't used in one of its spans, whichever is picked.
+  bool get notUsedOffered =>
+      anyNotUsed(healthJudged) || notUsedSettlingOffered(lastUsed);
 
   /// The organizations whose admins see how many of the person's own
   /// passwords are weak, reused, or exposed, by name, which Health says
@@ -554,12 +576,14 @@ class VaultScreenState extends State<VaultScreen> {
     final answer = await Core.health();
     if (!mounted || asked != _judging || !answer.ok) return;
     setState(() {
-      health = {
+      healthJudged = {
         for (final i
             in ((answer.body['items'] as List?) ?? const [])
                 .cast<Map<String, dynamic>>())
           i['id'] as String: i,
       };
+      health = healthForSpan(healthJudged, notUsedSpan);
+      lastUsed = answer.body['lastUsed'] as Map<String, dynamic>?;
       keepChecked();
     });
   }
@@ -691,6 +715,8 @@ class VaultScreenState extends State<VaultScreen> {
   String get emptyNote {
     if (query.isNotEmpty) return 'Nothing matches “${query.trim()}”.';
     return switch (filter) {
+      Filter.health when report == 'notUsed' =>
+        notUsedSettling(lastUsed, notUsedSpan) ?? notUsedNone,
       Filter.health => 'Nothing to fix: no weak, reused, or unsecured passwords.',
       Filter.favorites => 'No favorites yet. Star an item to add it here.',
       Filter.templates =>
@@ -728,10 +754,27 @@ class VaultScreenState extends State<VaultScreen> {
     crossAxisAlignment: CrossAxisAlignment.stretch,
     mainAxisSize: MainAxisSize.min,
     children: [
-      if (health.isNotEmpty) healthReportsBar,
-      if (health.isNotEmpty && seenBy.isNotEmpty) const SizedBox(height: 10),
+      if (health.isNotEmpty || notUsedOffered) healthReportsBar,
+      if (report == 'notUsed') ...[
+        const SizedBox(height: 12),
+        notUsedHeader,
+      ],
+      if ((health.isNotEmpty || notUsedOffered) && seenBy.isNotEmpty)
+        const SizedBox(height: 10),
       if (seenBy.isNotEmpty) SeenByLine(seenBy),
     ],
+  );
+
+  /// Over "Not used in the last 30, 90 or 180 days" while it's chosen: the
+  /// span, and what the report says for it (last_used.dart).
+  Widget get notUsedHeader => NotUsedHeader(
+    span: notUsedSpan,
+    heading: notUsedHeading(lastUsed, notUsedSpan),
+    onSpan: (picked) => setState(() {
+      notUsedSpan = picked;
+      health = healthForSpan(healthJudged, notUsedSpan);
+      keepChecked();
+    }),
   );
 
   /// Health's reports, each with how many items, as a row of choices over
@@ -739,6 +782,7 @@ class VaultScreenState extends State<VaultScreen> {
   Widget get healthReportsBar => HealthReports(
     health: health,
     report: report,
+    offered: {if (notUsedOffered) 'notUsed'},
     onReport: (picked) => setState(() {
       report = picked;
       checked.clear();
@@ -1680,7 +1724,7 @@ class VaultScreenState extends State<VaultScreen> {
                   filterId: filterId,
                   places: places,
                   items: everything,
-                  toFix: health.length,
+                  toFix: toFix,
                   onGenerator: openGeneratorTool,
                   // A local vault has no Send, and its imports come with
                   // piece 10.
@@ -1707,7 +1751,9 @@ class VaultScreenState extends State<VaultScreen> {
                     emptyState: emptyVault && !readOnly ? emptyVaultNote() : null,
                     header:
                         filter == Filter.health &&
-                            (health.isNotEmpty || seenBy.isNotEmpty)
+                            (health.isNotEmpty ||
+                                notUsedOffered ||
+                                seenBy.isNotEmpty)
                         ? healthHeader
                         : null,
                     badges: !const {
@@ -2087,10 +2133,19 @@ class VaultScreenState extends State<VaultScreen> {
                   ),
             ];
       return [
-        if (filter == Filter.health && health.isNotEmpty && query.isEmpty)
+        if (filter == Filter.health &&
+            (health.isNotEmpty || notUsedOffered) &&
+            query.isEmpty)
           SliverPadding(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
             sliver: SliverToBoxAdapter(child: healthReportsBar),
+          ),
+        // The span picked and what the report says for it, while "Not used
+        // in the last 30, 90 or 180 days" is chosen.
+        if (filter == Filter.health && report == 'notUsed' && query.isEmpty)
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+            sliver: SliverToBoxAdapter(child: notUsedHeader),
           ),
         // Who sees how many of the person's own passwords are weak, reused,
         // or exposed, as on a computer (own_health.dart).
@@ -2450,7 +2505,7 @@ class VaultScreenState extends State<VaultScreen> {
                   style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
                 ),
               ),
-              if (health.isNotEmpty)
+              if (toFix > 0)
                 DecoratedBox(
                   decoration: BoxDecoration(
                     color: ItemKind.note.tint(brightness),
@@ -2462,7 +2517,7 @@ class VaultScreenState extends State<VaultScreen> {
                       vertical: 2,
                     ),
                     child: Text(
-                      '${health.length} to fix',
+                      '$toFix to fix',
                       style: TextStyle(
                         color: ItemKind.note.color(brightness),
                         fontSize: 13,
@@ -3715,7 +3770,8 @@ class _ItemListState extends State<ItemList> {
 
 /// Health's reports, each with its tile, as the web vault's Reports page
 /// draws them (weak ruby, reused topaz, unsecured websites aquamarine,
-/// expiring items onyx): its key (`inReport`), its name, and its jewel.
+/// expiring items onyx, not used in a while amethyst): its key
+/// (`inReport`), its name, and its jewel.
 const healthReports = [
   (
     'weak',
@@ -3733,6 +3789,13 @@ const healthReports = [
     Jewel(Glyphs.globe, Color(0xFF1C7FB8), Color(0xFF7CC4EF)),
   ),
   ('expiring', 'Expiring items', Jewel.expiring),
+  // Amethyst: a clock turned back, for logins nobody has used in a while
+  // (core/src/last_used.rs).
+  (
+    'notUsed',
+    'Not used in the last 30, 90 or 180 days',
+    Jewel(Glyphs.history, Color(0xFF6B30B8), Color(0xFFC6A3FF)),
+  ),
 ];
 
 /// Health's summary: each report with something in it, with how many
@@ -3744,12 +3807,17 @@ class HealthReports extends StatelessWidget {
     required this.health,
     required this.report,
     required this.onReport,
+    this.offered = const {},
   });
 
   /// What each item has to fix, by its id.
   final Map<String, Map<String, dynamic>> health;
   final String? report;
   final ValueChanged<String?> onReport;
+
+  /// Reports offered with nothing in them for now: "Not used in the last
+  /// 30, 90 or 180 days" while another span has logins in it.
+  final Set<String> offered;
 
   @override
   Widget build(BuildContext context) {
@@ -3760,7 +3828,7 @@ class HealthReports extends StatelessWidget {
     };
     final reports = [
       for (final r in healthReports)
-        if (counts[r.$1]! > 0 || r.$1 == report) r,
+        if (counts[r.$1]! > 0 || r.$1 == report || offered.contains(r.$1)) r,
     ];
     if (reports.isEmpty) return const SizedBox.shrink();
     return Wrap(
@@ -4335,6 +4403,18 @@ class _ItemPaneState extends State<ItemPane> {
     }
   }
 
+  /// One of the login's websites, opened from it: a use, for its "Last
+  /// used" (core/src/app/last_used.rs), noted once it opened.
+  Future<void> openItemSite(String uri) async {
+    if (!await Core.openWebsite(uri)) {
+      if (mounted) showMessage(context, 'Couldn\'t open $uri.');
+      return;
+    }
+    if (!mounted) return;
+    widget.core.openedWebsite(widget.id);
+    setState(() => item = widget.core.item(widget.id));
+  }
+
   /// The web vault, with this item's editor open: it edits SSH keys and the
   /// newer kinds, which the app doesn't yet.
   Future<void> editInWebVault() => openSite(
@@ -4501,6 +4581,10 @@ class _ItemPaneState extends State<ItemPane> {
     }
     final answer = await widget.core.copy(widget.id, what);
     if (!mounted) return;
+    // A login's password or code copied is a use: its "Last used" says so.
+    if (what == 'password' || what == 'totp') {
+      setState(() => item = widget.core.item(widget.id));
+    }
     showMessage(
       context,
       answer.ok
@@ -4919,7 +5003,7 @@ class _ItemPaneState extends State<ItemPane> {
               IconButton(
                 tooltip: 'Open website',
                 icon: Glyph(Glyphs.open, size: 20, color: c.muted),
-                onPressed: () => openSite(uri),
+                onPressed: () => openItemSite(uri),
               ),
             action('Copy website', copyGlyph, () {
               Clipboard.setData(ClipboardData(text: uri));
@@ -5279,6 +5363,10 @@ class _ItemPaneState extends State<ItemPane> {
       if (madeOn(item['revisionDate'] as String?) case final d?) 'Changed $d',
       if (madeOn(item['created'] as String?) case final d?) 'created $d',
     ].join(' · ');
+    // When a login was last used, on any of the account's devices
+    // (core/src/app/last_used.rs): "Today", "3 days ago", "March 2026", or
+    // "Not used yet".
+    final lastUsed = item['lastUsed'] as String?;
     final extras = <Widget>[
       if (healthLine != null)
         Padding(
@@ -5355,9 +5443,18 @@ class _ItemPaneState extends State<ItemPane> {
             ),
           ),
         ),
+      if (lastUsed != null)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(4, 10, 4, 0),
+          child: Text(
+            'Last used: $lastUsed',
+            key: const ValueKey('last-used'),
+            style: TextStyle(color: c.muted, fontSize: 12),
+          ),
+        ),
       if (dates.isNotEmpty)
         Padding(
-          padding: const EdgeInsets.fromLTRB(4, 4, 4, 0),
+          padding: EdgeInsets.fromLTRB(4, lastUsed != null ? 2 : 4, 4, 0),
           child: Text(dates, style: TextStyle(color: c.muted, fontSize: 12)),
         ),
     ];

@@ -258,6 +258,24 @@ impl Target<'_> {
     fn is_local(&self) -> bool {
         matches!(self, Target::Local(_))
     }
+
+    /// When a login was last used, in words, and the day (app/last_used.rs):
+    /// an account's only, as a local vault keeps none.
+    fn last_used(&self, id: &str) -> Option<(Option<expiration::Date>, String)> {
+        match self {
+            Target::Account(app) => app.last_used(id),
+            Target::Local(_) => None,
+        }
+    }
+
+    /// Health's "Not used in the last 30, 90 or 180 days", for each span
+    /// (app/last_used.rs): an account's only.
+    fn not_used(&self) -> Option<Vec<crate::last_used::Report>> {
+        match self {
+            Target::Account(app) => Some(app.not_used()),
+            Target::Local(_) => None,
+        }
+    }
 }
 
 /// A vault's call: an account's app (as `on_account`, with `App::nobody`
@@ -2109,7 +2127,14 @@ pub(crate) fn filled(account: &str, id: &str) {
 /// without the person seeing it.
 #[cfg(phone)]
 pub(crate) fn value_for_fill(account: &str, id: &str, what: &str) -> Option<Zeroizing<String>> {
-    on_phone(account, |app| app.value(id, what).ok())
+    on_phone(account, |app| {
+        let value = app.value(id, what).ok()?;
+        // A login filled is a login used (app/last_used.rs): taken only once
+        // the person picked it, and noted once a day however many of its
+        // values fill.
+        app.note_use(id);
+        Some(value)
+    })
 }
 
 /// An item's value for the iOS app's Swift to put on the pasteboard
@@ -3042,6 +3067,12 @@ pub unsafe extern "C" fn pb_item(account: *const c_char, id: *const c_char) -> *
         view["created"] = json!(item.creation_date);
         view["revisionDate"] = json!(item.revision_date);
         view["passwordChanged"] = json!(item.kept.password_revision_date);
+        // When a login was last used (app/last_used.rs), in words, and the
+        // day: an account's logins only.
+        if let Some((day, words)) = app.last_used(&item.id) {
+            view["lastUsed"] = json!(words);
+            view["lastUsedDay"] = json!(day.map(|d| d.iso()));
+        }
         // How strong its password is (health.rs), for someone who may see it.
         if let Some(password) = item.password.as_ref().filter(|p| {
             !p.is_empty() && item.kind == ItemKind::Login && vault.grid(item).see_passwords
@@ -3935,10 +3966,17 @@ pub extern "C" fn pb_reminder_plan() -> *mut c_char {
     })
 }
 
-/// The logins with something to fix (health.rs), and the items expired or
-/// expiring within 30 days (expiration.rs): `{ok, items: [{id, weak, reused,
-/// unsecured, expires}]}`, `expires` an expiring item's label, else null.
-/// Judged away from the app's other calls.
+/// The logins with something to fix (health.rs), the items expired or
+/// expiring within 30 days (expiration.rs), and an account's logins not used
+/// in the last 30, 90, or 180 days (last_used.rs): `{ok, items: [{id, weak,
+/// reused, unsecured, expires, notUsed}], lastUsed}`. `expires` is an
+/// expiring item's label, else null. `notUsed` is, for each span by its days,
+/// when a login not used in it was last used, in words ("Last used March
+/// 2026", or "Not used yet"), else null: `{"30": .., "90": .., "180": ..}`;
+/// null for a local vault. `lastUsed` is what the report says for each span:
+/// `{since, settling, spans: {"30": {full, heading}, "90": .., "180": ..}}`,
+/// `settling` in counting's first week, when nothing is listed and each
+/// heading says when the list fills in; null for a local vault. Judged away from the app's other calls.
 ///
 /// # Safety
 /// `account` is null or a NUL-terminated UTF-8 string, valid for the call.
@@ -3947,22 +3985,88 @@ pub unsafe extern "C" fn pb_health(account: *const c_char) -> *mut c_char {
     let account = text(account);
     let mut logins = None;
     let mut expiring = Vec::new();
+    let mut not_used = Vec::new();
+    let mut none_stale = Value::Null;
+    let mut counting = Value::Null;
     let _ = vault_value(&account, |target| {
         if let Some(vault) = target.vault() {
             logins = Some(crate::health::logins(vault));
-            expiring = expiration::expiring(vault, expiration::Date::today())
+            let today = expiration::Date::today();
+            expiring = expiration::expiring(vault, today)
                 .into_iter()
                 .map(|(item, status)| (item.id.clone(), expiration::label(status)))
                 .collect();
+            if let Some(reports) = target.not_used() {
+                (not_used, none_stale, counting) = not_used_json(&reports, today);
+            }
         }
         Value::Null
     });
     let Some(logins) = logins else {
-        return out(json!({ "ok": true, "items": [] }));
+        return out(json!({ "ok": true, "items": [], "lastUsed": null }));
     };
-    out(waiting(
-        || json!({ "ok": true, "items": health_items(crate::health::report(&logins), &expiring) }),
-    ))
+    out(waiting(move || {
+        json!({
+            "ok": true,
+            "items": health_items(crate::health::report(&logins), &expiring, &not_used, &none_stale),
+            "lastUsed": counting,
+        })
+    }))
+}
+
+/// Health's "Not used in the last 30, 90 or 180 days" as `pb_health` says
+/// it: each login not used in a span, by its id, with what it says for each
+/// span (`{"30": words or null, ..}`), in the vault's order; what an item
+/// not used in none says (every span null); and `lastUsed`, the heading for
+/// each span.
+fn not_used_json(
+    reports: &[crate::last_used::Report],
+    today: expiration::Date,
+) -> (Vec<(String, Value)>, Value, Value) {
+    let none: serde_json::Map<String, Value> = reports
+        .iter()
+        .map(|r| (r.span.to_string(), Value::Null))
+        .collect();
+    let mut stale: Vec<(String, Value)> = Vec::new();
+    for report in reports {
+        for (id, day) in &report.logins {
+            let at = match stale.iter().position(|(listed, _)| listed == id) {
+                Some(at) => at,
+                None => {
+                    stale.push((id.clone(), Value::Object(none.clone())));
+                    stale.len() - 1
+                }
+            };
+            stale[at].1[report.span.to_string()] = json!(not_used_words(*day, today));
+        }
+    }
+    let spans: serde_json::Map<String, Value> = reports
+        .iter()
+        .map(|r| {
+            (
+                r.span.to_string(),
+                json!({ "full": r.full, "heading": r.heading }),
+            )
+        })
+        .collect();
+    let since = reports.first().and_then(|r| r.since).map(|d| d.iso());
+    // Counting's first week: nothing listed yet, and the heading says when
+    // it fills in.
+    let settling = reports.first().is_some_and(|r| r.settling);
+    (
+        stale,
+        Value::Object(none),
+        json!({ "since": since, "settling": settling, "spans": spans }),
+    )
+}
+
+/// A login not used in a span, as Health says it beside the login: "Last
+/// used March 2026", or "Not used yet".
+fn not_used_words(day: Option<expiration::Date>, today: expiration::Date) -> String {
+    match day {
+        Some(_) => format!("Last used {}", crate::last_used::words(day, today)),
+        None => crate::last_used::words(None, today),
+    }
 }
 
 /// The organizations whose owners and admins see how many of the person's
@@ -4009,26 +4113,45 @@ pub unsafe extern "C" fn pb_test_own_health_seen_by(names: *const c_char) -> *mu
     out(json!({ "ok": true }))
 }
 
-/// Health's items: each login with a password to fix, and each item expired
-/// or expiring within 30 days (`expires`, its label), each item once.
-fn health_items(issues: Vec<crate::health::Issues>, expiring: &[(String, String)]) -> Vec<Value> {
+/// Health's items: each login with a password to fix, each item expired or
+/// expiring within 30 days (`expires`, its label), and each login not used
+/// in one of the spans (`notUsed`, by span; `none_stale` for the others),
+/// each item once.
+fn health_items(
+    issues: Vec<crate::health::Issues>,
+    expiring: &[(String, String)],
+    not_used: &[(String, Value)],
+    none_stale: &Value,
+) -> Vec<Value> {
     let label = |id: &str| {
         expiring
             .iter()
             .find(|(e, _)| e == id)
             .map(|(_, l)| l.clone())
     };
+    let stale = |id: &str| {
+        not_used
+            .iter()
+            .find(|(n, _)| n == id)
+            .map_or_else(|| none_stale.clone(), |(_, spans)| spans.clone())
+    };
     let mut items: Vec<Value> = issues
         .iter()
         .map(|i| {
             let mut v = json!(i);
             v["expires"] = json!(label(&i.id));
+            v["notUsed"] = stale(&i.id);
             v
         })
         .collect();
     for (id, label) in expiring {
         if !issues.iter().any(|i| &i.id == id) {
-            items.push(json!({ "id": id, "weak": false, "reused": 0, "unsecured": false, "expires": label }));
+            items.push(json!({ "id": id, "weak": false, "reused": 0, "unsecured": false, "expires": label, "notUsed": stale(id) }));
+        }
+    }
+    for (id, spans) in not_used {
+        if !issues.iter().any(|i| &i.id == id) && !expiring.iter().any(|(e, _)| e == id) {
+            items.push(json!({ "id": id, "weak": false, "reused": 0, "unsecured": false, "expires": null, "notUsed": spans }));
         }
     }
     items
@@ -5412,6 +5535,26 @@ pub unsafe extern "C" fn pb_copy(
     with_vault(&account, |target| match target {
         Target::Account(app) => done(app.copy(&id, &what)),
         Target::Local(vault) => local_done(vault.copy(&id, &what)),
+    })
+}
+
+/// The person opened a login's website from it, which the app does itself:
+/// a use, noted on this device for its last-used day (app/last_used.rs).
+/// Nothing is sent. A local vault's id is refused, as it keeps no days.
+/// Answers `{ok}`.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_opened_website(
+    account: *const c_char,
+    id: *const c_char,
+) -> *mut c_char {
+    let account = text(account);
+    let id = text(id);
+    with_app(&account, |app| {
+        app.opened_website(&id);
+        json!({ "ok": true })
     })
 }
 

@@ -1790,6 +1790,31 @@ impl Server {
         .map(|_| ())
     }
 
+    /// The account's last-used days (last_used.rs), still encrypted:
+    /// `Some(None)` when none are saved yet, and None from a server that
+    /// doesn't keep them (an older or other server).
+    pub fn last_used(&self, session: &mut Session) -> Result<Option<Option<String>>> {
+        let (status, body) =
+            self.call_answered(session, "GET", "/api/keykeeper/last-used", None)?;
+        if matches!(status, 404 | 405) {
+            return Ok(None);
+        }
+        let body = Self::checked(status, body)?;
+        Ok(Some(body["data"].as_str().map(str::to_owned)))
+    }
+
+    /// Saves the account's last-used days, already encrypted. The server
+    /// learns that they changed, never which items.
+    pub fn save_last_used(&self, session: &mut Session, data: &str) -> Result<()> {
+        self.call(
+            session,
+            "PUT",
+            "/api/keykeeper/last-used",
+            Some(json!({ "data": data })),
+        )
+        .map(|_| ())
+    }
+
     /// Saves an item `Vault::encrypt_item` made: new when it has no id.
     pub fn save_item(
         &self,
