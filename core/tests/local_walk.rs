@@ -272,6 +272,12 @@ fn every_call_on(on: &On, walked: &mut Walked) {
         );
         put("pb_plans", pb_plans(id));
         put("pb_own_health_seen_by", pb_own_health_seen_by(id));
+        let viewed = c("viewed");
+        put(
+            "pb_activity",
+            pb_activity(id, item.as_ptr(), viewed.as_ptr()),
+        );
+        put("pb_activity_seen", pb_activity_seen(id));
         let org = c(stand_in::ORG);
         put(
             "pb_create_collection",
@@ -1545,6 +1551,8 @@ fn every_call_on_a_local_vault_sends_nothing_and_each_refusal_says_so() {
         ("pb_set_passkey_ask_again", ACCOUNT),
         ("pb_plans", ACCOUNT),
         ("pb_own_health_seen_by", ACCOUNT),
+        ("pb_activity", ACCOUNT),
+        ("pb_activity_seen", ACCOUNT),
         ("pb_create_collection", ACCOUNT),
         ("pb_history", ACCOUNT),
         ("pb_item_version", ACCOUNT),

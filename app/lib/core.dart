@@ -538,6 +538,10 @@ class Core {
   late final _openedWebsite = _lib.lookupFunction<_Str2, _Str2>(
     'pb_opened_website',
   );
+  late final _activity = _lib.lookupFunction<_Str3, _Str3>('pb_activity');
+  late final _activitySeen = _lib.lookupFunction<_Str1, _Str1>(
+    'pb_activity_seen',
+  );
   late final _totp = _lib.lookupFunction<_Str2, _Str2>('pb_totp');
   late final _fieldCode = _lib.lookupFunction<_Str3, _Str3>('pb_field_code');
   late final _save = _lib.lookupFunction<_Str3, _Str3>('pb_save');
@@ -2596,6 +2600,28 @@ class Core {
   String? reveal(String id, String what) =>
       _with([account, id, what], (p) => _answer(_reveal(p[0], p[1], p[2])))
           as String?;
+
+  /// Tells the item's organization's event log what the person did with it
+  /// (meta DESIGN.md, "Activity from the apps"), as upstream's apps tell
+  /// theirs: `viewed` (its details shown), `shown:<what>` (one of its
+  /// secrets, as [reveal] names it), or `shownInEditor` (the editor's Show).
+  /// The core notes it only for an organization's item, and notes copying
+  /// itself, as it copies. Nothing for a local vault.
+  void activity(String id, String what) {
+    if (isLocal()) return;
+    _with([account, id, what], (p) => _answer(_activity(p[0], p[1], p[2])));
+  }
+
+  /// The account's organizations that see what the person does with their
+  /// items here, by name (settings.dart, [activityLine]). None while
+  /// locked, and for a local vault.
+  List<String> activitySeenBy() {
+    if (isLocal()) return const [];
+    final answer = _with([account], (p) => _answer(_activitySeen(p[0])));
+    return answer is Map && answer['seenBy'] is List
+        ? (answer['seenBy'] as List).cast<String>()
+        : const [];
+  }
 
   /// Copies without the value passing through Dart; secrets clear after 30
   /// seconds. On phones the app's own code (Kotlin, Swift) takes it from the
