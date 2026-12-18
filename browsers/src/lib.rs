@@ -16,10 +16,16 @@
 //!
 //! Finding profiles reads no passwords: only each profile's name, the account
 //! it's signed in to, and whether it's the browser's default.
+//!
+//! It also lists each profile's browser extensions, for the inventory an
+//! organization sees (DESIGN.md, "Browser extension management";
+//! extensions.rs): only what each extension is and what it may do, never
+//! history, browsing data, or an extension's storage, and nothing written.
 
 mod choose;
 mod chromium;
 mod der;
+mod extensions;
 mod firefox;
 mod home;
 mod keys;
@@ -27,6 +33,8 @@ mod nss;
 mod running;
 mod sqlite;
 
+#[cfg(test)]
+mod extension_tests;
 #[cfg(any(test, feature = "fixtures"))]
 pub mod fixtures;
 #[cfg(test)]
@@ -36,7 +44,8 @@ use std::path::PathBuf;
 
 use zeroize::Zeroizing;
 
-pub use choose::{choose, Choice, Rule};
+pub use choose::{choose, is_work, Choice, Rule};
+pub use extensions::{every_site, password_manager, Extension, Flag, Source};
 pub use home::Home;
 pub use keys::{KeyError, Keys, SystemKeys};
 
@@ -292,6 +301,16 @@ pub fn saving_on(profile: &Profile) -> Option<bool> {
         Browser::Safari => None,
         _ => chromium::saving_on(profile),
     }
+}
+
+/// The browser extensions in this profile, sorted by id: each one's id,
+/// name, version, where it came from, whether it's on, its permissions and
+/// host access, and its flags (extensions.rs). Read only, from the profile's
+/// own files; the browser can be open.
+pub fn read_extensions(profile: &Profile) -> Vec<Extension> {
+    #[cfg(any(test, feature = "fixtures"))]
+    fixtures::note_extensions_read(&profile.dir);
+    extensions::read(profile)
 }
 
 /// Whether the browser has this profile open now.

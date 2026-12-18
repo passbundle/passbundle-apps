@@ -23,6 +23,15 @@
 //! opens the item's attachment with that name (its contents in base64), and
 //! `{"action": "deleteAttachment", item, name}` deletes it.
 //!
+//! The inventory of browser extensions too, through the app's own calls
+//! (e2e/tests/extension-inventory.spec.ts; DESIGN.md, "Browser extension
+//! management"): `{"action": "extensionInventory", home, managed?,
+//! computer?}` signs in afresh on a new device, as the computer named
+//! `computer`, with the made-up browsers in `home` (its `home/` folder laid
+//! out as this computer's OS lays one out) and every profile when
+//! `managed`, and prints which organizations see it (`seenBy`), whether it
+//! was sent (`sent`), and whether every profile went (`everyProfile`).
+//!
 //! Sends too, through the app's own calls (e2e/tests/core-send.spec.ts):
 //! `{"action": "makeSend", name, text, hidden?, password?}` makes a text
 //! Send and prints its link, `{"action": "makeFileSend", name, path,
@@ -92,6 +101,11 @@ fn main() {
         let d: Value = serde_json::from_str(&std::fs::read_to_string(path).expect("the draft"))
             .expect("draft JSON");
         if let Some(action) = d["action"].as_str() {
+            if action == "extensionInventory" {
+                let answer = extension_inventory(&d, server_url, &pem, email, password);
+                println!("{}", json!({ "items": items, "extensions": answer }));
+                return;
+            }
             if matches!(action, "makeSend" | "makeFileSend" | "sends") {
                 let answer = sends(action, &d, server_url, &pem, email, password);
                 println!("{}", json!({ "items": items, "send": answer }));
@@ -156,6 +170,35 @@ fn main() {
         saved = true;
     }
     println!("{}", json!({ "items": items, "saved": saved }));
+}
+
+/// The inventory of browser extensions, through the app's own calls, signed
+/// in afresh on a new device, which syncs and so reports
+/// (`App::watch_extensions`): which organizations see it, whether it was
+/// sent, and whether every profile went.
+fn extension_inventory(d: &Value, server: &str, pem: &[u8], email: &str, password: &str) -> Value {
+    passbundle_core::server::trust_only_for_tests(pem);
+    let root = std::path::PathBuf::from(d["home"].as_str().expect("home"));
+    let every_profile = d["managed"].as_bool().unwrap_or(false);
+    let computer = d["computer"].as_str().map(str::to_owned);
+    let dir = std::env::temp_dir().join(format!("pb-interop-{}", uuid::Uuid::new_v4().simple()));
+    let mut app = App::open(Store::new(&dir), Box::new(MemorySecretStore::default()));
+    app.watch_extensions(Some(std::sync::Arc::new(move || {
+        Some(passbundle_core::extension_inventory::Here {
+            home: passbundle_browsers::Home::inside(&root, passbundle_browsers::Platform::this()),
+            every_profile,
+            computer: computer.clone(),
+        })
+    })));
+    app.sign_in(server, email, password).expect("signing in");
+    let (seen_by, every) = app.extension_inventory_seen_by();
+    let answer = json!({
+        "seenBy": seen_by,
+        "sent": Store::new(&dir).extension_inventory_sent().is_some(),
+        "everyProfile": every,
+    });
+    let _ = std::fs::remove_dir_all(dir);
+    answer
 }
 
 /// A passkey action, through the app's own calls, signed in afresh: making

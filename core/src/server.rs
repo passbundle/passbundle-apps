@@ -1647,6 +1647,62 @@ impl Server {
         Ok(Some(body["kept"].as_bool() != Some(false)))
     }
 
+    /// The organizations that see the browser extensions on this person's
+    /// computers, by id and name: those they've joined that have "Browser
+    /// extensions on computers" on (DESIGN.md in the meta repo, "Browser
+    /// extension management"). None when the server doesn't have it (an
+    /// older or other server).
+    pub fn extension_inventory_seen_by(
+        &self,
+        session: &mut Session,
+    ) -> Result<Option<Vec<(String, String)>>> {
+        let (status, body) = self.call_answered(
+            session,
+            "GET",
+            "/api/keykeeper/extension-inventory/seen-by",
+            None,
+        )?;
+        if matches!(status, 404 | 405) {
+            return Ok(None);
+        }
+        let body = Self::checked(status, body)?;
+        Ok(Some(
+            body["data"]
+                .as_array()
+                .map(|orgs| {
+                    orgs.iter()
+                        .filter_map(|o| {
+                            Some((o["id"].as_str()?.to_owned(), o["name"].as_str()?.to_owned()))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+        ))
+    }
+
+    /// Sends the report of the browser extensions on this computer
+    /// (extension_inventory.rs), for the organizations that see it. Whether
+    /// the server kept it (it doesn't once none of the person's organizations
+    /// sees it), or None when the server doesn't take it (an older or other
+    /// server).
+    pub fn report_extension_inventory(
+        &self,
+        session: &mut Session,
+        report: &Value,
+    ) -> Result<Option<bool>> {
+        let (status, body) = self.call_answered(
+            session,
+            "PUT",
+            "/api/keykeeper/extension-inventory",
+            Some(report.clone()),
+        )?;
+        if matches!(status, 404 | 405) {
+            return Ok(None);
+        }
+        let body = Self::checked(status, body)?;
+        Ok(Some(body["kept"].as_bool() != Some(false)))
+    }
+
     /// Which nudge about two-step login the vault shows, if any
     /// (two_step_nudge.rs): None from a server without it (an older or other
     /// server), as from one that says none.

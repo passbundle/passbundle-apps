@@ -174,6 +174,8 @@ fn call_everything(server: &Server, session: &mut Session, password: &str) {
         reused: 0,
     };
     let _ = server.report_own_health(session, &counts);
+    let _ = server.extension_inventory_seen_by(session);
+    let _ = server.report_extension_inventory(session, &json!({ "profiles": [] }));
     let _ = server.two_step_nudge(session);
     let _ = server.dismiss_two_step_nudge(session);
     let _ = server.set_passkey_ask_again(session, "chosenSites", Some("2.a|b|c"), "hash");
@@ -517,6 +519,16 @@ fn no_request_an_account_makes_follows_a_redirect() {
     redirected(
         "health",
         server.report_own_health(&mut session, &counts).map(|_| ()),
+    );
+    redirected(
+        "extensions seen",
+        server.extension_inventory_seen_by(&mut session).map(|_| ()),
+    );
+    redirected(
+        "extensions",
+        server
+            .report_extension_inventory(&mut session, &json!({ "profiles": [] }))
+            .map(|_| ()),
     );
     redirected("nudge", server.two_step_nudge(&mut session).map(|_| ()));
     redirected(

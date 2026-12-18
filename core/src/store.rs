@@ -250,6 +250,9 @@ impl Store {
             REMINDER_SCHEDULE,
             SEALED_REFRESH_TOKEN,
             crate::pin::FILE,
+            // The next account here sends its own report of the browser
+            // extensions on this computer (extension_inventory.rs).
+            "extension-inventory.json",
         ] {
             self.remove(name);
         }
@@ -346,6 +349,30 @@ impl Store {
 
     pub fn save_browser_import_offered(&self) -> Result<()> {
         self.write("browser-import.json", "{\"offered\":true}")
+    }
+
+    /// The last report of this computer's browser extensions this account
+    /// sent (extension_inventory.rs): its fingerprint, and when, in seconds
+    /// since 1970.
+    pub fn extension_inventory_sent(&self) -> Option<(String, u64)> {
+        let kept: serde_json::Value =
+            serde_json::from_str(&self.read("extension-inventory.json")?).ok()?;
+        Some((
+            kept["fingerprint"].as_str()?.to_owned(),
+            kept["sentAt"].as_u64()?,
+        ))
+    }
+
+    pub fn save_extension_inventory_sent(&self, fingerprint: &str, at: u64) -> Result<()> {
+        self.write(
+            "extension-inventory.json",
+            &serde_json::json!({ "fingerprint": fingerprint, "sentAt": at }).to_string(),
+        )
+    }
+
+    /// Forgets it: the next report goes whatever it says.
+    pub fn forget_extension_inventory_sent(&self) {
+        self.remove("extension-inventory.json");
     }
 
     /// Its folder; None for `Store::none`.

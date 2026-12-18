@@ -269,6 +269,10 @@ fn every_call_on(on: &On, walked: &mut Walked) {
         );
         put("pb_plans", pb_plans(id));
         put("pb_own_health_seen_by", pb_own_health_seen_by(id));
+        put(
+            "pb_extension_inventory_seen_by",
+            pb_extension_inventory_seen_by(id),
+        );
         let org = c(stand_in::ORG);
         put(
             "pb_create_collection",
@@ -531,6 +535,7 @@ const NOT_ABOUT_A_VAULT: [(&str, &str); 60] = [
     ("pb_test_expiration", "a test hook"),
     ("pb_test_fields", "a test hook"),
     ("pb_test_own_health_seen_by", "a test hook"),
+    ("pb_test_extension_inventory_seen_by", "a test hook"),
     ("pb_test_browsers", "a test hook"),
     ("pb_test_browsers_read", "a test hook"),
     ("pb_test_managed", "a test hook"),
@@ -1504,6 +1509,7 @@ fn every_call_on_a_local_vault_sends_nothing_and_each_refusal_says_so() {
         ("pb_set_passkey_ask_again", ACCOUNT),
         ("pb_plans", ACCOUNT),
         ("pb_own_health_seen_by", ACCOUNT),
+        ("pb_extension_inventory_seen_by", ACCOUNT),
         ("pb_create_collection", ACCOUNT),
         ("pb_history", ACCOUNT),
         ("pb_item_version", ACCOUNT),

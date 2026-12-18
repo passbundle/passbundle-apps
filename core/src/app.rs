@@ -282,6 +282,11 @@ pub struct App {
     own_health_seen_by: Vec<String>,
     /// Each own login's weak-or-not, by id and revision (health::own_counts).
     own_weak: std::collections::HashMap<String, bool>,
+    /// The browser extensions on this computer, for the organizations that
+    /// see them (extension_inventory.rs, `report_extensions`): where to look,
+    /// and what this unlock learned.
+    #[cfg(not(phone))]
+    extensions: crate::extension_inventory::Watch,
     /// The desktop agent's tray was told of items to be reminded about, so
     /// signing out tells it there are none.
     told_agent: bool,
@@ -442,6 +447,8 @@ impl App {
             own_health_unheard: false,
             own_health_seen_by: Vec::new(),
             own_weak: Default::default(),
+            #[cfg(not(phone))]
+            extensions: Default::default(),
             told_agent: false,
             opened_with_pin: false,
             export_confirmed: None,
@@ -1395,7 +1402,112 @@ impl App {
         // generator's settings as they are here.
         let _ = self.sync_settings();
         self.report_own_health();
+        #[cfg(not(phone))]
+        self.report_extensions();
         Ok(())
+    }
+
+    /// Where this account's app looks for the browsers on this computer,
+    /// for the inventory of their extensions, in place of the bridge's
+    /// (tests, and the e2e suite's interop tool).
+    #[cfg(not(phone))]
+    pub fn watch_extensions(&mut self, source: Option<crate::extension_inventory::Source>) {
+        self.extensions.source = source;
+        self.extensions.looked = None;
+    }
+
+    /// Tells the organizations that see it which browser extensions are on
+    /// this computer (extension_inventory.rs; DESIGN.md in the meta repo,
+    /// "Browser extension management"): only while an organization this
+    /// person has joined sees them, which the server says (`seen-by`), at
+    /// most once an hour while unlocked, and only when the report differs
+    /// from the last one this account sent from here, or a day after it.
+    /// Never for a vault on this device only, which has no server, and not
+    /// again this unlock once a server says it doesn't take them. Never
+    /// fails a sync. What `seen-by` answers is kept for the person to see
+    /// (`extension_inventory_seen_by`).
+    #[cfg(not(phone))]
+    fn report_extensions(&mut self) {
+        use crate::extension_inventory as inventory;
+        let watch = &mut self.extensions;
+        if watch.unheard
+            || watch
+                .looked
+                .is_some_and(|at| at.elapsed() < inventory::LOOK_EVERY)
+        {
+            return;
+        }
+        let Some(source) = watch.source.clone().or_else(inventory::everywhere) else {
+            return;
+        };
+        let (Some(server), Some(session), Some(vault)) =
+            (&self.server, self.session.as_mut(), &self.vault)
+        else {
+            return;
+        };
+        if !vault.in_an_organization() {
+            watch.seen_by.clear();
+            return;
+        }
+        // No browsers to look at (a build with test hooks that wasn't given
+        // any): nothing is asked of the server either.
+        let Some(here) = source() else {
+            return;
+        };
+        // Looked at now, whatever comes of it: tried again in an hour.
+        watch.looked = Some(Instant::now());
+        let seen = match server.extension_inventory_seen_by(session) {
+            Ok(Some(seen)) => seen,
+            Ok(None) => {
+                watch.unheard = true;
+                watch.seen_by.clear();
+                return;
+            }
+            Err(_) => return,
+        };
+        watch.seen_by = seen.iter().map(|(_, name)| name.clone()).collect();
+        if seen.is_empty() {
+            self.store.forget_extension_inventory_sent();
+            return;
+        }
+        watch.every_profile = here.every_profile;
+        let ids: Vec<String> = seen.into_iter().map(|(id, _)| id).collect();
+        let domains = inventory::domains_of(self.store.sync().as_deref(), &ids);
+        let report = inventory::report(&here, &vault.email, &domains);
+        let fingerprint = inventory::fingerprint(&report);
+        let now = SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        if !inventory::due(&fingerprint, self.store.extension_inventory_sent(), now) {
+            return;
+        }
+        match server.report_extension_inventory(session, &report) {
+            Ok(Some(true)) => {
+                let _ = self.store.save_extension_inventory_sent(&fingerprint, now);
+            }
+            // Turned off since: nothing was kept, and nobody sees it.
+            Ok(Some(false)) => {
+                watch.seen_by.clear();
+                self.store.forget_extension_inventory_sent();
+            }
+            Ok(None) => {
+                watch.unheard = true;
+                watch.seen_by.clear();
+            }
+            // Offline, or too many reports: tried again at the next look.
+            Err(_) => {}
+        }
+    }
+
+    /// The organizations whose owners and admins see the browser extensions
+    /// on this computer, by name, as the server last said this unlock
+    /// (`report_extensions`), and whether they see every profile (a computer
+    /// the install command set up) or work profiles only; empty when none
+    /// does. For the line Settings shows the person.
+    #[cfg(not(phone))]
+    pub fn extension_inventory_seen_by(&self) -> (&[String], bool) {
+        (&self.extensions.seen_by, self.extensions.every_profile)
     }
 
     /// Tells the server how many of the person's own logins have weak or
@@ -1874,6 +1986,8 @@ impl App {
 
     /// Drops every key and everything decrypted.
     pub fn lock(&mut self) {
+        #[cfg(not(phone))]
+        self.extensions.forget();
         self.own_health = None;
         self.own_health_unheard = false;
         self.own_health_seen_by.clear();

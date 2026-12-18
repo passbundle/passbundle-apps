@@ -142,6 +142,29 @@ fn here() -> LocalVaults {
     os::policy().local_vaults()
 }
 
+/// Whether an administrator set this computer up: the install command, or
+/// an MDM's profile, set the server or the organization key fingerprint here
+/// (`Policy::is_managed`). Then the inventory of browser extensions reports
+/// every profile, as machine policy reaches every profile (meta repo
+/// DESIGN.md, "Browser extension management", "Which profiles"). Read again
+/// at each call. Test builds read what a test gave in place of the places,
+/// if any.
+#[cfg(all(not(test), not(phone)))]
+pub fn computer_is_managed() -> bool {
+    #[cfg(feature = "test-hooks")]
+    if let Some(given) = test_hooks::given_managed() {
+        return given;
+    }
+    os::policy().is_managed()
+}
+
+/// `computer_is_managed`, in the core's own unit tests: this thread's, or
+/// none (`test_hooks`).
+#[cfg(all(test, not(phone)))]
+pub fn computer_is_managed() -> bool {
+    test_hooks::here().is_managed()
+}
+
 #[cfg(all(not(test), phone))]
 fn here() -> LocalVaults {
     ON_PHONE.local_vaults()
@@ -242,6 +265,20 @@ pub mod test_hooks {
         *GIVEN
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Given::NotRead);
+    }
+
+    /// Whether what a test gave says the computer is managed, if it gave
+    /// something; a phone's not-yet-read values say it isn't.
+    #[cfg(all(feature = "test-hooks", not(test), not(phone)))]
+    pub(super) fn given_managed() -> Option<bool> {
+        let given = GIVEN
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()?;
+        Some(match given {
+            Given::Policy(policy) => policy.is_managed(),
+            Given::NotRead => false,
+        })
     }
 
     #[cfg(all(feature = "test-hooks", not(test)))]
