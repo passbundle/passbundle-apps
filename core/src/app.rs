@@ -553,6 +553,21 @@ impl App {
         self.vault.as_ref()
     }
 
+    /// The sync kept on this device, as the server sent it: what a locked
+    /// account still says in the clear (save_nudge.rs, `Sides::kept`).
+    pub(crate) fn kept_sync(&self) -> Option<String> {
+        self.store.sync()
+    }
+
+    /// This account's server and session, for a call another module makes
+    /// (sort_fix.rs). None while it's signed out or has no session.
+    pub(crate) fn connection(&mut self) -> Option<(&Server, &mut Session)> {
+        match (&self.server, self.session.as_mut()) {
+            (Some(server), Some(session)) => Some((server, session)),
+            _ => None,
+        }
+    }
+
     /// Makes an account on the server (docs/core.md, "Making an account"),
     /// then signs in to it, as `sign_in`. Slow: the master key twice, and a
     /// new RSA key pair (`register` takes one made beforehand, away from the
@@ -3004,8 +3019,10 @@ impl App {
     /// organization keeps items out of Personal (`Vault::keeps_items_out`;
     /// the server would refuse it there). Then only a shared folder the
     /// person may add items to, as an import has them
-    /// (`import_shared_folders`), starting in the first where they may also
-    /// edit items and see passwords, before any other.
+    /// (`import_shared_folders`), starting in the person's own folder where
+    /// the organization made them one (the meta repo's DESIGN.md, "Work and
+    /// personal", "Each member's own folder"), otherwise in the first where
+    /// they may also edit items and see passwords, before any other.
     ///
     /// Why those first: a passkey in a folder that hides passwords still
     /// signs in (it's used and never shown, as a hidden password still
@@ -3032,9 +3049,11 @@ impl App {
                 .get(id)
                 .is_some_and(|g| g.edit && g.see_passwords)
         };
+        let own = |id: &str| vault.own_folders.values().any(|f| f == id);
         let start = shared
             .iter()
-            .find(|(_, folder)| replaceable(folder))
+            .find(|(_, folder)| own(folder))
+            .or_else(|| shared.iter().find(|(_, folder)| replaceable(folder)))
             .or_else(|| shared.first())
             .cloned();
         NewItemPlaces {

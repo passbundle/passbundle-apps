@@ -131,6 +131,60 @@ fn a_shared_folder_the_person_can_only_see_takes_no_new_item() {
     assert_eq!(both.start, Some((ORG.to_owned(), IT.to_owned())));
 }
 
+/// The sample as `sample` makes it, with IT the person's own folder in
+/// Contoso (upstream's type 1, as the server marks it) and Accounting
+/// beside it, both taking new items; or IT someone else's own folder, as
+/// an admin sees it, by its member's email.
+fn with_own_it(url: &str, theirs: bool) -> Sample {
+    Sample::new(url, &[], move |sync| {
+        sync["profile"]["organizations"][0]["type"] = 2.into();
+        sync["policies"] = json!([{ "organizationId": ORG, "type": 5, "enabled": true }]);
+        sync["collections"][0]["keykeeper"] = grid(true, true);
+        sync["collections"][0]["type"] = 1.into();
+        sync["collections"][0]["defaultUserCollectionEmail"] = if theirs {
+            Value::Null
+        } else {
+            json!("someone@contoso.example")
+        };
+        sync["collections"]
+            .as_array_mut()
+            .unwrap()
+            .push(accounting(grid(true, true)));
+    })
+}
+
+// The meta repo's DESIGN.md, "Work and personal": under the policy, New
+// and Android's autofill save start in the person's own folder.
+#[test]
+fn a_new_item_starts_in_the_persons_own_folder_where_they_have_one() {
+    let (url, _) = stand_in(vec![]);
+
+    // Accounting comes first by name and takes new items, but IT is theirs.
+    let mine = with_own_it(&url, true);
+    let member = mine.unlocked();
+    assert_eq!(member.vault().unwrap().own_folder(ORG), Some(IT));
+    let own = places(&member);
+    assert_eq!(own.shared, shared(&[ACCOUNTING, IT]));
+    assert_eq!(own.start, Some((ORG.to_owned(), IT.to_owned())));
+
+    // Someone else's own folder is any other folder: Accounting, first.
+    let others = with_own_it(&url, false);
+    let member = others.unlocked();
+    assert_eq!(member.vault().unwrap().own_folder(ORG), None);
+    assert_eq!(
+        places(&member).start,
+        Some((ORG.to_owned(), ACCOUNTING.to_owned()))
+    );
+
+    // Without one, as before: the first where they may edit and see passwords.
+    let none = sample(&url, 2, true, grid(true, true), Some(grid(true, true))).unlocked();
+    assert_eq!(none.vault().unwrap().own_folder(ORG), None);
+    assert_eq!(
+        places(&none).start,
+        Some((ORG.to_owned(), ACCOUNTING.to_owned()))
+    );
+}
+
 #[test]
 fn saving_keeps_a_bound_persons_new_items_out_of_personal_and_their_own_unchanged() {
     let (url, asked) = stand_in(vec![]);
