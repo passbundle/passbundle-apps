@@ -575,6 +575,26 @@ impl App {
         self.store.sync()
     }
 
+    /// The notice that this work account's contents are the company's, the
+    /// first time it unlocks after joining an organization with "Remove
+    /// individual vault" on (company_notice.rs): once per organization on
+    /// this device. None once each is shown, or while it's locked.
+    pub fn company_notice(&self) -> Option<crate::company_notice::Notice> {
+        let vault = self.vault.as_ref()?;
+        let shown = self.store.company_notices_shown();
+        crate::company_notice::notice(vault, &shown)
+    }
+
+    /// "OK" on that notice: remembered for this account and organization
+    /// on this device, and never shown again for it.
+    pub fn company_notice_shown(&mut self, organization_id: &str) -> Result<()> {
+        let mut shown = self.store.company_notices_shown();
+        if !shown.iter().any(|o| o == organization_id) {
+            shown.push(organization_id.to_owned());
+        }
+        self.store.save_company_notices_shown(&shown)
+    }
+
     /// This account's server and session, for a call another module makes
     /// (sort_fix.rs). None while it's signed out or has no session.
     pub(crate) fn connection(&mut self) -> Option<(&Server, &mut Session)> {

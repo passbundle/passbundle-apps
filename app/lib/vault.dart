@@ -33,6 +33,7 @@ import 'attaching.dart';
 import 'autofill_offer.dart';
 import 'browser_import.dart';
 import 'closed_reminders.dart';
+import 'company_notice.dart';
 import 'core.dart';
 import 'editor.dart';
 import 'generator.dart';
@@ -386,6 +387,12 @@ class VaultScreenState extends State<VaultScreen> {
       // A sign-in to save opens the editor; the offer waits for another time.
       final saving = widget.start?.save != null || await saveOffered();
       if (!mounted) return;
+      // The first unlock after joining a work account's organization: what
+      // its admins can see, said once, with OK (company_notice.dart).
+      if (!saving && !widget.local) {
+        await showCompanyNotice(context, widget.core);
+        if (!mounted) return;
+      }
       if (!saving && offer) {
         final method = await offerBiometricUnlock(context);
         if (!mounted) return;
@@ -721,6 +728,12 @@ class VaultScreenState extends State<VaultScreen> {
     // The search is every account's there, and this one's elsewhere.
     if (searchesChange && query.isNotEmpty) reload();
   }
+
+  /// At the top of the person's own folder in a work account: what its
+  /// organization's admins can see (company_notice.dart).
+  String? get companyLine => filter == Filter.collection
+      ? places.collection(filterId)?['companyLine'] as String?
+      : null;
 
   /// Over Health's list on a computer: its reports, and who sees how many of
   /// the person's own passwords are weak, reused, or exposed (own_health.dart).
@@ -1779,7 +1792,10 @@ class VaultScreenState extends State<VaultScreen> {
                         filter == Filter.health &&
                             (health.isNotEmpty || seenBy.isNotEmpty)
                         ? healthHeader
-                        : null,
+                        : switch (companyLine) {
+                            final line? => CompanyLine(line),
+                            null => null,
+                          },
                     badges: !const {
                       Filter.folder,
                       Filter.noFolder,
@@ -2168,6 +2184,12 @@ class VaultScreenState extends State<VaultScreen> {
           SliverPadding(
             padding: const EdgeInsets.fromLTRB(20, 8, 20, 4),
             sliver: SliverToBoxAdapter(child: SeenByLine(seenBy)),
+          ),
+        // The person's own folder in a work account: what its admins see.
+        if (companyLine case final line?)
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(20, 8, 20, 4),
+            sliver: SliverToBoxAdapter(child: CompanyLine(line)),
           ),
         if (inside.isNotEmpty) ...[
           const SliverToBoxAdapter(child: SizedBox(height: 8)),
@@ -3469,7 +3491,8 @@ class ItemList extends StatefulWidget {
   final Widget? emptyState;
 
   /// Over the rows, under the title: Health's reports, and who sees how many
-  /// of the person's own passwords are weak, reused, or exposed.
+  /// of the person's own passwords are weak, reused, or exposed; or on the
+  /// person's own folder in a work account, what its admins can see.
   final Widget? header;
 
   /// What the list shows: All items, a kind, a folder.

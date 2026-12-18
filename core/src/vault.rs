@@ -78,6 +78,24 @@ pub struct OrganizationData {
     pub keykeeper_email_domains: Vec<String>,
     #[serde(default, deserialize_with = "strings")]
     pub keykeeper_work_sites: Vec<String>,
+    /// The organization's MSP, by name, where it's an MSP's client; none
+    /// otherwise (the meta repo's DESIGN.md, "Work and personal", "Saying
+    /// plainly what's the company's").
+    #[serde(default, deserialize_with = "text")]
+    pub keykeeper_msp_name: Option<String>,
+}
+
+/// A string the server sent, or none for anything else: never an error
+/// that would stop the sync opening.
+fn text<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<String>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned))
 }
 
 /// A list of strings the server sent; anything else in it, or anything but
@@ -1312,6 +1330,10 @@ pub struct Vault {
     /// When an import sorted each item, by id, as the server says it to
     /// the item's person (sort_fix.rs): only those it marked.
     pub sorted_at: HashMap<String, String>,
+    /// The organizations with "Remove individual vault" on, in the order
+    /// the profile lists them, each with its MSP's name where it's an MSP's
+    /// client: what a work account's contents belong to (company_notice.rs).
+    pub work_organizations: Vec<(String, Option<String>)>,
     /// A work account: one of its organizations has "Remove individual
     /// vault" on, whether or not it binds the person (the meta repo's
     /// DESIGN.md, "Work and personal", "Nudges both ways"). Any other
@@ -1511,6 +1533,19 @@ impl Vault {
             .iter()
             .filter_map(|c| Some((c.id.clone(), c.keykeeper_sorted_at.clone()?)))
             .collect();
+        let work_organizations: Vec<(String, Option<String>)> = sync
+            .profile
+            .organizations
+            .iter()
+            .filter(|o| {
+                sync.policies.as_array().into_iter().flatten().any(|p| {
+                    p["type"].as_u64() == Some(5)
+                        && p["enabled"] == true
+                        && p["organizationId"] == o.id.as_str()
+                })
+            })
+            .map(|o| (o.id.clone(), o.keykeeper_msp_name.clone()))
+            .collect();
         let work_account = sync.policies.as_array().into_iter().flatten().any(|p| {
             p["type"].as_u64() == Some(5)
                 && p["enabled"] == true
@@ -1579,6 +1614,7 @@ impl Vault {
             org_domains,
             work_sites,
             sorted_at,
+            work_organizations,
             work_account,
             organizations,
             makes_folders,

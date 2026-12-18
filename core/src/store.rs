@@ -371,6 +371,30 @@ impl Store {
         )
     }
 
+    /// The organizations whose "this work account is the company's" notice
+    /// this account showed on this device (company_notice.rs), by id: shown
+    /// once each, never sent.
+    pub fn company_notices_shown(&self) -> Vec<String> {
+        self.read("company-notices.json")
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .and_then(|v| {
+                v["shown"].as_array().map(|a| {
+                    a.iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn save_company_notices_shown(&self, shown: &[String]) -> Result<()> {
+        self.write(
+            "company-notices.json",
+            &serde_json::json!({ "shown": shown }).to_string(),
+        )
+    }
+
     /// Its folder; None for `Store::none`.
     pub fn dir(&self) -> Option<&Path> {
         self.dir.as_deref()

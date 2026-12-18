@@ -459,6 +459,15 @@ fn every_call_on(on: &On, walked: &mut Walked) {
         put("pb_save_nudge", pb_save_nudge(id, login.as_ptr()));
         put("pb_sort_fix", pb_sort_fix(id, item.as_ptr()));
         put("pb_move_sorted", pb_move_sorted(id, item.as_ptr()));
+        // What a work account's contents are (company_notice.rs): nothing to
+        // say for a vault without an organization that keeps items out of
+        // Personal, and "OK" only remembered on this device.
+        put("pb_company_notice", pb_company_notice(id));
+        let organization = c("no-such-organization");
+        put(
+            "pb_company_notice_shown",
+            pb_company_notice_shown(id, organization.as_ptr()),
+        );
         let passkey = c(&json!({
             "rpId": "walk.example.test",
             "userHandle": "dXNlcg",
@@ -1521,6 +1530,8 @@ fn every_call_on_a_local_vault_sends_nothing_and_each_refusal_says_so() {
     assert_eq!(get("pb_save_nudge"), &Value::Null);
     assert_eq!(get("pb_sort_fix"), &Value::Null);
     assert_eq!(get("pb_move_sorted")["ok"], false);
+    assert_eq!(get("pb_company_notice"), &Value::Null);
+    assert_eq!(get("pb_company_notice_shown")["ok"], true);
 
     // What refuses a local vault, with its reason.
     for (name, words) in [

@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:passbundle/company_notice.dart';
 import 'package:passbundle/core.dart';
 import 'package:passbundle/icons.dart';
 import 'package:passbundle/local_vault.dart';
@@ -229,6 +230,9 @@ final showcaseIcons = <String>[];
 /// is locked (no one at it), the vault would lock in the middle of a test. So
 /// tests start with "Lock when the computer sleeps" off, unless they're about it.
 void machineDoesntLock(bool lockOnSleep) {
+  // And no notice about a work account's contents over the vault, but in
+  // the tests about it (company_notice_test.dart).
+  companyNoticeShows = false;
   final answer = Core().setPreferences({
     'lockAfterMinutes': 15,
     'lockOnSleep': lockOnSleep,

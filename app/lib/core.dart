@@ -570,6 +570,12 @@ class Core {
   );
   late final _saveNudge = _lib.lookupFunction<_Str2, _Str2>('pb_save_nudge');
   late final _sortFix = _lib.lookupFunction<_Str2, _Str2>('pb_sort_fix');
+  late final _companyNotice = _lib.lookupFunction<_Str1, _Str1>(
+    'pb_company_notice',
+  );
+  late final _companyNoticeShown = _lib.lookupFunction<_Str2, _Str2>(
+    'pb_company_notice_shown',
+  );
   late final _moveSorted = _lib.lookupFunction<_Str2, _Str2>(
     'pb_move_sorted',
   );
@@ -762,6 +768,20 @@ class Core {
             jsonEncode({'username': username, 'uris': uris}),
           ], (p) => _answer(_saveNudge(p[0], p[1])))
           as Map<String, dynamic>?;
+
+  /// The notice that this work account's contents are the company's, the
+  /// first time it unlocks after joining (core/src/company_notice.rs):
+  /// `{organizationId, words}`, or null once it's shown on this device.
+  Map<String, dynamic>? companyNotice() =>
+      _with([account], (p) => _answer(_companyNotice(p[0])))
+          as Map<String, dynamic>?;
+
+  /// "OK" on that notice: remembered for this account and organization on
+  /// this device.
+  void companyNoticeShown(String organizationId) => _with([
+    account,
+    organizationId,
+  ], (p) => _answer(_companyNoticeShown(p[0], p[1])));
 
   /// The move "All accounts" offers for a login an import sorted, in the
   /// account shown (core/src/sort_fix.rs; DESIGN.md, "Work and personal",

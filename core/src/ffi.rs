@@ -937,6 +937,49 @@ pub unsafe extern "C" fn pb_save_nudge(
     )
 }
 
+/// The notice that a work account's contents are the company's, the first
+/// time it unlocks after joining an organization with "Remove individual
+/// vault" on (`App::company_notice`; the meta repo's DESIGN.md, "Work and
+/// personal", "Saying plainly what's the company's"): `{organizationId,
+/// words}`, or null once it's shown on this device, for a local vault, and
+/// while it's locked.
+///
+/// # Safety
+/// `account` is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_company_notice(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_vault(&account, |target| match target {
+        Target::Account(app) => match app.company_notice() {
+            Some(n) => json!({ "organizationId": n.organization_id, "words": n.words }),
+            None => Value::Null,
+        },
+        Target::Local(_) => Value::Null,
+    })
+}
+
+/// "OK" on that notice (`App::company_notice_shown`): remembered for the
+/// account and organization on this device. `{ok}`; nothing for a local
+/// vault, which has no organization.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_company_notice_shown(
+    account: *const c_char,
+    organization: *const c_char,
+) -> *mut c_char {
+    let account = text(account);
+    let organization = text(organization);
+    with_vault(&account, |target| match target {
+        Target::Account(app) => match app.company_notice_shown(&organization) {
+            Ok(()) => json!({ "ok": true }),
+            Err(e) => failed(e),
+        },
+        Target::Local(_) => json!({ "ok": true }),
+    })
+}
+
 /// The move "All accounts" offers for a login an import sorted, in its
 /// own account (`Accounts::sort_fix`; the meta repo's DESIGN.md, "Work and
 /// personal", "Fixing a sort"): `{toWork, other, menu, question, done}`,
@@ -2969,6 +3012,9 @@ pub unsafe extern "C" fn pb_places(account: *const c_char) -> *mut c_char {
                         "id": n.id, "name": n.name, "label": n.label, "depth": n.depth, "parentId": n.parent,
                         "grid": grid, "canCreate": grid.create,
                         "look": vault.collection_looks.get(&n.id),
+                        // The person's own folder in a work account: the
+                        // line at its top (company_notice.rs).
+                        "companyLine": crate::company_notice::folder_line(vault, &n.id),
                     })
                 })
                 .collect();
