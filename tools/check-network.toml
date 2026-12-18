@@ -22,7 +22,7 @@ why = "ureq is the core's HTTP library, used only in src/net.rs. rustls is its T
 
 ["core/src/net.rs"]
 uses = ["rustls", "std::net::IpAddr", "ureq"]
-why = "The core's one way out: every HTTP client it has, each with its purpose, and their TLS (rustls's aws-lc-rs provider, which makes no connection of its own). It reads addresses to know which are this computer's, which never go through a proxy."
+why = "The core's one way out: every HTTP client it has, each with its purpose (the account's server, a website's asset links, GitHub's updates, a website's own icon for a local vault, from the website itself (site_icons.rs), and Have I Been Pwned's Pwned Passwords: api.pwnedpasswords.com, asked directly and never through the account's server, with only the first 5 characters of a new master password's SHA-1 hash, to know whether it's in a list of leaked passwords; pwned_passwords.rs), and their TLS (rustls's aws-lc-rs provider, which makes no connection of its own). It reads addresses to know which are this computer's, which never go through a proxy."
 
 ["core/src/net/tls_tests.rs"]
 uses = ["rustls (tests)", "std::net::TcpListener (tests)", "std::net::TcpStream (tests)"]
@@ -143,6 +143,10 @@ why = "Tests: a stand-in for the server, and the browser's answer to the listene
 uses = ["tiny_http (tests)"]
 why = "Tests: a stand-in for the server, on this computer."
 
+["core/src/pwned_passwords.rs"]
+uses = ["std::net::TcpListener (tests)", "tiny_http (tests)"]
+why = "Tests: a stand-in for Pwned Passwords, and a port with nothing on it, on this computer. The check itself asks through net.rs's client for it, so the file names nothing that reaches the network."
+
 ["core/src/push.rs"]
 uses = ["tiny_http (tests)"]
 why = "Tests: a stand-in for the server, on this computer."
@@ -250,6 +254,10 @@ why = "Tests: a stand-in for the server, on this computer."
 ["app/test/launch_fixes_test.dart"]
 uses = ["HttpServer"]
 why = "Tests: a stand-in for the server, on this computer."
+
+["app/test/master_password_test.dart"]
+uses = ["HttpServer"]
+why = "Tests: stand-ins for the server and for Pwned Passwords, on this computer."
 
 ["app/test/new_accounts_test.dart"]
 uses = ["HttpServer"]

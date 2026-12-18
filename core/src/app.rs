@@ -300,6 +300,11 @@ pub struct App {
     /// (app/recovery.rs): one per unlock, whatever happened. Forgotten when
     /// the vault locks, and at each sign-in.
     recovery_tried: bool,
+    /// The master password's hash, for its check against leaked passwords
+    /// (pwned_passwords.rs), when one set here couldn't be checked then and
+    /// this unlock was with it: asked once, then forgotten
+    /// (`master_password_to_check`), and forgotten when the vault locks.
+    unchecked_master_password: Option<crate::pwned_passwords::Hash>,
 }
 
 /// Importing from the browsers, when an organization keeps items out of
@@ -447,6 +452,7 @@ impl App {
             export_confirmed: None,
             pending_import: None,
             recovery_tried: false,
+            unchecked_master_password: None,
         }
     }
 
@@ -1206,7 +1212,66 @@ impl App {
         if !self.beside {
             crate::pin::clear_tries(&self.store);
         }
+        self.keep_unchecked_master_password(password);
         Ok(())
+    }
+
+    /// A master password set here that couldn't be checked against leaked
+    /// passwords when it was (password_rules.rs, pwned_passwords.rs): the
+    /// next unlock with it asks again, starting with this one, which it
+    /// signed in to. Only that it waits is kept, never anything of it.
+    pub fn master_password_unchecked(&mut self, password: &str) {
+        let mut check = self.store.master_password_check();
+        check.unchecked = true;
+        // On a disk that won't take it, this unlock still asks.
+        let _ = self.store.save_master_password_check(&check);
+        self.unchecked_master_password =
+            (!self.beside).then(|| crate::pwned_passwords::Hash::of(password));
+    }
+
+    /// At an unlock with the master password: its hash, while its check
+    /// waits.
+    fn keep_unchecked_master_password(&mut self, password: &str) {
+        self.unchecked_master_password = (!self.beside
+            && self.store.master_password_check().unchecked)
+            .then(|| crate::pwned_passwords::Hash::of(password));
+    }
+
+    /// The hash to ask about, once per unlock with the master password,
+    /// while its check waits (`master_password_unchecked`); not kept here
+    /// after this. None when there's nothing to ask.
+    pub fn master_password_to_check(&mut self) -> Option<crate::pwned_passwords::Hash> {
+        self.unchecked_master_password.take()
+    }
+
+    /// What the service answered: once it has, the master password isn't
+    /// asked about again, and one it has seen is said over the vault
+    /// (`master_password_leaked`). No answer leaves it for the next unlock.
+    pub fn master_password_checked(
+        &mut self,
+        seen: std::result::Result<u64, crate::pwned_passwords::Unanswered>,
+    ) {
+        if let Ok(seen) = seen {
+            let _ = self
+                .store
+                .save_master_password_check(&crate::store::MasterPasswordCheck {
+                    unchecked: false,
+                    leaked: seen > 0,
+                });
+        }
+    }
+
+    /// Whether the vault says "Your master password is in a list of leaked
+    /// passwords. Change it." (password_rules.rs, `LEAKED_LATER`): from the
+    /// check at an unlock until it's been said (`master_password_leaked_said`).
+    pub fn master_password_leaked(&self) -> bool {
+        self.store.master_password_check().leaked
+    }
+
+    pub fn master_password_leaked_said(&mut self) {
+        let mut check = self.store.master_password_check();
+        check.leaked = false;
+        let _ = self.store.save_master_password_check(&check);
     }
 
     fn opened(&mut self, vault: Vault) {
@@ -1897,6 +1962,7 @@ impl App {
         self.export_confirmed = None;
         self.pending_import = None;
         self.recovery_tried = false;
+        self.unchecked_master_password = None;
     }
 
     /// Forgets the vault and the session on this device, unlocking with
@@ -4066,5 +4132,74 @@ mod device_token_tests {
             app.answer_new_device_check("check-1", Some("47")),
             Err(Error::SignedOut)
         );
+    }
+}
+
+#[cfg(test)]
+mod master_password_check_tests {
+    use super::*;
+    use crate::pwned_passwords::Unanswered;
+    use crate::secrets::MemorySecretStore;
+    use crate::store::MasterPasswordCheck;
+
+    /// A master password set here that couldn't be checked against leaked
+    /// passwords (password_rules.rs, pwned_passwords.rs): kept as waiting on
+    /// the disk, never anything of it, and asked about once per unlock
+    /// until the service answers; one it has seen is said once.
+    #[test]
+    fn an_unchecked_master_password_is_asked_about_once_an_unlock_until_answered() {
+        let dir = std::env::temp_dir().join(format!(
+            "pb-core-unchecked-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let kept = || Store::new(&dir).master_password_check();
+        let mut app = App::open(Store::new(&dir), Box::new(MemorySecretStore::default()));
+        assert!(app.master_password_to_check().is_none());
+        assert!(!app.master_password_leaked());
+
+        app.master_password_unchecked("seven owls hum softly at dawn");
+        assert_eq!(
+            kept(),
+            MasterPasswordCheck {
+                unchecked: true,
+                leaked: false
+            }
+        );
+        let file = std::fs::read_to_string(dir.join("master-password-check.json")).unwrap();
+        assert!(!file.contains("owls"), "{file}");
+        assert!(!file.contains("61824"), "{file}");
+        // Once for this unlock, and no more.
+        assert!(app.master_password_to_check().is_some());
+        assert!(app.master_password_to_check().is_none());
+        // No answer: still waiting, and nothing to say.
+        app.master_password_checked(Err(Unanswered));
+        assert!(kept().unchecked);
+        assert!(!app.master_password_leaked());
+        // Locking forgets the hash.
+        app.master_password_unchecked("seven owls hum softly at dawn");
+        app.lock();
+        assert!(app.master_password_to_check().is_none());
+        assert!(kept().unchecked);
+
+        // Answered, not seen: nothing waits, and nothing is kept.
+        app.master_password_checked(Ok(0));
+        assert_eq!(kept(), MasterPasswordCheck::default());
+        assert!(!dir.join("master-password-check.json").exists());
+
+        // Answered, seen: said once.
+        app.master_password_unchecked("password password");
+        app.master_password_checked(Ok(3));
+        assert_eq!(
+            kept(),
+            MasterPasswordCheck {
+                unchecked: false,
+                leaked: true
+            }
+        );
+        assert!(app.master_password_leaked());
+        app.master_password_leaked_said();
+        assert!(!app.master_password_leaked());
+        assert!(!dir.join("master-password-check.json").exists());
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

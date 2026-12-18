@@ -40,6 +40,7 @@ import 'glyphs.dart';
 import 'history.dart';
 import 'icons.dart';
 import 'local_vault.dart';
+import 'master_password.dart';
 import 'new_item.dart';
 import 'own_health.dart';
 import 'places.dart';
@@ -359,10 +360,21 @@ class VaultScreenState extends State<VaultScreen> {
     final offer = widget.offerBiometric && mayOfferBiometric(widget.core);
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       // The unlock's sync, then account recovery where an organization
-      // enrolls everyone (core.dart, recoveryAtUnlock), for this account.
+      // enrolls everyone (core.dart, recoveryAtUnlock), for this account,
+      // then the check a master password set here waits for, if it couldn't
+      // be checked against leaked passwords when it was (master_password.dart).
       if (widget.syncOnOpen) {
         final account = Core.account;
-        unawaited(sync().then((_) => Core.recoveryAtUnlock(account)));
+        unawaited(() async {
+          await sync();
+          await Core.recoveryAtUnlock(account);
+          if (!mounted) return;
+          await checkMasterPasswordAtUnlock(
+            context,
+            account: account,
+            server: widget.server,
+          );
+        }());
       }
       updateFound();
       // Expiration reminders, each said once (and on a computer, the

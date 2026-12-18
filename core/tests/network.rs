@@ -17,6 +17,7 @@ use std::time::Duration;
 use passbundle_core::asset_links;
 use passbundle_core::net::recorder::{Contact, Mode, Probe, Recorder, Step};
 use passbundle_core::net::Purpose;
+use passbundle_core::pwned_passwords;
 use passbundle_core::server::{Device, Server};
 use passbundle_core::site_icons::{fetch_all, Asker, Fetched, Site};
 use passbundle_core::updates::fetch;
@@ -147,6 +148,24 @@ fn the_cores_own_calls_have_their_purposes_and_fail_as_they_do_offline() {
             contact(Purpose::SiteIcons, Step::Lookup, "icons.example.test", 443),
             contact(Purpose::SiteIcons, Step::Lookup, "plain.example.test", 8080),
         ]
+    );
+
+    // A new master password's check against leaked passwords: Pwned
+    // Passwords itself, never the account's server. Refused, as offline,
+    // it has no answer.
+    let hash = pwned_passwords::Hash::of("a new master password");
+    assert_eq!(
+        pwned_passwords::times_seen(&hash),
+        Err(pwned_passwords::Unanswered)
+    );
+    assert_eq!(
+        network.take(),
+        [contact(
+            Purpose::PwnedPasswords,
+            Step::Lookup,
+            "api.pwnedpasswords.com",
+            443
+        )]
     );
 
     let source = passbundle_core::updates::Source::github();
