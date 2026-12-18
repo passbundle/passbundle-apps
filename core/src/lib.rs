@@ -35,6 +35,7 @@ pub mod matching;
 pub mod net;
 pub mod new_device;
 pub mod passkey;
+pub mod passkey_ask_again;
 pub mod pin;
 pub mod places;
 pub mod plans;
