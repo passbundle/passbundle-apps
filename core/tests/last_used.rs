@@ -156,7 +156,7 @@ fn the_first_sync_starts_the_counting_and_a_locked_vault_notes_nothing() {
         assert_eq!(
             report.heading,
             format!(
-                "Not used since {} (0 days)",
+                "Not used since {} (today)",
                 passbundle_core::last_used::on(today)
             )
         );

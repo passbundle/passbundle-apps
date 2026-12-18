@@ -288,7 +288,8 @@ pub fn full(days: &Days, today: Date, span: i64) -> bool {
 
 /// What the report says over its list: "Not used in the last 90 days" once
 /// the account has counted for the span; until then, since when, "Not used
-/// since December 17, 2026 (12 days)"; before anything was counted,
+/// since December 17, 2026 (12 days)" ("(1 day)", and "(today)" the day it
+/// started, as the web vault says it); before anything was counted,
 /// `NOTHING_COUNTED`.
 pub fn heading(days: &Days, today: Date, span: i64) -> String {
     let Some(since) = days.since else {
@@ -297,9 +298,12 @@ pub fn heading(days: &Days, today: Date, span: i64) -> String {
     if full(days, today, span) {
         return format!("Not used in the last {span} days");
     }
-    let counted = since.days_until(today).max(0);
-    let unit = if counted == 1 { "day" } else { "days" };
-    format!("Not used since {} ({counted} {unit})", on(since))
+    let counted = match since.days_until(today).max(0) {
+        0 => "today".to_owned(),
+        1 => "1 day".to_owned(),
+        n => format!("{n} days"),
+    };
+    format!("Not used since {} ({counted})", on(since))
 }
 
 /// Whether a login counts as not used, looking back to `window` (W): its
@@ -679,7 +683,7 @@ mod tests {
         );
         assert_eq!(
             heading(&days(Some(TODAY), &[]), today, 30),
-            "Not used since December 17, 2026 (0 days)"
+            "Not used since December 17, 2026 (today)"
         );
         assert!(!full(&Days::default(), today, 30));
         assert_eq!(heading(&Days::default(), today, 90), NOTHING_COUNTED);
