@@ -14,8 +14,8 @@ import 'core.dart';
 const masterPasswordGuideSignUp =
     'Your master password is the one password we can\'t reset. Make it a '
     'sentence only you would write: at least 15 characters, used nowhere '
-    'else, and not a quote or a song lyric. Spaces are fine. Next you\'ll get '
-    'a recovery code. Keep it somewhere safe, like with your passport.';
+    'else, and not a quote or a song lyric. Spaces are fine. Next you\'ll '
+    'choose what happens if you forget it.';
 
 /// The guide anywhere else a master password is set: its first three
 /// sentences.

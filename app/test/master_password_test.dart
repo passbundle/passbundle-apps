@@ -22,7 +22,7 @@ import 'support.dart';
 
 /// The guide, as the design has it.
 const guideSignUp =
-    'Your master password is the one password we can\'t reset. Make it a sentence only you would write: at least 15 characters, used nowhere else, and not a quote or a song lyric. Spaces are fine. Next you\'ll get a recovery code. Keep it somewhere safe, like with your passport.';
+    'Your master password is the one password we can\'t reset. Make it a sentence only you would write: at least 15 characters, used nowhere else, and not a quote or a song lyric. Spaces are fine. Next you\'ll choose what happens if you forget it.';
 
 /// What the vault says, as the design has it.
 const leakedLater =

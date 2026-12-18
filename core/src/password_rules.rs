@@ -54,7 +54,7 @@ const ZXCVBN_READS: usize = 100;
 const PART_FEWEST: usize = 3;
 
 /// The guide above the fields when making a personal account, word for word.
-pub const GUIDE_SIGN_UP: &str = "Your master password is the one password we can't reset. Make it a sentence only you would write: at least 15 characters, used nowhere else, and not a quote or a song lyric. Spaces are fine. Next you'll get a recovery code. Keep it somewhere safe, like with your passport.";
+pub const GUIDE_SIGN_UP: &str = "Your master password is the one password we can't reset. Make it a sentence only you would write: at least 15 characters, used nowhere else, and not a quote or a song lyric. Spaces are fine. Next you'll choose what happens if you forget it.";
 
 /// The guide anywhere else a master password is set: its first three
 /// sentences.
