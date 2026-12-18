@@ -407,7 +407,7 @@ impl App {
             .as_ref()
             .and_then(|p| p.vault.as_ref().map(|v| v.email.clone()));
         if let Some(part) = sort.personal.take() {
-            match personal.as_deref_mut() {
+            match personal.as_mut() {
                 Some(p) => {
                     let before = crate::sorted::ids(p.store.sync().as_deref());
                     p.pending_import = Some(part);
