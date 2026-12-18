@@ -157,6 +157,9 @@ impl App {
             }
         };
         export::write(path, &made.text)?;
+        // Upstream's apps tell the person's organizations they exported
+        // their own items (app/activity.rs).
+        self.note_exported();
         Ok(Exported {
             items: made.items,
             left_out: made.left_out,

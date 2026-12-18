@@ -16,7 +16,8 @@
 // enforces them (plan.dart). On a phone, which organizations see how many of
 // the person's own passwords are weak, reused, or exposed (own_health.dart),
 // as a computer's Health says, and expiration reminders while PassBundle is
-// closed (closed_reminders.dart).
+// closed (closed_reminders.dart). Under the account, while one of its
+// organizations sees what the person does with its items here ([activityLine]).
 //
 // A vault that stays on this device (local_vault.dart) has its own: its name
 // and color, when it locks, the sheet, and "Delete this vault", with the
@@ -46,6 +47,20 @@ import 'unlock_offer.dart';
 import 'updates.dart';
 import 'widgets.dart';
 import 'window_chrome.dart';
+
+/// What Settings says under the account while any of its organizations sees
+/// what the person does with its items in the apps (meta DESIGN.md,
+/// "Activity from the apps"), in the same family of words as the line about
+/// the person's own passwords (own_health.dart).
+const activityLine =
+    'Your organization\'s admins see when you view, copy or fill its items.';
+
+/// The line, as a row of the account's group.
+Widget activityRow() => const ListTile(
+  key: ValueKey('settings-activity-seen'),
+  leading: Icon(Icons.visibility_outlined),
+  title: Text(activityLine, style: TextStyle(fontSize: 14)),
+);
 
 /// The waits offered, in minutes: -1 is "when the app closes", and on phones
 /// 0 is "Immediately" (when the app leaves the screen).
@@ -147,6 +162,10 @@ class _SettingsListState extends State<SettingsList> {
   late final List<String> seenBy = isPhone && !widget.local
       ? core.ownHealthSeenBy()
       : const [];
+
+  /// Whether any of the account's organizations sees what the person does
+  /// with its items here ([activityLine]).
+  late final bool activitySeen = !widget.local && core.activitySeen();
   Map<String, dynamic>? status;
 
   /// Unlocking with a PIN, as the core says (Core.pinStatus).
@@ -594,6 +613,7 @@ class _SettingsListState extends State<SettingsList> {
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
+              if (activitySeen) activityRow(),
               if (named != null)
                 AccountLabelEditor(key: ValueKey(named.id), entry: named),
               ?accountSettings,
@@ -849,6 +869,7 @@ class _SettingsListState extends State<SettingsList> {
                 : null,
             children: [
               AccountsList(menu: menu),
+              if (activitySeen) activityRow(),
               if (named ?? (widget.local ? menu.entry(menu.shown) : null)
                   case final entry?)
                 AccountLabelEditor(key: ValueKey(entry.id), entry: entry),

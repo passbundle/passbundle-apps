@@ -764,7 +764,13 @@ class _ItemEditorState extends State<ItemEditor> {
       size: 20,
       color: context.colors.muted,
     ),
-    onPressed: () => setState(() => hidden = !hidden),
+    onPressed: () {
+      setState(() => hidden = !hidden);
+      // Showing an organization's item's secrets tells its event log, as
+      // the item's own Reveal does (core.dart, [Core.activity]).
+      final id = widget.id;
+      if (!hidden && id != null) widget.core.activity(id, 'shownInEditor');
+    },
   );
 
   /// A text field for a detail; secrets are hidden until shown, and shown,

@@ -681,7 +681,13 @@ final class Provider: ObservableObject {
       screen = .logins
       return
     }
-    finish(.password(ASPasswordCredential(user: value(login, "username") ?? "", password: password)))
+    let credential = ASPasswordCredential(user: value(login, "username") ?? "", password: password)
+    // A fill of an organization's login, for its event log, noted before
+    // every account locks as the request ends: beside the app, in a file of
+    // its own the app sends from (DESIGN.md in the meta repo, "Activity from
+    // the apps"). Nothing for the person's own logins.
+    _ = Shared.answer(pb_activity(login.account, login.item, "filled"))
+    finish(.password(credential))
   }
 
   /// What to show before a login fills on a site that isn't its own: the
