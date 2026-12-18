@@ -11,6 +11,18 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# Without PB_TEST_SERVER the tests that sign in are skipped, which is fine on
+# a computer of your own. CI starts a server for them and sets
+# PB_TEST_SERVERS_REQUIRED, so a server that didn't start fails here instead
+# of letting them pass having tested nothing.
+if [ -z "${PB_TEST_SERVER:-}" ]; then
+  if [ -n "${PB_TEST_SERVERS_REQUIRED:-}" ]; then
+    echo "PB_TEST_SERVER isn't set, and PB_TEST_SERVERS_REQUIRED says this run starts a test server: the step that should have set it didn't." >&2
+    exit 1
+  fi
+  echo "PB_TEST_SERVER isn't set; skipping the tests that sign in to a server (tools/test-server.sh starts one)."
+fi
+
 tools/ios-core.sh build
 tools/phone-test-fixtures.sh
 device=$(tools/ios-core.sh simulator)

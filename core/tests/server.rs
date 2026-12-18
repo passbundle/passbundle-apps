@@ -4,9 +4,13 @@
 //! a recovery code, and a security key), sync, saving, editing, refusing an
 //! edit to a stale copy, trash, refreshing the session, and an
 //! organization's items. Set PB_TEST_SERVER to the server's URL; without it,
-//! these tests say so and pass. The security key test (with the test-hooks
-//! feature, for its software key) needs a server named localhost, since
-//! WebAuthn takes only a domain: PB_TEST_SERVER_LOCALHOST. The new-device
+//! these tests say so and pass, unless PB_TEST_SERVERS_REQUIRED is set (CI's
+//! "Core against a real server" sets it, as it starts every server named
+//! here): then each fails, naming the variable that's missing, so a server
+//! that didn't start can't pass for one that was tested. The security key
+//! test (with the test-hooks feature, for its software key) needs a server
+//! named localhost, since WebAuthn takes only a domain:
+//! PB_TEST_SERVER_LOCALHOST. The new-device
 //! check's test needs a server with the check on, which the others have
 //! off (they sign in on new devices throughout): PB_TEST_SERVER_NEW_DEVICE
 //! (`NEW_DEVICE_CHECK=true tools/test-server.sh ...`). The test of new
@@ -41,11 +45,29 @@ use zeroize::Zeroizing;
 
 const PASSWORD: &str = "correct horse battery staple 2";
 
+/// The test server's URL in the variable `name`, or None for a test to skip
+/// `what`, said on stderr. Where PB_TEST_SERVERS_REQUIRED is set (CI's job
+/// that starts every server these tests use), a missing one fails the test
+/// instead: a setup step that broke would otherwise let it pass having tested
+/// nothing.
+fn test_server(name: &str, what: &str) -> Option<String> {
+    if let Ok(url) = std::env::var(name) {
+        return Some(url);
+    }
+    let required = std::env::var_os("PB_TEST_SERVERS_REQUIRED").is_some_and(|v| !v.is_empty());
+    assert!(
+        !required,
+        "{name} isn't set, and PB_TEST_SERVERS_REQUIRED says this run starts every test server: the step that should have set it didn't, so {what} would have tested nothing."
+    );
+    eprintln!("{name} isn't set; skipping {what}.");
+    None
+}
+
 fn server() -> Option<Server> {
-    let Ok(url) = std::env::var("PB_TEST_SERVER") else {
-        eprintln!("PB_TEST_SERVER isn't set; skipping the server tests (tools/test-server.sh starts one).");
-        return None;
-    };
+    let url = test_server(
+        "PB_TEST_SERVER",
+        "the server tests (tools/test-server.sh starts one)",
+    )?;
     Some(Server::new(&url, Device::this_one(&Device::new_identifier())).unwrap())
 }
 
@@ -511,10 +533,10 @@ fn add_soft_key(
 
 #[cfg(feature = "test-hooks")]
 fn localhost_server() -> Option<(Server, String)> {
-    let Ok(url) = std::env::var("PB_TEST_SERVER_LOCALHOST") else {
-        eprintln!("PB_TEST_SERVER_LOCALHOST isn't set; skipping the security key test (tools/test-server.sh <bin> <port> <dir> localhost starts one).");
-        return None;
-    };
+    let url = test_server(
+        "PB_TEST_SERVER_LOCALHOST",
+        "the security key test (tools/test-server.sh <bin> <port> <dir> localhost starts one)",
+    )?;
     let server = Server::new(&url, Device::this_one(&Device::new_identifier())).unwrap();
     Some((server, url))
 }
@@ -1870,11 +1892,12 @@ fn a_server_says_it_takes_no_new_accounts_and_refuses_one_with_why() {
         assert_eq!(server.takes_new_accounts(), Ok(Some(true)));
     }
     let other = |name: &str, how: &str| {
-        let url = std::env::var(name).ok();
-        if url.is_none() {
-            eprintln!("{name} isn't set; skipping that part of the test of new accounts ({how} tools/test-server.sh starts one).");
-        }
-        url
+        test_server(
+            name,
+            &format!(
+                "that part of the test of new accounts ({how} tools/test-server.sh starts one)"
+            ),
+        )
     };
     let dir = std::env::temp_dir().join(format!("pb-core-none-{}", uuid::Uuid::new_v4().simple()));
     let mut app = App::open(Store::new(&dir), Box::new(MemorySecretStore::default()));
@@ -3103,8 +3126,10 @@ fn a_new_device_waits_for_its_number_from_another_and_is_known_after() {
     use passbundle_core::new_device::{Answered, Email, Status};
     use passbundle_core::secrets::{Secret, SecretStore};
     use std::sync::Arc;
-    let Ok(url) = std::env::var("PB_TEST_SERVER_NEW_DEVICE") else {
-        eprintln!("PB_TEST_SERVER_NEW_DEVICE isn't set; skipping the new-device check's test (NEW_DEVICE_CHECK=true tools/test-server.sh starts one).");
+    let Some(url) = test_server(
+        "PB_TEST_SERVER_NEW_DEVICE",
+        "the new-device check's test (NEW_DEVICE_CHECK=true tools/test-server.sh starts one)",
+    ) else {
         return;
     };
     let server = Server::new(&url, Device::this_one(&Device::new_identifier())).unwrap();
@@ -3915,8 +3940,10 @@ fn an_organizations_item_takes_files_from_those_who_may_edit_it() {
 /// its own words and leaves nothing attached.
 #[test]
 fn a_server_without_room_for_a_file_says_so_in_plain_words() {
-    let Ok(url) = std::env::var("PB_TEST_SERVER_LITTLE_ROOM") else {
-        eprintln!("PB_TEST_SERVER_LITTLE_ROOM isn't set; skipping the test of a server without room for files.");
+    let Some(url) = test_server(
+        "PB_TEST_SERVER_LITTLE_ROOM",
+        "the test of a server without room for files",
+    ) else {
         return;
     };
     let server = Server::new(&url, Device::this_one(&Device::new_identifier())).unwrap();
@@ -4644,8 +4671,10 @@ fn a_file_send_that_fails_or_is_canceled_leaves_no_send() {
 fn a_server_without_room_for_a_sends_file_says_so_before_it_goes() {
     use passbundle_core::send::{self, SendKind};
 
-    let Ok(url) = std::env::var("PB_TEST_SERVER_LITTLE_ROOM") else {
-        eprintln!("PB_TEST_SERVER_LITTLE_ROOM isn't set; skipping the test of a server without room for a Send's file.");
+    let Some(url) = test_server(
+        "PB_TEST_SERVER_LITTLE_ROOM",
+        "the test of a server without room for a Send's file",
+    ) else {
         return;
     };
     let server = Server::new(&url, Device::this_one(&Device::new_identifier())).unwrap();
@@ -4702,10 +4731,10 @@ fn a_server_without_room_for_a_sends_file_says_so_before_it_goes() {
 fn where_plans_are_enforced_a_free_account_hears_the_servers_sentence_for_a_file_send() {
     use passbundle_core::send::{self, SendDraft, SendKind};
 
-    let Ok(url) = std::env::var("PB_TEST_SERVER_PLANS") else {
-        eprintln!(
-            "PB_TEST_SERVER_PLANS isn't set; skipping the test of a server that enforces plans."
-        );
+    let Some(url) = test_server(
+        "PB_TEST_SERVER_PLANS",
+        "the test of a server that enforces plans",
+    ) else {
         return;
     };
     let server = Server::new(&url, Device::this_one(&Device::new_identifier())).unwrap();
@@ -4739,10 +4768,10 @@ fn where_plans_are_enforced_a_free_account_hears_the_servers_sentence_for_a_file
 /// as it always has.
 #[test]
 fn where_plans_are_enforced_a_free_accounts_codes_dont_show_and_their_keys_stay() {
-    let Ok(url) = std::env::var("PB_TEST_SERVER_PLANS") else {
-        eprintln!(
-            "PB_TEST_SERVER_PLANS isn't set; skipping the test of a server that enforces plans."
-        );
+    let Some(url) = test_server(
+        "PB_TEST_SERVER_PLANS",
+        "the test of a server that enforces plans",
+    ) else {
         return;
     };
     let draft = ItemDraft {
@@ -4780,7 +4809,10 @@ fn where_plans_are_enforced_a_free_accounts_codes_dont_show_and_their_keys_stay(
     );
     assert!(app.value(&id, "password").is_ok());
 
-    let Ok(plain) = std::env::var("PB_TEST_SERVER") else {
+    let Some(plain) = test_server(
+        "PB_TEST_SERVER",
+        "the same login on a server that doesn't enforce plans",
+    ) else {
         return;
     };
     let (app, id) = saved(&plain, "codes-as-always");
@@ -5258,15 +5290,11 @@ fn an_import_whose_answers_are_lost_is_saved_once() {
 // desktop and phone apps"), against the API tests' stand-in for Entra.
 
 /// The stand-in for Entra and the server that uses it, or None (the tests
-/// say so and pass).
+/// say so and pass, unless PB_TEST_SERVERS_REQUIRED is set).
 fn sso_servers() -> Option<(Server, String, String)> {
-    let (Ok(url), Ok(entra)) = (
-        std::env::var("PB_TEST_SERVER_SSO"),
-        std::env::var("PB_TEST_ENTRA"),
-    ) else {
-        eprintln!("PB_TEST_SERVER_SSO or PB_TEST_ENTRA isn't set; skipping the single sign-on tests (the meta repo's e2e/entra-standin.mjs, and SSO_ENTRA_AUTHORITY=<it> tools/test-server.sh, start them).");
-        return None;
-    };
+    let what = "the single sign-on tests (the meta repo's e2e/entra-standin.mjs, and SSO_ENTRA_AUTHORITY=<it> tools/test-server.sh, start them)";
+    let url = test_server("PB_TEST_SERVER_SSO", what)?;
+    let entra = test_server("PB_TEST_ENTRA", what)?;
     let server = Server::new(&url, Device::this_one(&Device::new_identifier())).unwrap();
     Some((server, url, entra))
 }
