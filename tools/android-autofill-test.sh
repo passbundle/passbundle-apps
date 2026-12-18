@@ -381,12 +381,31 @@ if [ "$(a shell getprop ro.build.version.sdk | tr -d '\r')" -ge 30 ]; then
   echo "Untrusted: the website's login isn't offered there again."
 fi
 
+# Android 14 and later freeze an app about ten seconds after it was last in
+# use (the cached apps freezer), and the app's half runs in PassBundle's
+# process: frozen, it never sees the script's files. Changing the
+# organization's setting on the test server (cargo, below) takes about that
+# long after the last passkey, and the app's half, frozen meanwhile, never
+# synced it. So while the script waits on the app's half, PassBundle is
+# kept out of the freezer: `am unfreeze` thaws it and drops a freeze that's
+# pending, and then with --sticky no new one starts. Plain `am unfreeze`
+# afterwards lets Android freeze it again, as on a phone.
+unfreeze() {
+  [ "$(a shell getprop ro.build.version.sdk | tr -d '\r')" -ge 34 ] || return 0
+  a shell am unfreeze "$@" com.passbundle.app > /dev/null || echo "PassBundle couldn't be kept out of the freezer (am unfreeze $*)." >&2
+}
+kept_awake() {
+  unfreeze
+  unfreeze --sticky
+}
 # Asks the app's half for something with a file, and waits for its answer (a
-# file it leaves).
+# file it leaves), with PassBundle kept out of the freezer meanwhile.
 ask() {
   a shell run-as com.passbundle.app rm -f "files/$2" > /dev/null 2>&1 || true
+  kept_awake
   a shell run-as com.passbundle.app touch "files/$1"
   reached "$2" "$3"
+  unfreeze
 }
 # The phone's clock now, as its log reads it, and how many times the
 # biometric stand-in was asked since then (Biometric.kt logs each).
@@ -650,7 +669,8 @@ if [ "$(a shell getprop ro.build.version.sdk | tr -d '\r')" -ge 34 ]; then
   echo "As before: nothing asked, and the site was told so."
 fi
 
-# The app's half can end now.
+# The app's half can end now (out of the freezer, so it sees that).
+kept_awake
 a shell run-as com.passbundle.app touch files/autofill-done
 wait "$setup"
 tail -3 "$setup_log"
