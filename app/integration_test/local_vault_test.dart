@@ -5,7 +5,9 @@
 // unlocking with a wrong and a right password, an item made, edited,
 // archived, trashed, and restored), then deleting it both ways. Then, in a
 // test of its own, saving a backup and restoring it: as a vault of its own
-// once the vault is gone, then in place of it. A computer's save dialog and a
+// once the vault is gone, then in place of it, which keeps the vault that
+// was here in its folder under a name of its own (D45; on Android, where an
+// app can't make a hard link, as a copy). A computer's save dialog and a
 // phone's picker are stood in for (a test-only path, and a picker that keeps
 // a copy where the test says); everything else is the app's own.
 //
@@ -505,10 +507,23 @@ void main() {
       await tapWhenStill(tester, find.byKey(const ValueKey('settings-restore')));
       await openBackup(composed);
       expect(find.text('This vault is on this device already.'), findsOneWidget);
+      expect(find.text(replaceKeeps), findsOneWidget);
+      final here = File('${dir.path}/local/$restored/vault').readAsBytesSync();
       await tapWhenStill(tester, find.byKey(const ValueKey('restore-replace')));
       await pumpUntil(tester, find.byType(VaultScreen));
       expect(Core.account, restored);
       expect(Core().list('').map((i) => i['name']).toSet(), {'Mail', 'Bank'});
+      // The vault that was here, kept whole under a name of its own (D45).
+      final kept = [
+        for (final file in Directory('${dir.path}/local/$restored').listSync())
+          if (file.uri.pathSegments.last.startsWith('replaced-'))
+            file.uri.pathSegments.last,
+      ];
+      expect(kept, hasLength(1));
+      expect(
+        File('${dir.path}/local/$restored/${kept.single}').readAsBytesSync(),
+        here,
+      );
 
       // Nothing was sent.
       if (recording) {

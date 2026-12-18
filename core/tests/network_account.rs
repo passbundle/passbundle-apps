@@ -176,6 +176,7 @@ fn call_everything(server: &Server, session: &mut Session, password: &str) {
     let _ = server.report_own_health(session, &counts);
     let _ = server.two_step_nudge(session);
     let _ = server.dismiss_two_step_nudge(session);
+    let _ = server.set_passkey_ask_again(session, "chosenSites", Some("2.a|b|c"), "hash");
     let _ = server.organization_keys(session, ORG);
     let wrapped = core_vectors()["keys"]["encryptedOrganizationKey"].clone();
     let wrapped = EncString::parse(wrapped.as_str().unwrap()).unwrap();
@@ -521,6 +522,12 @@ fn no_request_an_account_makes_follows_a_redirect() {
     redirected(
         "dismiss",
         server.dismiss_two_step_nudge(&mut session).map(|_| ()),
+    );
+    redirected(
+        "passkey ask again",
+        server
+            .set_passkey_ask_again(&mut session, "everySite", None, "hash")
+            .map(|_| ()),
     );
     redirected(
         "org keys",

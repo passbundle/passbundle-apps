@@ -1,21 +1,25 @@
-//! A Windows or Linux test release's manifest, and its Ed25519 signature
-//! (the meta repo's DESIGN.md, "Desktop updates", with test vectors in
-//! docs/vectors/desktop-update-v1.json, copied into tests/vectors).
+//! A Windows or Linux test release's manifest, and its composite signature
+//! (the meta repo's DESIGN.md, "Desktop updates" and "Quantum-safe
+//! encryption", "Signatures"; test vectors in docs/vectors/desktop-update-v1.json,
+//! copied into tests/vectors, for what a manifest says, and
+//! docs/vectors/signed-releases-v2.json, in ../release-signature, for its
+//! signature).
 //!
 //! Each release on GitHub has `manifest.json`, which names the release's
 //! tag and version and, for each file, its name, platform, size, and
-//! SHA-256, and `manifest.json.sig`: base64 of the Ed25519 signature of
-//! [`PREFIX`] followed by the manifest's exact bytes. The app trusts only
-//! the public keys compiled into it ([`super::PINNED_KEYS`]), and reads
-//! nothing from a manifest before its signature checks out.
+//! SHA-256, and `manifest.json.csig`: the base64 of a composite ML-DSA-87
+//! and ECDSA P-384 signature (RFC 10073) of the manifest's exact bytes, with
+//! the ctx `PassBundle desktop release v2`. Both halves must check. The app
+//! trusts only the public keys compiled into it ([`super::PINNED_KEYS`]),
+//! and reads nothing from a manifest before its signature checks out. Since
+//! the release that moved over, the app reads no other signature: that
+//! release also had `manifest.json.sig` (Ed25519) for the builds before it.
 
-use base64::Engine;
-use ed25519_dalek::{Signature, VerifyingKey};
+use passbundle_release_signature::{verify_file, PublicKey, Purpose};
 use serde::Deserialize;
 
-/// What's signed is this, then the manifest: a signature made for anything
-/// else, with the same key, is never taken for a manifest's.
-pub const PREFIX: &[u8] = b"PassBundle desktop release v1\n";
+/// The file beside each manifest with its signature.
+pub const SIGNATURE_FILE: &str = "manifest.json.csig";
 
 /// The app a manifest must be for.
 pub const APP: &str = "com.passbundle.app";
@@ -25,7 +29,7 @@ pub const FORMAT: u64 = 1;
 
 /// The most a manifest or its signature may be.
 pub const MAX_MANIFEST_BYTES: u64 = 256 << 10;
-pub const MAX_SIGNATURE_BYTES: u64 = 1 << 10;
+pub const MAX_SIGNATURE_BYTES: u64 = passbundle_release_signature::MAX_SIGNATURE_FILE as u64;
 
 /// The most a release's file may be: far more than PassBundle is (about 15
 /// MB compressed on Windows and Linux).
@@ -195,21 +199,14 @@ pub struct File {
     pub sha256: [u8; 32],
 }
 
-/// Whether `signature` (base64, as `manifest.json.sig` holds it) is one of
-/// `keys`' over [`PREFIX`] and `manifest`. Strict verification: no
-/// malleable signatures, and no weak keys.
-pub fn verify(manifest: &[u8], signature: &str, keys: &[[u8; 32]]) -> Result<(), Refused> {
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(signature.trim_matches(|c: char| c.is_ascii_whitespace()))
-        .map_err(|_| Refused::Signature)?;
-    let signature = Signature::from_slice(&bytes).map_err(|_| Refused::Signature)?;
-    let mut signed = Vec::with_capacity(PREFIX.len() + manifest.len());
-    signed.extend_from_slice(PREFIX);
-    signed.extend_from_slice(manifest);
+/// Whether `signature` (a `manifest.json.csig` file's bytes) is one of
+/// `keys`' (each a composite public key's 2,689 bytes) over `manifest`, with
+/// both halves checking. No keys, no updates.
+pub fn verify(manifest: &[u8], signature: &[u8], keys: &[Vec<u8>]) -> Result<(), Refused> {
     let good = keys.iter().any(|key| {
-        VerifyingKey::from_bytes(key)
-            .map(|key| key.verify_strict(&signed, &signature).is_ok())
-            .unwrap_or(false)
+        PublicKey::from_bytes(key).is_some_and(|key| {
+            verify_file(&key, Purpose::DesktopRelease, manifest, signature).is_ok()
+        })
     });
     if good {
         Ok(())
@@ -224,12 +221,19 @@ pub fn verify(manifest: &[u8], signature: &str, keys: &[[u8; 32]]) -> Result<(),
 /// no larger than [`MAX_FILE_BYTES`], and with a SHA-256.
 pub fn read(
     manifest: &[u8],
-    signature: &str,
-    keys: &[[u8; 32]],
+    signature: &[u8],
+    keys: &[Vec<u8>],
     expect: &Expect,
 ) -> Result<Release, Refused> {
     verify(manifest, signature, keys)?;
     // Only now, signed, is it worth reading.
+    read_signed(manifest, expect)
+}
+
+/// What a manifest says, for this copy: [`read`] after its signature checked
+/// out. Public for the vectors' cases about what a manifest says
+/// (tests/desktop_update.rs); nothing else calls it.
+pub fn read_signed(manifest: &[u8], expect: &Expect) -> Result<Release, Refused> {
     let raw: Raw =
         serde_json::from_slice(manifest).map_err(|e| Refused::Malformed(e.to_string()))?;
     if raw.format != FORMAT {
@@ -338,17 +342,17 @@ pub fn changes(notes: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ed25519_dalek::{Signer, SigningKey};
+    use base64::Engine;
+    use passbundle_release_signature::sign::KeyPair;
     use sha2::{Digest, Sha256};
 
-    fn key(seed: u8) -> SigningKey {
-        SigningKey::from_bytes(&[seed; 32])
+    fn key(seed: u8) -> KeyPair {
+        KeyPair::from_seeds(&[seed; 32], &[seed; 48]).unwrap()
     }
 
-    fn sign(key: &SigningKey, manifest: &[u8]) -> String {
-        let mut signed = PREFIX.to_vec();
-        signed.extend_from_slice(manifest);
-        base64::engine::general_purpose::STANDARD.encode(key.sign(&signed).to_bytes())
+    fn sign(key: &KeyPair, manifest: &[u8]) -> Vec<u8> {
+        key.sign_file(Purpose::DesktopRelease, manifest)
+            .into_bytes()
     }
 
     fn manifest(tag: &str, version: &str, files: serde_json::Value) -> Vec<u8> {
@@ -385,13 +389,7 @@ mod tests {
     fn a_signed_newer_release_for_this_platform_is_taken() {
         let ours = key(7);
         let m = manifest("windows-v0.1.5", "0.1.5", windows_file("0.1.5", 3, b"zip"));
-        let release = read(
-            &m,
-            &sign(&ours, &m),
-            &[ours.verifying_key().to_bytes()],
-            &EXPECT,
-        )
-        .unwrap();
+        let release = read(&m, &sign(&ours, &m), &[ours.public_key().to_vec()], &EXPECT).unwrap();
         assert_eq!(release.version.to_string(), "0.1.5");
         assert_eq!(release.file.name, "PassBundle-0.1.5-windows-x64.zip");
         assert_eq!(release.file.size, 3);
@@ -414,23 +412,20 @@ mod tests {
             read(
                 &m,
                 &sign(&theirs, &m),
-                &[ours.verifying_key().to_bytes()],
+                &[ours.public_key().to_vec()],
                 &EXPECT
             ),
             Err(Refused::Signature)
         );
         // Either of two pinned keys will do (a key being rotated in).
-        let both = [
-            ours.verifying_key().to_bytes(),
-            theirs.verifying_key().to_bytes(),
-        ];
+        let both = [ours.public_key().to_vec(), theirs.public_key().to_vec()];
         assert!(read(&m, &sign(&theirs, &m), &both, &EXPECT).is_ok());
     }
 
     #[test]
     fn a_manifest_changed_after_signing_is_refused() {
         let ours = key(7);
-        let keys = [ours.verifying_key().to_bytes()];
+        let keys = [ours.public_key().to_vec()];
         let m = manifest("windows-v0.1.5", "0.1.5", windows_file("0.1.5", 3, b"zip"));
         let signature = sign(&ours, &m);
         // The size, and the SHA-256.
@@ -459,15 +454,38 @@ mod tests {
     }
 
     #[test]
-    fn a_signature_without_the_prefix_or_that_isnt_one_is_refused() {
+    fn a_signature_for_another_use_or_that_isnt_one_is_refused() {
         let ours = key(7);
-        let keys = [ours.verifying_key().to_bytes()];
+        let keys = [ours.public_key().to_vec()];
         let m = manifest("windows-v0.1.5", "0.1.5", windows_file("0.1.5", 3, b"zip"));
-        let bare = base64::engine::general_purpose::STANDARD.encode(ours.sign(&m).to_bytes());
-        assert_eq!(read(&m, &bare, &keys, &EXPECT), Err(Refused::Signature));
-        for junk in ["", "not base64!", "AAAA", &"A".repeat(88)] {
-            assert_eq!(read(&m, junk, &keys, &EXPECT), Err(Refused::Signature));
+        for other in [
+            Purpose::AgentRelease,
+            Purpose::CliRelease,
+            Purpose::SiteRules,
+        ] {
+            let theirs = ours.sign_file(other, &m);
+            assert_eq!(
+                read(&m, theirs.as_bytes(), &keys, &EXPECT),
+                Err(Refused::Signature)
+            );
         }
+        // Only the ML-DSA-87 half, or a file that isn't a signature.
+        let both = ours.sign(Purpose::DesktopRelease, &m);
+        let half = base64::engine::general_purpose::STANDARD.encode(&both[..4627]);
+        assert_eq!(
+            read(&m, half.as_bytes(), &keys, &EXPECT),
+            Err(Refused::Signature)
+        );
+        for junk in ["", "not base64!", "AAAA", &"A".repeat(88)] {
+            assert_eq!(
+                read(&m, junk.as_bytes(), &keys, &EXPECT),
+                Err(Refused::Signature)
+            );
+        }
+        // A file with a line end after it, as some tools write them, is the same.
+        let mut with_line_end = sign(&ours, &m);
+        with_line_end.push(b'\n');
+        assert!(read(&m, &with_line_end, &keys, &EXPECT).is_ok());
         // No keys, no updates.
         assert_eq!(
             read(&m, &sign(&ours, &m), &[], &EXPECT),
@@ -478,7 +496,7 @@ mod tests {
     #[test]
     fn a_signed_manifest_must_be_for_its_tag_at_that_tags_version() {
         let ours = key(7);
-        let keys = [ours.verifying_key().to_bytes()];
+        let keys = [ours.public_key().to_vec()];
         let check = |m: Vec<u8>| read(&m, &sign(&ours, &m), &keys, &EXPECT);
         // A newer release's manifest put on this tag (or this one's on another).
         assert_eq!(
@@ -543,7 +561,7 @@ mod tests {
     #[test]
     fn the_same_release_or_an_older_one_is_refused() {
         let ours = key(7);
-        let keys = [ours.verifying_key().to_bytes()];
+        let keys = [ours.public_key().to_vec()];
         for (tag, version) in [("windows-v0.1.4", "0.1.4"), ("windows-v0.1.3", "0.1.3")] {
             let m = manifest(tag, version, windows_file(version, 3, b"z"));
             let expect = Expect { tag, ..EXPECT };
@@ -567,7 +585,7 @@ mod tests {
     #[test]
     fn the_file_must_be_this_platforms_named_as_the_release_and_not_too_large() {
         let ours = key(7);
-        let keys = [ours.verifying_key().to_bytes()];
+        let keys = [ours.public_key().to_vec()];
         let check = |files: serde_json::Value| {
             let m = manifest("windows-v0.1.5", "0.1.5", files);
             read(&m, &sign(&ours, &m), &keys, &EXPECT)

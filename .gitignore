@@ -1,5 +1,6 @@
 .DS_Store
 core/target/
+release-signature/target/
 
 # Built and made by tools/android-core.sh and tools/android-app-test.sh.
 app/android/app/src/main/jniLibs/

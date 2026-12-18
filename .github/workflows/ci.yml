@@ -177,6 +177,111 @@ jobs:
         run: python3 tools/check-network-test.py
       - name: Nothing that isn't on the list (tools/check-network.toml), and nothing on it that isn't used
         run: python3 tools/check-network.py
+  release-signing:
+    if: ${{ !inputs.ios_only }}
+    # The release workflows' composite signing (windows-release.yml,
+    # linux-release.yml; the meta repo's DESIGN.md, "Quantum-safe
+    # encryption", "Signatures"): their sign jobs run nothing from the
+    # repository, so their script is written out in each workflow. Here it
+    # runs as they run it, with the meta repo's vectors' fixed test key in
+    # place of the secret: the signature it writes checks with Node's crypto
+    # for desktop releases and no other use, and it refuses a key it doesn't
+    # pin, and no key. The workflows' pinned public key and the core's
+    # PINNED_KEYS agree, and neither is ever a vectors' key.
+    name: Release signing, as the release workflows sign
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.21.0
+      - name: The workflows' script, their pinned keys, and the core's
+        run: |
+          mkdir -p "$RUNNER_TEMP/signing"
+          python3 - "$RUNNER_TEMP/signing" <<'CHECK'
+          import json, re, sys, yaml
+          out = sys.argv[1]
+          step = "Sign the manifest with the composite update key, and check it"
+          scripts, pinned = [], []
+          for name in ("windows-release.yml", "linux-release.yml"):
+              flow = yaml.safe_load(open(f".github/workflows/{name}"))
+              pinned.append(flow["env"]["UPDATE_COMPOSITE_PUBLIC_KEY"])
+              runs = [s["run"] for s in flow["jobs"]["sign"]["steps"] if s.get("name") == step]
+              assert len(runs) == 1, f"{name} has no step named {step!r}"
+              scripts.append(runs[0])
+          assert scripts[0] == scripts[1], "the two workflows sign differently"
+          open(f"{out}/sign.sh", "w").write(scripts[0])
+          assert pinned[0] == pinned[1], "the two workflows pin different keys"
+          core = open("core/src/updates/mod.rs").read()
+          listed = re.search(r"pub const PINNED_KEYS: &\[&str\] = &\[(.*?)\];", core, re.S)
+          assert listed, "no PINNED_KEYS in core/src/updates/mod.rs"
+          keys = re.findall(r'"([A-Za-z0-9+/=]+)"', listed.group(1))
+          if pinned[0]:
+              assert pinned[0] in keys, "the workflows pin a key the app doesn't"
+          else:
+              assert not keys, "the app pins a key the workflows sign with none of"
+          vectors = json.load(open("release-signature/tests/vectors/signed-releases-v2.json"))
+          for k in vectors["keys"].values():
+              assert k["publicKey"] not in keys + pinned, "a vectors' key is pinned"
+          print(f"The workflows sign alike, and pin {pinned[0][:16] or 'no key'}...; the app pins {len(keys)} key(s), none of the vectors'.")
+          CHECK
+      - name: The script signs with the key it pins, and checks
+        run: |
+          work="$RUNNER_TEMP/signing"
+          vectors=release-signature/tests/vectors/signed-releases-v2.json
+          # The vectors' fixed test key as RFC 10073's private key (the seed,
+          # then an ECPrivateKey with the curve and no public key), as
+          # tools/release-signing in the meta repo writes one.
+          key=$(node -e '
+            const k = require(process.argv[1]).keys.test;
+            const ec = Buffer.concat([Buffer.from("303e0201010430", "hex"), Buffer.from(k.ecdsaPrivate, "hex"), Buffer.from("a00706052b81040022", "hex")]);
+            process.stdout.write(Buffer.concat([Buffer.from(k.mldsaSeed, "hex"), ec]).toString("base64"));
+          ' "$PWD/$vectors")
+          pinned=$(jq -r .keys.test.publicKey "$vectors")
+          other=$(jq -r .keys.other.publicKey "$vectors")
+          jq -j '[.signed[] | select(.use == "desktop")][0].manifest' "$vectors" > "$work/manifest.json"
+          sign() {
+            (cd "$work" && COMPOSITE_KEY="$1" PINNED="$2" CTX="PassBundle desktop release v2" \
+              MANIFEST=manifest.json OUT=manifest.json.csig bash sign.sh)
+          }
+          sign "$key" "$pinned"
+          node -e '
+            const crypto = require("node:crypto");
+            const fs = require("node:fs");
+            const [file, manifestFile, pinned] = process.argv.slice(1);
+            const sig = Buffer.from(fs.readFileSync(file, "utf8"), "base64");
+            const key = Buffer.from(pinned, "base64");
+            const label = Buffer.from("COMPSIG-MLDSA87-ECDSA-P384-SHA512");
+            const spki = (head, raw) => crypto.createPublicKey({ key: Buffer.concat([Buffer.from(head, "hex"), raw]), format: "der", type: "spki" });
+            const ml = spki("30820a32300b060960864801650304031303820a2100", key.subarray(0, 2592));
+            const ec = spki("3076301006072a8648ce3d020106052b81040022036200", key.subarray(2592));
+            const mPrime = (ctx) => Buffer.concat([Buffer.from("CompositeAlgorithmSignatures2025"), label, Buffer.from([Buffer.byteLength(ctx)]), Buffer.from(ctx), crypto.createHash("sha512").update(fs.readFileSync(manifestFile)).digest()]);
+            const checks = (ctx) => crypto.verify(null, mPrime(ctx), { key: ml, context: label }, sig.subarray(0, 4627)) && crypto.verify("sha384", mPrime(ctx), { key: ec, dsaEncoding: "der" }, sig.subarray(4627));
+            if (!checks("PassBundle desktop release v2")) throw new Error("the signature does not check for desktop releases");
+            for (const other of ["PassBundle agent release v2", "PassBundle CLI release v2", "PassBundle site rules v2"]) {
+              if (checks(other)) throw new Error(`the signature checks for ${other}`);
+            }
+            console.log("The signature from the workflows checks for desktop releases only.");
+          ' "$work/manifest.json.csig" "$work/manifest.json" "$pinned"
+          rm "$work/manifest.json.csig"
+          if sign "$key" "$other" 2> "$work/refused.txt"; then
+            echo "It signed with a key it doesn't pin." >&2
+            exit 1
+          fi
+          grep -q "isn't the composite key this workflow pins" "$work/refused.txt"
+          if sign "" "$pinned" 2> "$work/refused.txt"; then
+            echo "It signed with no key." >&2
+            exit 1
+          fi
+          test ! -e "$work/manifest.json.csig"
+          echo "It refuses a key it doesn't pin, and no key."
+
   local-vault-checks:
     if: ${{ !inputs.ios_only }}
     # A vault that stays on this device (the meta repo's DESIGN.md, "The
@@ -199,7 +304,8 @@ jobs:
         run: python3 tools/check-strace-test.py
 
   vectors:
-    # The test vectors in core/tests/vectors are copies of the meta repo's
+    # The test vectors in core/tests/vectors and
+    # release-signature/tests/vectors are copies of the meta repo's
     # (docs/vectors): on a pull request, its branch of the same name if it
     # has one (a change that spans the two), else its main.
     name: Vectors as the meta repo has them
@@ -211,7 +317,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          sparse-checkout: core/tests/vectors
+          sparse-checkout: |
+            core/tests/vectors
+            release-signature/tests/vectors
           persist-credentials: false
       - name: The meta repo's branch
         id: meta
@@ -236,6 +344,7 @@ jobs:
           for name in attachments-send-v1.json core-v1.json desktop-update-v1.json device-approval-v1.json device-signin-v1.json fill-rules-v1.json local-vault-v1.json mac-local-v1.json pin-unlock-v1.json recovery-at-unlock-v1.json security-key-pin-v1.json vault-export-v1.json; do
             cmp "core/tests/vectors/$name" "meta/docs/vectors/$name"
           done
+          cmp release-signature/tests/vectors/signed-releases-v2.json meta/docs/vectors/signed-releases-v2.json
 
   android:
     if: ${{ !inputs.ios_only }}
@@ -530,6 +639,19 @@ jobs:
           cargo clippy --locked --all-targets -- -D warnings
           cargo clippy --locked --all-targets --features test-home -- -D warnings
           cargo test --locked
+      # Composite ML-DSA-87 and ECDSA P-384 signatures on releases and the
+      # site rules feed (the meta repo's DESIGN.md, "Quantum-safe
+      # encryption", "Signatures"), which the core's updater and the agent's
+      # update task check: every vector in the meta repo's
+      # signed-releases-v2.json (the copy in tests/vectors, which the vectors
+      # job keeps the same).
+      - name: The release signature crate (../release-signature), and its test signer, which makes the vectors' signatures byte for byte
+        working-directory: release-signature
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo clippy --locked --all-targets --features sign -- -D warnings
+          cargo test --locked --features sign
       - name: The agent and the native-messaging host as separate processes
         # With the stand-in authenticator, which release builds refuse.
         run: cargo test --locked --features test-authenticator --test host
