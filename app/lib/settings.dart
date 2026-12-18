@@ -17,7 +17,9 @@
 // the person's own passwords are weak, reused, or exposed (own_health.dart),
 // as a computer's Health says, and expiration reminders while PassBundle is
 // closed (closed_reminders.dart). On a computer, whether an organization
-// sees the browser extensions on it (extension_inventory.dart).
+// sees the browser extensions on it (extension_inventory.dart). Under the
+// account, which of its organizations see what the person does with their
+// items here, by name ([activityLine]).
 //
 // A vault that stays on this device (local_vault.dart) has its own: its name
 // and color, when it locks, the sheet, and "Delete this vault", with the
@@ -48,6 +50,22 @@ import 'unlock_offer.dart';
 import 'updates.dart';
 import 'widgets.dart';
 import 'window_chrome.dart';
+
+/// What Settings says under the account about the organizations that see
+/// what the person does with their items in the apps (meta DESIGN.md,
+/// "Activity from the apps"), naming them as the line about the person's own
+/// passwords does (own_health.dart); null while none does.
+String? activityLine(List<String> names) => names.isEmpty
+    ? null
+    : 'Admins at ${organizationNames(names)} see when you view, copy, or '
+          'fill their items.';
+
+/// The line, as a row of the account's group.
+Widget activityRow(String line) => ListTile(
+  key: const ValueKey('settings-activity-seen'),
+  leading: const Icon(Icons.visibility_outlined),
+  title: Text(line, style: const TextStyle(fontSize: 14)),
+);
 
 /// The waits offered, in minutes: -1 is "when the app closes", and on phones
 /// 0 is "Immediately" (when the app leaves the screen).
@@ -156,6 +174,12 @@ class _SettingsListState extends State<SettingsList> {
       !isPhone && !widget.local
       ? core.extensionInventorySeenBy()
       : (names: const <String>[], everyProfile: false);
+
+  /// The account's organizations that see what the person does with their
+  /// items here, by name ([activityLine]).
+  late final List<String> activitySeenBy = widget.local
+      ? const []
+      : core.activitySeenBy();
   Map<String, dynamic>? status;
 
   /// Unlocking with a PIN, as the core says (Core.pinStatus).
@@ -682,6 +706,8 @@ class _SettingsListState extends State<SettingsList> {
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
+              if (activityLine(activitySeenBy) case final line?)
+                activityRow(line),
               if (named != null)
                 AccountLabelEditor(key: ValueKey(named.id), entry: named),
               ?accountSettings,
@@ -965,6 +991,8 @@ class _SettingsListState extends State<SettingsList> {
                 : null,
             children: [
               AccountsList(menu: menu),
+              if (activityLine(activitySeenBy) case final line?)
+                activityRow(line),
               if (named ?? (widget.local ? menu.entry(menu.shown) : null)
                   case final entry?)
                 AccountLabelEditor(key: ValueKey(entry.id), entry: entry),

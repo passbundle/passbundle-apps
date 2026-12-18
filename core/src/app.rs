@@ -35,10 +35,12 @@ use crate::synced_settings::{self, Known};
 use crate::two_step::{self, Offer};
 use crate::vault::{Item, ItemDraft, Sync, Vault};
 
+mod activity;
 pub(crate) mod bulk;
 mod fill_plan;
 mod pin;
 mod recovery;
+pub use activity::{ActivityCall, SEND_EVERY as ACTIVITY_SEND_EVERY};
 pub use bulk::{Bulk, Outcome, Plan, Skip};
 mod files;
 pub use files::{attach, too_large, Adding, Attached, FileUse, Phase, Progress, Reach, MAX_FILE};
@@ -305,6 +307,11 @@ pub struct App {
     /// (app/recovery.rs): one per unlock, whatever happened. Forgotten when
     /// the vault locks, and at each sign-in.
     recovery_tried: bool,
+    /// When the events waiting for the account's organizations' event logs
+    /// were last tried (app/activity.rs), and when a send of them was taken
+    /// out without the app held, until it's given back. In memory only.
+    activity_tried: Option<Instant>,
+    activity_sending: Option<Instant>,
 }
 
 /// Importing from the browsers, when an organization keeps items out of
@@ -454,6 +461,8 @@ impl App {
             export_confirmed: None,
             pending_import: None,
             recovery_tried: false,
+            activity_tried: None,
+            activity_sending: None,
         }
     }
 
@@ -1404,6 +1413,9 @@ impl App {
         self.report_own_health();
         #[cfg(not(phone))]
         self.report_extensions();
+        // What waits for the organizations' event logs goes too, and never
+        // fails a sync: what isn't taken waits (app/activity.rs).
+        let _ = self.send_activity();
         Ok(())
     }
 
@@ -2011,6 +2023,7 @@ impl App {
         self.export_confirmed = None;
         self.pending_import = None;
         self.recovery_tried = false;
+        self.activity_tried = None;
     }
 
     /// Forgets the vault and the session on this device, unlocking with
@@ -2028,6 +2041,9 @@ impl App {
             forget_refresh_token(&*self.secrets, &self.store, s);
         }
         self.store.forget_vault();
+        // What its organizations' event logs didn't take goes with it, so
+        // nothing of it is sent for another account (app/activity.rs).
+        crate::activity::forget(&self.store);
         self.forget_uploads();
         self.forget_unfinished_sends();
         self.lock();
@@ -3378,7 +3394,10 @@ impl App {
 
     /// The value `copy` copies, on a computer or (through its native piece)
     /// a phone: never a secret the person's shared folder hides from them,
-    /// as the screens never offer it (`Item::is_secret`).
+    /// as the screens never offer it (`Item::is_secret`). Every copy of an
+    /// item's value comes through here, so the copy is noted here for the
+    /// item's organization's event log, as upstream's apps note it
+    /// (app/activity.rs): nothing for the person's own items.
     pub fn value_to_copy(&self, id: &str, what: &str) -> Result<zeroize::Zeroizing<String>> {
         if let Some(vault) = self.vault.as_ref() {
             if let Some(item) = vault.item(id) {
@@ -3389,7 +3408,9 @@ impl App {
                 }
             }
         }
-        self.value(id, what)
+        let value = self.value(id, what)?;
+        self.note(id, crate::activity::Action::Copied(what));
+        Ok(value)
     }
 
     /// The value `copy` copies. On phones the app's native piece puts it on

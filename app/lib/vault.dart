@@ -4193,6 +4193,7 @@ class _ItemPaneState extends State<ItemPane> {
   void initState() {
     super.initState();
     item = widget.core.item(widget.id);
+    viewed();
     tick();
     ticker = Timer.periodic(const Duration(seconds: 1), (_) => tick());
     uploadingHere = uploading.value?.isFor(widget.id) ?? false;
@@ -4250,11 +4251,28 @@ class _ItemPaneState extends State<ItemPane> {
     });
   }
 
+  /// Whether the item waits for the master password before its details show.
+  static bool waitsForPassword(Map<String, dynamic> item) =>
+      item['reprompt'] == true && item['mayUse'] != true;
+
+  /// Its details show: an organization's item tells its event log, as
+  /// upstream's apps do (core.dart, [Core.activity]). Not while it waits for
+  /// the master password: once that's given.
+  void viewed() {
+    final item = this.item;
+    if (item != null && !waitsForPassword(item)) {
+      widget.core.activity(widget.id, 'viewed');
+    }
+  }
+
   void toggle(String what) => setState(() {
     if (asksAgain()) return;
     if (revealed.remove(what) == null) {
       final secret = widget.core.reveal(widget.id, what);
-      if (secret != null) revealed[what] = secret;
+      if (secret != null) {
+        revealed[what] = secret;
+        widget.core.activity(widget.id, 'shown:$what');
+      }
     }
   });
 
@@ -4513,6 +4531,7 @@ class _ItemPaneState extends State<ItemPane> {
       confirming = false;
       if (answer.ok) {
         item = widget.core.item(widget.id);
+        viewed();
       } else {
         promptError = answer.error;
       }
@@ -4579,7 +4598,7 @@ class _ItemPaneState extends State<ItemPane> {
           ? Scaffold(appBar: AppBar())
           : const SizedBox.shrink();
     }
-    final asking = item['reprompt'] == true && item['mayUse'] != true;
+    final asking = waitsForPassword(item);
     final body = asking
         ? askForMasterPassword(context, item)
         : details(context, item);
