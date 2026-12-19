@@ -6148,8 +6148,8 @@ fn profile_json(profile: &passbundle_browsers::Profile) -> Value {
 /// profiles: [{id, browser, browserName, browserShort, name, email,
 /// managedBy, default, chosen, rule, personal, open, savingOn}], guided:
 /// [{browser, browserName, browserShort, words}], ask, keepsItemsOut}`. `rule` is
-/// "yourEmail", "workDomain", "browserDefault", or null; `ask` that no rule
-/// chose any. Reads no passwords. Unlocked only.
+/// "yourEmail", "workDomain", "browserDefault", "everyProfile" (no company is
+/// involved), or null; `ask` that no rule chose any. Reads no passwords. Unlocked only.
 ///
 /// # Safety
 /// `account` is null or a NUL-terminated UTF-8 string, valid for the call.
@@ -6171,6 +6171,7 @@ pub unsafe extern "C" fn pb_browser_profiles(account: *const c_char) -> *mut c_c
                         crate::browser_import::Rule::YourEmail => "yourEmail",
                         crate::browser_import::Rule::WorkDomain => "workDomain",
                         crate::browser_import::Rule::BrowserDefault => "browserDefault",
+                        crate::browser_import::Rule::EveryProfile => "everyProfile",
                     }));
                     p["personal"] = json!(listed.choice.personal);
                     p["open"] = json!(listed.open);
@@ -6302,9 +6303,12 @@ pub unsafe extern "C" fn pb_browser_import(
 
 /// Turns off the chosen profiles' own password saving, leaving what they
 /// saved: `ids` is a JSON list of profile ids. `{ok, profiles: [{id,
-/// browser, browserName, browserShort, name, result, byHand}]}`, `result`
-/// one of "done", "alreadyOff", "closeFirst" (the browser is open), or
-/// "failed", and `byHand` how to do it in the browser itself.
+/// browser, browserName, browserShort, name, result, byHand, shared}]}`,
+/// `result` one of "done", "alreadyOff", "closeFirst" (the browser is open),
+/// "shared" (left as it was: a change could reach the person's other
+/// computers, or wouldn't count here), "companyOff" or "companyOn" (a
+/// company's policy decides it), or "failed"; `byHand` how to do it in the
+/// browser itself; and `shared`, with that result, why and how to do it.
 ///
 /// # Safety
 /// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
@@ -6333,11 +6337,18 @@ pub unsafe extern "C" fn pb_browser_turn_off(
                         TurnOff::Done => "done",
                         TurnOff::AlreadyOff => "alreadyOff",
                         TurnOff::CloseFirst => "closeFirst",
+                        TurnOff::Shared => "shared",
+                        TurnOff::CompanyOff => "companyOff",
+                        TurnOff::CompanyOn => "companyOn",
                         TurnOff::Failed => "failed",
                     });
                     p["byHand"] = json!(profile
                         .as_ref()
                         .map(|p| crate::browser_import::turn_off_by_hand(p.browser)));
+                    p["shared"] = json!(profile
+                        .as_ref()
+                        .filter(|_| *result == TurnOff::Shared)
+                        .map(|p| crate::browser_import::shared_words(p.browser)));
                     p
                 }).collect::<Vec<_>>(),
             }),

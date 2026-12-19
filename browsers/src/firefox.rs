@@ -11,7 +11,9 @@
 //!   when the person set one, protects. PassBundle asks for it each time, uses
 //!   it once to open the key, and never keeps it.
 //! - **Its own password saving:** `prefs.js`'s `signon.rememberSignons` (the
-//!   "Ask to save passwords" setting) and `signon.autofillForms`.
+//!   "Ask to save passwords" setting) and `signon.autofillForms`. Firefox
+//!   syncs both with the Mozilla account, in one copy: a profile that syncs
+//!   its settings is left alone.
 
 use std::path::{Path, PathBuf};
 
@@ -83,6 +85,11 @@ pub(crate) fn profiles(root: &Path, home: &Home) -> Vec<Profile> {
             email: signed_in_email(&dir),
             managed_by: None,
             default,
+            saving_policy: crate::policy::saving(
+                Browser::Firefox,
+                home,
+                installed_in(&dir).as_deref(),
+            ),
             platform: home.platform,
             browser_dir: dir.clone(),
             dir,
@@ -90,6 +97,15 @@ pub(crate) fn profiles(root: &Path, home: &Home) -> Vec<Profile> {
     }
     found.sort_by(|a, b| b.default.cmp(&a.default).then(a.name.cmp(&b.name)));
     found
+}
+
+/// The Firefox installation that last opened the profile, as Firefox notes
+/// it there.
+fn installed_in(dir: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(dir.join("compatibility.ini")).ok()?;
+    let sections = ini(&text);
+    let (_, noted) = sections.iter().find(|(name, _)| name == "Compatibility")?;
+    value(noted, "LastPlatformDir").map(PathBuf::from)
 }
 
 fn same_dir(a: &Path, b: &Path) -> bool {
@@ -257,39 +273,80 @@ fn pref_value(text: &str, name: &str) -> Option<String> {
     })
 }
 
+/// A profile's preferences: what the person's own `user.js` sets, which
+/// Firefox applies at every start, over what `prefs.js` has.
+struct Prefs {
+    user: String,
+    kept: String,
+}
+
+impl Prefs {
+    /// None where `prefs.js` is there and can't be read.
+    fn read(dir: &Path) -> Option<Prefs> {
+        Some(Prefs {
+            user: std::fs::read_to_string(dir.join("user.js")).unwrap_or_default(),
+            kept: match std::fs::read_to_string(dir.join("prefs.js")) {
+                Ok(text) => text,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+                Err(_) => return None,
+            },
+        })
+    }
+
+    fn value(&self, name: &str) -> Option<String> {
+        pref_value(&self.user, name).or_else(|| pref_value(&self.kept, name))
+    }
+
+    /// On by default, as every switch here is.
+    fn on(&self, name: &str) -> bool {
+        self.value(name).is_none_or(|v| v != "false")
+    }
+
+    /// Whether Firefox syncs the profile's settings with its Mozilla
+    /// account: Sync is set up, which keeps its account's name here, and
+    /// Settings is among what it syncs. DESIGN.md, "Automatic import",
+    /// "Afterwards", names the source. A person can also take a single
+    /// preference out of the sync, but another computer can put it back, so
+    /// that isn't counted on.
+    fn synced(&self) -> bool {
+        let account = self.value("services.sync.username");
+        account.is_some_and(|name| !name.trim_matches(['"', '\'']).is_empty())
+            && self.on("services.sync.engine.prefs")
+    }
+}
+
 pub(crate) fn saving_on(profile: &Profile) -> Option<bool> {
-    let read = |name: &str| std::fs::read_to_string(profile.dir.join(name)).ok();
-    let user = read("user.js").and_then(|t| pref_value(&t, SAVING));
-    let prefs = read("prefs.js").and_then(|t| pref_value(&t, SAVING));
-    Some(user.or(prefs).is_none_or(|v| v != "false"))
+    Some(Prefs::read(&profile.dir)?.on(SAVING))
 }
 
 /// Turns off "Ask to save passwords" and filling saved logins on page load,
-/// with Firefox closed, as its own settings do. What it saved stays.
+/// with Firefox closed, as its own settings do, and only where Firefox
+/// doesn't sync them. What it saved stays.
 pub(crate) fn turn_off(profile: &Profile) -> TurnOff {
+    let Some(prefs) = Prefs::read(&profile.dir) else {
+        return TurnOff::Failed;
+    };
+    if prefs.synced() {
+        return if prefs.on(SAVING) {
+            TurnOff::Shared
+        } else {
+            TurnOff::AlreadyOff
+        };
+    }
     if crate::running::firefox(&profile.dir, profile.platform) {
         return TurnOff::CloseFirst;
     }
     // The person's own user.js sets it at every start: theirs to change.
-    if let Ok(user) = std::fs::read_to_string(profile.dir.join("user.js")) {
-        match pref_value(&user, SAVING).as_deref() {
-            Some("false") => return TurnOff::AlreadyOff,
-            Some(_) => return TurnOff::Failed,
-            None => {}
-        }
+    match pref_value(&prefs.user, SAVING).as_deref() {
+        Some("false") => return TurnOff::AlreadyOff,
+        Some(_) => return TurnOff::Failed,
+        None => {}
     }
-    let path = profile.dir.join("prefs.js");
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(_) => return TurnOff::Failed,
-    };
-    if pref_value(&text, SAVING).as_deref() == Some("false")
-        && pref_value(&text, FILLING).as_deref() == Some("false")
-    {
+    if !prefs.on(SAVING) && !prefs.on(FILLING) {
         return TurnOff::AlreadyOff;
     }
-    let mut lines: Vec<&str> = text
+    let mut lines: Vec<&str> = prefs
+        .kept
         .lines()
         .filter(|line| {
             let line = line.trim();
@@ -304,9 +361,9 @@ pub(crate) fn turn_off(profile: &Profile) -> TurnOff {
     lines.push(&filling);
     let mut out = lines.join("\n");
     out.push('\n');
-    match crate::running::replace_file(&path, out.as_bytes()) {
-        Ok(()) => TurnOff::Done,
-        Err(_) => TurnOff::Failed,
+    match crate::running::replace_file(&profile.dir.join("prefs.js"), out.as_bytes()) {
+        Ok(()) if saving_on(profile) == Some(false) => TurnOff::Done,
+        _ => TurnOff::Failed,
     }
 }
 
