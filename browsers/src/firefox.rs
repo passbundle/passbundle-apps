@@ -85,6 +85,11 @@ pub(crate) fn profiles(root: &Path, home: &Home) -> Vec<Profile> {
             email: signed_in_email(&dir),
             managed_by: None,
             default,
+            saving_policy: crate::policy::saving(
+                Browser::Firefox,
+                home,
+                installed_in(&dir).as_deref(),
+            ),
             platform: home.platform,
             browser_dir: dir.clone(),
             dir,
@@ -92,6 +97,15 @@ pub(crate) fn profiles(root: &Path, home: &Home) -> Vec<Profile> {
     }
     found.sort_by(|a, b| b.default.cmp(&a.default).then(a.name.cmp(&b.name)));
     found
+}
+
+/// The Firefox installation that last opened the profile, as Firefox notes
+/// it there.
+fn installed_in(dir: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(dir.join("compatibility.ini")).ok()?;
+    let sections = ini(&text);
+    let (_, noted) = sections.iter().find(|(name, _)| name == "Compatibility")?;
+    value(noted, "LastPlatformDir").map(PathBuf::from)
 }
 
 fn same_dir(a: &Path, b: &Path) -> bool {

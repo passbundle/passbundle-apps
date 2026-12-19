@@ -40,6 +40,9 @@ pub struct Organizations {
     /// The name of an organization that keeps items out of Personal
     /// (upstream's personal ownership policy), which binds this person.
     pub keeps_items_out: Option<String>,
+    /// Whether one of them has that policy on, bound by it or not (its
+    /// owners and admins aren't): a company is involved.
+    pub company: bool,
 }
 
 impl Organizations {
@@ -68,9 +71,14 @@ impl Organizations {
         domains.dedup();
         // Owners and admins aren't bound by it, as upstream has it.
         let keeps_items_out = crate::import::keeps_items_out(text);
+        let company = sync["policies"].as_array().is_some_and(|policies| {
+            let on = |p: &Value| p["type"] == 5 && p["enabled"] == true;
+            policies.iter().any(on)
+        });
         Organizations {
             domains,
             keeps_items_out,
+            company,
         }
     }
 }
@@ -96,12 +104,16 @@ pub struct Found {
     pub organizations: Organizations,
 }
 
-/// The browsers' profiles, chosen by the rules for this person. Reads no
-/// passwords.
+/// The browsers' profiles, chosen by the rules for this person: every one,
+/// unless a company is involved. Reads no passwords.
 pub fn find(home: &Home, email: &str, sync: Option<&str>) -> Found {
     let organizations = Organizations::from_sync(sync);
     let profiles = browsers::find_profiles(home);
-    let choices = browsers::choose(&profiles, email, &organizations.domains);
+    let choices = if organizations.company {
+        browsers::choose(&profiles, email, &organizations.domains)
+    } else {
+        browsers::choose_all(&profiles)
+    };
     let ask = !choices.iter().any(|c| c.chosen);
     Found {
         profiles: profiles
@@ -627,8 +639,13 @@ mod tests {
             orgs.domains,
             ["acme.test", "acmedental.test", "branch.test"]
         );
-        // Its owner isn't bound.
+        // Its owner isn't bound, and it's a company all the same.
         assert_eq!(orgs.keeps_items_out, None);
+        assert!(orgs.company);
+        let off = sync.replace("\"enabled\":true", "\"enabled\":false");
+        assert!(!Organizations::from_sync(Some(&off)).company);
+        let another = sync.replace("\"type\":5", "\"type\":1");
+        assert!(!Organizations::from_sync(Some(&another)).company);
         let bound = sync.replace("\"o2\",\"type\":5", "\"o1\",\"type\":5");
         assert_eq!(
             Organizations::from_sync(Some(&bound))

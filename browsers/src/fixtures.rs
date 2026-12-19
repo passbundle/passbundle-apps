@@ -344,6 +344,32 @@ impl Fixture {
         }
     }
 
+    /// A company's policies for a browser on this computer, where the
+    /// platform keeps them: files on Linux, and on Windows and a Mac a file
+    /// that stands for the registry and for a configuration profile.
+    pub fn policies(&self, browser: Browser, policies: Value) {
+        let (file, policies) = match (self.platform(), browser) {
+            (Platform::Linux, Browser::Firefox) => (
+                "etc/firefox/policies/policies.json".to_owned(),
+                json!({ "policies": policies }),
+            ),
+            (Platform::Linux, _) => {
+                let folder = match browser {
+                    Browser::Chrome => "opt/chrome",
+                    Browser::Edge => "opt/edge",
+                    Browser::Brave => "brave",
+                    _ => "chromium",
+                };
+                let file = format!("etc/{folder}/policies/managed/company.json");
+                (file, policies)
+            }
+            _ => (format!("policies/{}", browser.key()), policies),
+        };
+        let file = self.root.join(file);
+        std::fs::create_dir_all(file.parent().expect("a folder")).expect("the policies' folder");
+        std::fs::write(file, policies.to_string()).expect("the policies");
+    }
+
     /// Makes a Firefox profile, and lists it in `profiles.ini`; answers its folder.
     pub fn firefox(&self, profile: FirefoxProfile<'_>) -> PathBuf {
         let root = match self.platform() {

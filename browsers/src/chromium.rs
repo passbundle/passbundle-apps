@@ -134,6 +134,7 @@ fn profile(
         email,
         managed_by,
         default: folder == "Default",
+        saving_policy: crate::policy::saving(browser, home, None),
         platform: home.platform,
         dir: profile_dir.to_owned(),
         browser_dir: browser_dir.to_owned(),
@@ -146,7 +147,7 @@ fn is_profile(dir: &Path) -> bool {
         .any(|f| dir.join(f).is_file())
 }
 
-fn read_json(path: &Path) -> Option<Value> {
+pub(crate) fn read_json(path: &Path) -> Option<Value> {
     let text = std::fs::read_to_string(path).ok()?;
     serde_json::from_str(&text).ok()
 }

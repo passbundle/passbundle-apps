@@ -5,7 +5,8 @@
 //
 // The person sees every browser profile here, which is which (its name, the
 // account it's signed in to, whether it's the browser's default), and which
-// are chosen and why; personal ones never are. Nothing is read until they
+// are chosen and why: every one, or with a company involved, the ones for
+// work, and personal ones never. Nothing is read until they
 // choose Import, each time. A Firefox profile with a Primary Password asks
 // for it, used once and never kept. A browser whose passwords only it can
 // read (Chrome on Windows, Safari) goes to its own Export, said in plain
@@ -330,6 +331,8 @@ class _BrowserImportDialogState extends State<BrowserImportDialog> {
               ? 'PassBundle didn\'t find a browser profile on this computer to import from.'
               : found['ask'] == true
               ? 'Choose the profiles that hold your passwords for work. PassBundle couldn\'t tell which ones are, and it reads nothing until you choose Import.'
+              : profiles.any((p) => p['rule'] == 'everyProfile')
+              ? 'PassBundle chose every profile, so all your passwords come in. Uncheck any you don\'t want: it reads nothing until you choose Import.'
               : 'PassBundle chose the profiles below for you. Change them if you like: it reads nothing until you choose Import.',
           style: muted,
         ),
@@ -486,6 +489,8 @@ class _BrowserImportDialogState extends State<BrowserImportDialog> {
       'closeFirst' =>
         'Close $short, then choose Turn off to stop it saving passwords.',
       'shared' => result!['shared'] as String,
+      'companyOff' => 'Your company already turned off password saving here.',
+      'companyOn' => 'Your company keeps password saving on here, so PassBundle can\'t turn it off.',
       _ => (result?['byHand'] as String?) ?? '',
     };
     return ListTile(

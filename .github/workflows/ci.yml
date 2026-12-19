@@ -105,6 +105,22 @@ jobs:
           cargo clippy --locked --all-targets -- -D warnings
           cargo clippy --locked --all-targets --features fixtures -- -D warnings
           cargo test --locked
+      - name: A company's policies for the browsers, set in this fresh computer's registry and read back (Windows)
+        if: runner.os == 'Windows'
+        working-directory: browsers
+        shell: pwsh
+        run: |
+          foreach ($policy in @(
+              @("Google\Chrome", "PasswordManagerEnabled", 0),
+              @("Microsoft\Edge", "PasswordManagerEnabled", 1),
+              @("Mozilla\Firefox", "OfferToSaveLogins", 0))) {
+            $key = "HKLM:\SOFTWARE\Policies\" + $policy[0]
+            New-Item -Path $key -Force | Out-Null
+            New-ItemProperty -Path $key -Name $policy[1] -PropertyType DWord -Value $policy[2] -Force | Out-Null
+          }
+          $env:PB_REAL_POLICIES = "1"
+          cargo test --locked --lib reads_this_computers_own_policies -- --nocapture
+          exit $LASTEXITCODE
 
   real-browsers:
     # Importing from real browsers (browsers/tests/real_browsers.rs): the
@@ -163,6 +179,16 @@ jobs:
       - name: Started again, Chrome and Firefox have their password saving off
         timeout-minutes: 5
         run: '"$RUNNER_TEMP/venv/bin/python" ../tools/real-browsers/seed.py "$PB_REAL_BROWSERS" ../tools/real-browsers/fakes.json check'
+      # Last: from here on, the runner's browsers are a company's.
+      - name: Under a company's policies, Chrome and Firefox say password saving is off, and the browsers crate reads the same
+        timeout-minutes: 5
+        run: |
+          sudo install -d -m 755 /etc/opt/chrome/policies/managed /etc/firefox/policies
+          echo '{ "PasswordManagerEnabled": false }' | sudo tee /etc/opt/chrome/policies/managed/company.json
+          echo '{ "policies": { "OfferToSaveLogins": false } }' | sudo tee /etc/firefox/policies/policies.json
+          "$RUNNER_TEMP/venv/bin/python" ../tools/real-browsers/seed.py "$PB_REAL_BROWSERS" ../tools/real-browsers/fakes.json policy
+          ln -s /etc "$PB_REAL_BROWSERS/etc"
+          PB_REAL_POLICIES="$PB_REAL_BROWSERS" cargo test --locked --test real_policies -- --nocapture
 
   network:
     if: ${{ !inputs.ios_only }}

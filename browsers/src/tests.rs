@@ -772,6 +772,196 @@ fn a_firefox_that_syncs_its_settings_is_left_alone() {
     }
 }
 
+/// A made-up computer with one profile, whose own saving is on, and a
+/// company's policies for its browser.
+fn under_policy(platform: Platform, browser: Browser, policies: Value) -> (Fixture, Profile) {
+    let fixture = Fixture::new(platform);
+    match browser {
+        Browser::Firefox => {
+            fixture.firefox(FirefoxProfile::new(
+                "abc.default-release",
+                "default-release",
+            ));
+        }
+        _ => {
+            fixture.chromium(ChromiumProfile::new(browser, "Default", "Person 1"));
+        }
+    }
+    fixture.policies(browser, policies);
+    let profile = find_profiles(&fixture.home).remove(0);
+    (fixture, profile)
+}
+
+#[test]
+fn a_companys_policy_decides_before_the_profiles_own_setting() {
+    const OFF: (Option<bool>, TurnOff) = (Some(false), TurnOff::CompanyOff);
+    const ON: (Option<bool>, TurnOff) = (Some(true), TurnOff::CompanyOn);
+    let chromium = [
+        Browser::Chrome,
+        Browser::Edge,
+        Browser::Brave,
+        Browser::Vivaldi,
+        Browser::Chromium,
+    ];
+    let mut cases: Vec<(Browser, Value, (Option<bool>, TurnOff))> = Vec::new();
+    for browser in chromium {
+        cases.push((browser, json!({ "PasswordManagerEnabled": false }), OFF));
+        cases.push((browser, json!({ "PasswordManagerEnabled": true }), ON));
+    }
+    for (name, says, comes_to) in [
+        ("PasswordManagerEnabled", false, OFF),
+        ("OfferToSaveLogins", false, OFF),
+        ("PasswordManagerEnabled", true, ON),
+        ("OfferToSaveLogins", true, ON),
+    ] {
+        let policies = json!({ "EnterprisePoliciesEnabled": true, name: says });
+        cases.push((Browser::Firefox, policies, comes_to));
+    }
+    // Firefox's two, off where either is.
+    for (manager, offer) in [(false, true), (true, false)] {
+        let policies = json!({
+            "EnterprisePoliciesEnabled": true,
+            "PasswordManagerEnabled": manager,
+            "OfferToSaveLogins": offer,
+        });
+        cases.push((Browser::Firefox, policies, OFF));
+    }
+    for platform in PLATFORMS {
+        for (browser, policies, (on, comes_to)) in &cases {
+            let what = format!("{platform:?} {browser:?} {policies}");
+            let (fixture, profile) = under_policy(platform, *browser, policies.clone());
+            assert_eq!(saving_on(&profile), *on, "{what}");
+            changes_nothing(&fixture, &profile, *comes_to, &what);
+        }
+    }
+}
+
+#[test]
+fn a_companys_policy_comes_before_an_account_and_an_open_browser() {
+    // Signed in to an account that has saving on, and open now.
+    let fixture = Fixture::new(Platform::Linux);
+    let chrome = fixture.chromium(
+        ChromiumProfile::new(Browser::Chrome, "Default", "Person 1")
+            .syncing(MINE, json!({ "credentials_enable_service": true })),
+    );
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(
+        format!("testhost-{}", std::process::id()),
+        chrome.parent().unwrap().join("SingletonLock"),
+    )
+    .unwrap();
+    let before = find_profiles(&fixture.home).remove(0);
+    changes_nothing(&fixture, &before, TurnOff::Shared, "no policy");
+    fixture.policies(Browser::Chrome, json!({ "PasswordManagerEnabled": false }));
+    let profile = find_profiles(&fixture.home).remove(0);
+    changes_nothing(&fixture, &profile, TurnOff::CompanyOff, "a policy");
+}
+
+#[test]
+fn no_policy_another_one_or_one_that_cant_be_read_leaves_the_profiles_own_setting() {
+    for platform in PLATFORMS {
+        for browser in [Browser::Chrome, Browser::Firefox] {
+            for policies in [
+                json!({}),
+                json!({ "EnterprisePoliciesEnabled": true, "HomepageLocation": "x" }),
+                json!({ "EnterprisePoliciesEnabled": true, "PasswordManagerEnabled": "no" }),
+                json!("not policies"),
+            ] {
+                let what = format!("{platform:?} {browser:?} {policies}");
+                let (_fixture, profile) = under_policy(platform, browser, policies);
+                assert_eq!(saving_on(&profile), Some(true), "{what}");
+                assert_eq!(turn_off_saving(&profile), TurnOff::Done, "{what}");
+            }
+        }
+        // Another browser's policy isn't this one's, and Opera's are
+        // nowhere PassBundle knows.
+        let (fixture, chrome) = under_policy(
+            platform,
+            Browser::Chrome,
+            json!({ "HomepageLocation": "x" }),
+        );
+        fixture.policies(Browser::Edge, json!({ "PasswordManagerEnabled": false }));
+        assert_eq!(saving_on(&chrome), Some(true));
+        let (_fixture, opera) = under_policy(
+            platform,
+            Browser::Opera,
+            json!({ "PasswordManagerEnabled": false }),
+        );
+        assert_eq!(saving_on(&opera), Some(true));
+    }
+    // On a Mac, Firefox reads none until it's told to.
+    let policies = json!({ "PasswordManagerEnabled": false });
+    let (_fixture, mac) = under_policy(Platform::Mac, Browser::Firefox, policies);
+    assert_eq!(saving_on(&mac), Some(true));
+}
+
+#[test]
+fn linuxs_policy_files_are_read_as_each_browser_reads_them() {
+    let fixture = Fixture::new(Platform::Linux);
+    fixture.chromium(ChromiumProfile::new(Browser::Chrome, "Default", "Person 1"));
+    let firefox = fixture.firefox(FirefoxProfile::new(
+        "abc.default-release",
+        "default-release",
+    ));
+    let write = |file: &str, text: &str| {
+        let file = fixture.root.join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    };
+    let says = || -> Vec<Option<bool>> {
+        find_profiles(&fixture.home)
+            .iter()
+            .map(|p| p.saving_policy)
+            .collect()
+    };
+    assert_eq!(says(), [None, None]);
+
+    // Chrome: the last file by name that has the policy decides, one that
+    // can't be read is skipped, and a recommended one isn't a policy.
+    const CHROME: &str = "etc/opt/chrome/policies";
+    write(
+        &format!("{CHROME}/recommended/a.json"),
+        r#"{ "PasswordManagerEnabled": false }"#,
+    );
+    assert_eq!(says()[0], None);
+    write(
+        &format!("{CHROME}/managed/10.json"),
+        r#"{ "PasswordManagerEnabled": true }"#,
+    );
+    write(
+        &format!("{CHROME}/managed/20.json"),
+        r#"{ "PasswordManagerEnabled": false }"#,
+    );
+    write(&format!("{CHROME}/managed/30.json"), r#"{ "Other": 1 }"#);
+    write(&format!("{CHROME}/managed/40.json"), "{ not json");
+    assert_eq!(says()[0], Some(false));
+
+    // Firefox: its installation's own file, until there's a system-wide one,
+    // which hides it whatever it says.
+    let opened_by = |folder: &str| {
+        let noted = format!("[Compatibility]\nLastVersion=159.0\nLastPlatformDir={folder}\n");
+        std::fs::write(firefox.join("compatibility.ini"), noted).unwrap();
+    };
+    write(
+        "usr/lib/firefox/distribution/policies.json",
+        r#"{ "policies": { "OfferToSaveLogins": false } }"#,
+    );
+    assert_eq!(says()[1], None);
+    opened_by("/usr/lib/firefox");
+    assert_eq!(says()[1], Some(false));
+    opened_by("/opt/firefox");
+    assert_eq!(says()[1], None);
+    opened_by("/usr/lib/firefox");
+    const SYSTEM: &str = "etc/firefox/policies/policies.json";
+    write(SYSTEM, r#"{ "policies": { "HomepageURL": "x" } }"#);
+    assert_eq!(says()[1], None);
+    write(SYSTEM, r#"{ "policies": { "OfferToSaveLogins": 0 } }"#);
+    assert_eq!(says()[1], Some(false));
+    // The Flatpak's has folders of its own, which this computer's aren't.
+    opened_by("/app/lib/firefox");
+    assert_eq!(says()[1], None);
+}
+
 #[test]
 fn saving_the_person_turns_back_on_stays_on() {
     let fixture = Fixture::new(Platform::this());

@@ -5,6 +5,7 @@ looks at anyone's own profiles.
 
     seed.py <root> fakes.json seed     # makes <root>/home and fills it
     seed.py <root> fakes.json check    # after the import turned saving off
+    seed.py <root> fakes.json policy   # under a company's policies
 
 Both browsers are whichever the runner has, so they change under this. Each
 script asks the browser for what its own pages use, and a failure names the
@@ -36,6 +37,12 @@ starts Chrome without its sync (--disable-sync, given here too), so nothing
 syncs, and nothing clears the copy of an account that isn't there. And
 Firefox says here that it still syncs the two settings the import leaves
 alone in a profile that syncs its settings.
+
+`policy` runs last, once CI has put a company's policies where the real
+browsers read them on this fresh runner (/etc/opt/chrome and /etc/firefox):
+each browser, in a profile whose own saving is on, says it's off and that the
+person can't change it. Then the test reads the same from the same files
+(browsers/tests/real_policies.rs).
 
 Each step of each browser (starting it, opening a page, running a script,
 quitting it) has a time limit of its own (START_SECONDS, STEP_SECONDS). A step
@@ -304,6 +311,26 @@ try {
 """
 
 
+CHROME_MANAGED = """
+const [done] = arguments;
+chrome.settingsPrivate.getPref("credentials_enable_service").then(
+  (p) => done(p.value === false && p.enforcement === "ENFORCED" ? null
+    : `the company's policy should turn ${p.key} off, but it's ${p.value}, ${p.enforcement}`),
+  (e) => done(String(e && e.message || e)));
+"""
+
+FIREFOX_MANAGED = """
+const [done] = arguments;
+try {
+  const name = "signon.rememberSignons";
+  const [on, locked] = [Services.prefs.getBoolPref(name), Services.prefs.prefIsLocked(name)];
+  done(!on && locked ? null : `the company's policy should turn ${name} off, but it's ${on}, ${locked ? "locked" : "not locked"}`);
+} catch (e) {
+  done(String(e && e.message || e));
+}
+"""
+
+
 def chrome_copies(when):
     for folder, (*_, before, after) in CHROME_COPIES.items():
         on = {"before": before, "after": after}[when]
@@ -375,5 +402,25 @@ def check():
             browser.quit()
 
 
-{"seed": seed, "check": check}[step]()
+def policy():
+    # The profile whose account has saving on, which the import left alone.
+    browser = chrome("Profile 1")
+    try:
+        browser.open("chrome://settings/passwords")
+        browser.run("reading its password saving under a company's policy", CHROME_MANAGED)
+    finally:
+        browser.quit()
+    # A new one, whose saving is on as Firefox has it by default.
+    with (firefox_root / "profiles.ini").open("a") as listed:
+        listed.write("\n[Profile2]\nName=company\nIsRelative=1\nPath=Profiles/company\n")
+    browser = firefox("company")
+    try:
+        browser.privileged()
+        browser.run("reading its password saving under a company's policy", FIREFOX_MANAGED)
+    finally:
+        browser.quit()
+    (firefox_root / "Profiles" / "company" / "user.js").unlink(missing_ok=True)
+
+
+{"seed": seed, "check": check, "policy": policy}[step]()
 print(f"{step}: done", flush=True)
