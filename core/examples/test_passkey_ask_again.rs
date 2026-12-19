@@ -10,7 +10,8 @@
 //!   cargo run --example test_passkey_ask_again -- <server> <email> <password> <mode> [site...]
 
 use base64::{engine::general_purpose::STANDARD, Engine};
-use passbundle_core::crypto::{encrypt_for, PrivateKey, SymmetricKey};
+use passbundle_core::crypto::{PrivateKey, SymmetricKey};
+use passbundle_core::hybrid::{wrap_key, HybridKey, Purpose};
 use passbundle_core::kdf::{Kdf, MasterKey};
 use passbundle_core::server::{Device, Server, SignIn};
 use passbundle_core::vault::Vault;
@@ -33,12 +34,14 @@ fn main() {
     let org_id = match synced["profile"]["organizations"][0]["id"].as_str() {
         Some(id) => id.to_owned(),
         None => {
-            // As an app makes one: its key sealed to the owner's public key,
-            // its own key pair, and a first shared folder.
+            // As an app makes one: its id, its key wrapped to the owner's
+            // quantum-safe key for that id, its own key pairs, and a first
+            // shared folder (tests/server.rs, new_organization).
             let vault = Vault::open(&sync, session.user_key().clone()).expect("opening");
             let org_key = SymmetricKey::generate();
             let org_private = PrivateKey::generate().expect("a key pair");
-            let public = vault.public_key_der().expect("the account's public key");
+            let org_hybrid = HybridKey::generate();
+            let org_id = uuid::Uuid::new_v4().to_string();
             let created = server
                 .raw(
                     &mut session,
@@ -48,11 +51,20 @@ fn main() {
                         "name": "Contoso",
                         "billingEmail": email,
                         "collectionName": org_key.encrypt_str("IT").to_string(),
-                        "key": encrypt_for(&public, &org_key.to_bytes()).expect("sealing").to_string(),
+                        "keykeeperId": &org_id,
+                        "key": wrap_key(
+                            vault.hybrid_public_key().expect("the account's quantum-safe key"),
+                            Purpose::OrganizationKey,
+                            &[org_id.as_str(), vault.user_id.as_str()],
+                            &org_key,
+                        )
+                        .expect("wrapping"),
                         "keys": {
                             "publicKey": STANDARD.encode(org_private.public_key_der()),
                             "encryptedPrivateKey": org_key.encrypt(&org_private.to_pkcs8_der()).to_string(),
                         },
+                        "keykeeperKemPublicKey": org_hybrid.public_key_base64(),
+                        "keykeeperKemPrivateKey": org_hybrid.seal_private_form(&org_key).to_string(),
                         "planType": 0,
                     })),
                 )

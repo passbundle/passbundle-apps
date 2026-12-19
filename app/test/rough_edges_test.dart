@@ -2,8 +2,7 @@
 // C12), against the real core: biometric unlock offered only where it can
 // work, signing out from a computer's Settings by name, Back going back a
 // step, what opens in the web vault saying so, empty lists saying why, and
-// a phone's lock screen asking for the biometric by itself and offering the
-// master password hint.
+// a phone's lock screen asking for the biometric by itself.
 import 'dart:convert';
 import 'dart:io';
 
@@ -358,31 +357,6 @@ void main() {
       binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await promptedTimes(2);
-    },
-  );
-
-  testWidgets(
-    'the lock screen gets the master password hint from the account\'s server',
-    (tester) async {
-      setSize(tester, const Size(1280, 900));
-      final server = await answering(tester, {
-        // A server without email, set to show hints.
-        '/api/accounts/password-hint': (
-          400,
-          {
-            'message': 'Your password hint is: the blue door',
-            'object': 'error',
-          },
-        ),
-      });
-      openSampleOn(server);
-      await tester.pumpWidget(const PassBundleApp());
-      await pumpUntil(tester, find.text('Unlock PassBundle'));
-      await tester.tap(find.text('Get your master password hint'));
-      await pumpUntil(tester, find.text('Your hint: the blue door'));
-      await tester.tap(find.text('OK'));
-      await tester.pumpAndSettle();
-      expect(find.text('Unlock PassBundle'), findsOneWidget);
     },
   );
 }

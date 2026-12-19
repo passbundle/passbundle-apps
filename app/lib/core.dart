@@ -333,16 +333,25 @@ class Core {
   late final _checkServer = _lib.lookupFunction<_Str1, _Str1>(
     'pb_check_server',
   );
-  late final _passwordHint = _lib.lookupFunction<_Str1, _Str1>(
-    'pb_password_hint',
-  );
-  late final _passwordHintAt = _lib.lookupFunction<_Str2, _Str2>(
-    'pb_password_hint_at',
-  );
   late final _passwordStrength = _lib.lookupFunction<_Str2, _Str2>(
     'pb_password_strength',
   );
-  late final _signUp = _lib.lookupFunction<_Str5, _Str5>('pb_sign_up');
+  late final _masterPasswordCheck = _lib.lookupFunction<_Str3, _Str3>(
+    'pb_master_password_check',
+  );
+  late final _masterPasswordSuggest = _lib.lookupFunction<_Str2, _Str2>(
+    'pb_master_password_suggest',
+  );
+  late final _masterPasswordCheckAtUnlock = _lib.lookupFunction<_Str1, _Str1>(
+    'pb_master_password_check_at_unlock',
+  );
+  late final _masterPasswordLeakedSaid = _lib.lookupFunction<_Str1, _Str1>(
+    'pb_master_password_leaked_said',
+  );
+  late final _testPwnedPasswords = _lib.lookupFunction<_Str1, _Str1>(
+    'pb_test_pwned_passwords',
+  );
+  late final _signUp = _lib.lookupFunction<_Str4, _Str4>('pb_sign_up');
   late final _finish = _lib.lookupFunction<_FinishNative, _Finish>(
     'pb_finish_sign_in',
   );
@@ -1058,23 +1067,6 @@ class Core {
     (c, _) => c._with([server], (p) => c._answer(c._checkServer(p[0]))),
   );
 
-  /// The master password hint of the account shown, for the lock screen: its
-  /// server emails it (`hint` null), or shows it (`hint`), as it's set to.
-  static Future<Answer> passwordHint() => _background(
-    (c, a) => c._with([a], (p) => c._answer(c._passwordHint(p[0]))),
-  );
-
-  /// The master password hint for an email on a server, from the sign-in
-  /// screen before any account is here: its server emails it (`hint` null),
-  /// or shows it (`hint`), as it's set to.
-  static Future<Answer> passwordHintAt(String server, String email) =>
-      _background(
-        (c, _) => c._with([
-          server,
-          email,
-        ], (p) => c._answer(c._passwordHintAt(p[0], p[1]))),
-      );
-
   /// How strong a new master password is as it's typed (zxcvbn, in the
   /// core): `score` (0 to 4) and `word` ("weak", "good", or "strong"), with
   /// [hints] (the email and name) counting as easy to guess. Nothing is kept
@@ -1086,6 +1078,57 @@ class Core {
           ], (p) => _answer(_passwordStrength(p[0], p[1])))
           as Map<String, dynamic>;
 
+  /// Whether [password] can be the master password of the account with
+  /// [email] and [name] (either may be empty), by the rules
+  /// (core/src/password_rules.rs): null, or the first problem's words.
+  /// Every rule but the leaked passwords' one, which [signUp] asks. Nothing
+  /// is kept or sent.
+  String? masterPasswordProblem(String email, String name, String password) {
+    final answer = Answer(
+      _with([
+            email,
+            name,
+            password,
+          ], (p) => _answer(_masterPasswordCheck(p[0], p[1], p[2])))
+          as Map<String, dynamic>,
+    );
+    return answer.ok ? null : answer.error ?? '';
+  }
+
+  /// Six random words for the master password of the account with [email]
+  /// and [name], which [masterPasswordProblem] takes ("Suggest one").
+  String masterPasswordSuggestion(String email, String name) =>
+      (_with([
+                email,
+                name,
+              ], (p) => _answer(_masterPasswordSuggest(p[0], p[1])))
+              as Map<String, dynamic>)['password']
+          as String;
+
+  /// Once the unlock's own sync is done: a master password set here that
+  /// couldn't be checked against leaked passwords when it was is asked
+  /// about, once per unlock with it, for the account [id]. `leaked`: the
+  /// vault says so (master_password.dart) until [masterPasswordLeakedSaid].
+  static Future<Answer> masterPasswordCheckAtUnlock(String id) => _background(
+    (c, _) => c._with([
+      id,
+    ], (p) => c._answer(c._masterPasswordCheckAtUnlock(p[0]))),
+  );
+
+  /// The vault said [id]'s master password is in a list of leaked
+  /// passwords: it isn't said again.
+  static Future<Answer> masterPasswordLeakedSaid(String id) => _background(
+    (c, _) =>
+        c._with([id], (p) => c._answer(c._masterPasswordLeakedSaid(p[0]))),
+  );
+
+  /// For tests (the core's test hooks): Have I Been Pwned's Pwned Passwords
+  /// at [url] (a stand-in's range API, ending in "/range/") instead of the
+  /// service, or the service again with null.
+  @visibleForTesting
+  void testPwnedPasswords(String? url) =>
+      _with([url ?? ''], (p) => _answer(_testPwnedPasswords(p[0])));
+
   /// A sign-in that's done names the account signed in to: the screens show it.
   static Future<Answer> _signedIn(Future<Answer> signing) async {
     final answer = await signing;
@@ -1095,13 +1138,12 @@ class Core {
   }
 
   /// Makes an account on the server, then signs in to it (docs/core.md,
-  /// "Making an account"). [name] and [hint] may be empty.
+  /// "Making an account"). [name] may be empty.
   static Future<Answer> signUp(
     String server,
     String email,
     String name,
     String password,
-    String hint,
   ) => _signedIn(
     _background(
       (c, _) => c._with([
@@ -1109,8 +1151,7 @@ class Core {
         email,
         name,
         password,
-        hint,
-      ], (p) => c._answer(c._signUp(p[0], p[1], p[2], p[3], p[4]))),
+      ], (p) => c._answer(c._signUp(p[0], p[1], p[2], p[3]))),
     ),
   );
 

@@ -48,7 +48,7 @@ const onThisDeviceOnly = 'On this device only';
 /// repo, "The master password").
 const vaultSentences = [
   'This vault is only on this device. PassBundle\'s servers never see it.',
-  'If you forget its master password, nobody can open it, including PassBundle. There\'s no reset and no hint.',
+  'If you forget its master password, nobody can open it, including PassBundle. There\'s no reset.',
   'If you lose this device or delete the app, a backup file is the only way to get it back. Make one, and keep it somewhere else.',
 ];
 
@@ -638,7 +638,7 @@ const rememberedWords =
     'Type your master password this time, to check you still remember it. Nobody can reset it if it\'s forgotten.';
 
 /// A local vault's lock screen: its name, "On this device only", and its
-/// master password (as bytes, and no hint), with the core's words for a
+/// master password (as bytes), with the core's words for a
 /// wrong one. With a PIN (piece 8), its field first, as an account's, with
 /// the way to the master password and back; with biometrics, their button,
 /// and on a phone and the Mac their prompt by itself as the app opens and

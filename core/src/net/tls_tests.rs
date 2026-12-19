@@ -257,6 +257,17 @@ fn updates_offer_x25519mlkem768_first_and_agree_on_it() {
     assert_eq!(seen.agreed, Some(NamedGroup::X25519MLKEM768), "{seen:?}");
 }
 
+#[test]
+fn pwned_passwords_offer_x25519mlkem768_first_and_agree_on_it() {
+    let seen = hello(super::pwned_passwords(false));
+    assert_eq!(
+        seen.offered.first(),
+        Some(&NamedGroup::X25519MLKEM768),
+        "{seen:?}"
+    );
+    assert_eq!(seen.agreed, Some(NamedGroup::X25519MLKEM768), "{seen:?}");
+}
+
 /// Site icons' client, which may ask this computer only in tests (`here`).
 #[test]
 fn site_icons_offer_x25519mlkem768_first_and_agree_on_it() {

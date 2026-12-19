@@ -5,7 +5,7 @@
 // New picker naming what only the web vault makes and as tall as what's in
 // it, a new folder going where the person says, the generator's history,
 // "Ask for master password" in the editor, "Change password" on an at-risk
-// login, the master password hint and its strength before signing in,
+// login, the master password's strength before signing in,
 // Health's reports on a computer and a phone, the lock screen's server under
 // its email, and the account's settings in the web vault from Settings.
 import 'dart:convert';
@@ -376,42 +376,6 @@ void main() {
         );
         expect(page!.ok, isTrue);
         expect(page.body['url'], 'https://you.23andme.com/user/edit/password/');
-      },
-    );
-
-    testWidgets(
-      'the sign-in screen gets the master password hint for the email typed, from the server shown',
-      (tester) async {
-        final standIn = await StandIn.start(tester);
-        standIn.hold('/api/accounts/password-hint').complete((200, null));
-        openEmpty();
-        setSize(tester, computer);
-        await tester.pumpWidget(const PassBundleApp());
-        await tester.tap(find.text('Self-hosted?'));
-        await tester.pump();
-        await tester.enterText(
-          find.widgetWithText(TextField, 'Server'),
-          standIn.url,
-        );
-        // No email yet: it says so, under the email, and asks nothing.
-        await tester.tap(find.text('Get your master password hint'));
-        await tester.pump();
-        expect(
-          find.text('Type your email first, then ask for your hint.'),
-          findsOneWidget,
-        );
-        expect(standIn.asked, isNot(contains('POST /api/accounts/password-hint')));
-        await tester.enterText(
-          find.widgetWithText(TextField, 'Email'),
-          'ana.lopez@example.test',
-        );
-        await tester.tap(find.text('Get your master password hint'));
-        await pumpUntil(
-          tester,
-          find.textContaining('its server emailed the hint there'),
-        );
-        expect(find.text('Master password hint'), findsOneWidget);
-        expect(standIn.asked, contains('POST /api/accounts/password-hint'));
       },
     );
   });

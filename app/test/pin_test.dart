@@ -187,12 +187,10 @@ void main() {
       expect(pinFile(dir)!.readAsStringSync(), isNot(contains(pin)));
       await closeSettings(tester);
 
-      // Locked: the PIN's field, the way to the master password, and no
-      // hint for a master password that isn't asked for.
+      // Locked: the PIN's field, and the way to the master password.
       await lock(tester);
       expect(find.text('PIN'), findsOneWidget);
       expect(find.text('Use your master password instead'), findsOneWidget);
-      expect(find.text('Get your master password hint'), findsNothing);
       await tryPin(tester, '2581');
       expect(find.text("That PIN isn't right. 4 tries left."), findsOneWidget);
       // The field is cleared, as the master password's is.

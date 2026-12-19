@@ -104,7 +104,7 @@ void main() {
         find.widgetWithText(TextField, 'Email'),
         'ana@example.test',
       );
-      Future<void> passwords(String one, String two, [String hint = '']) async {
+      Future<void> passwords(String one, String two) async {
         await tester.enterText(
           find.widgetWithText(TextField, 'Master password'),
           one,
@@ -113,28 +113,19 @@ void main() {
           find.widgetWithText(TextField, 'Master password again'),
           two,
         );
-        await tester.enterText(
-          find.widgetWithText(TextField, 'Hint (optional)'),
-          hint,
+        // The form, with its guide, is taller than the window: scrolled to.
+        await tester.ensureVisible(
+          find.widgetWithText(FilledButton, 'Create account'),
         );
-        await tester.tap(find.text('Create account'));
+        await tester.tap(find.widgetWithText(FilledButton, 'Create account'));
         await tester.pump();
       }
 
       await passwords('too short', 'too short');
-      expect(find.text('Use at least 12 characters.'), findsOneWidget);
+      expect(find.text('Use at least 15 characters.'), findsOneWidget);
       await passwords('correct horse battery', 'correct horse battery!');
       expect(
         find.text('The two master passwords don\'t match.'),
-        findsOneWidget,
-      );
-      await passwords(
-        'correct horse battery',
-        'correct horse battery',
-        'it\'s Correct Horse Battery',
-      );
-      expect(
-        find.text('The hint can\'t give away your master password.'),
         findsOneWidget,
       );
       // Right: the core checks the server first, which can't be reached,
@@ -150,6 +141,7 @@ void main() {
       // The fields don't keep the master password.
       expect(find.text('correct horse battery'), findsNothing);
 
+      await tester.ensureVisible(find.text('I have an account: sign in'));
       await tester.tap(find.text('I have an account: sign in'));
       await tester.pump();
       expect(find.text('Sign in to PassBundle'), findsOneWidget);

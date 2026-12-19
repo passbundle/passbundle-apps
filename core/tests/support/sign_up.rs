@@ -37,7 +37,6 @@ pub fn sign_up(server: &Server, email: &str, password: &str) {
                 "email": email,
                 "emailVerificationToken": token,
                 "masterPasswordHash": master.login_hash(password),
-                "masterPasswordHint": null,
                 "userSymmetricKey": master.stretch().encrypt(&user_key.to_bytes()).to_string(),
                 "userAsymmetricKeys": {
                     "publicKey": STANDARD.encode(private.public_key_der()),

@@ -394,7 +394,7 @@ void main() {
       await tester.tap(find.text('Lock'));
       await pumpUntil(tester, find.text('Unlock Home'));
       expect(find.text('Nothing saved yet'), findsNothing);
-      expect(find.text('Get your master password hint'), findsNothing);
+      expect(find.textContaining(RegExp('hint', caseSensitive: false)), findsNothing);
       await tester.enterText(
         find.byKey(const ValueKey('local-unlock-password')),
         'not it at all',

@@ -1831,7 +1831,7 @@ fn an_ssh_key_comes_through_sync() {
 /// in at once, the email as typed counts as the email, another device signs
 /// in with the master password and opens the (empty) vault, and the server
 /// refuses a second account for the same email. A short master password is
-/// refused before anything is sent.
+/// refused before anything is sent (password_rules.rs).
 #[test]
 fn an_account_is_made_in_the_app_and_opens_elsewhere() {
     let Some(server) = server() else { return };
@@ -1841,9 +1841,9 @@ fn an_account_is_made_in_the_app_and_opens_elsewhere() {
     let mut app = App::open(Store::new(&dir), Box::new(MemorySecretStore::default()));
 
     assert_eq!(
-        app.sign_up(&url, &email, None, "too short", None).err(),
-        Some(Error::Refused(
-            "a master password needs at least 12 characters"
+        app.sign_up(&url, &email, None, "too short").err(),
+        Some(Error::MasterPassword(
+            passbundle_core::password_rules::Refusal::Short
         ))
     );
     let step = app
@@ -1852,7 +1852,6 @@ fn an_account_is_made_in_the_app_and_opens_elsewhere() {
             &format!("  {} ", email.to_uppercase()),
             Some("Made in the app"),
             PASSWORD,
-            Some("the usual"),
         )
         .unwrap();
     assert!(matches!(step, Step::Done));
@@ -1887,7 +1886,7 @@ fn an_account_is_made_in_the_app_and_opens_elsewhere() {
         Store::new(&other_dir),
         Box::new(MemorySecretStore::default()),
     );
-    assert!(other.sign_up(&url, &email, None, PASSWORD, None).is_err());
+    assert!(other.sign_up(&url, &email, None, PASSWORD).is_err());
     let _ = std::fs::remove_dir_all(dir);
     let _ = std::fs::remove_dir_all(other_dir);
 }
@@ -1936,7 +1935,7 @@ fn a_server_says_it_takes_no_new_accounts_and_refuses_one_with_why() {
         assert_eq!(server.takes_new_accounts(), Ok(Some(false)));
         assert_eq!(server.check(), Ok(()));
         refused(
-            app.sign_up(&url, &new_email("closed"), None, PASSWORD, None)
+            app.sign_up(&url, &new_email("closed"), None, PASSWORD)
                 .err(),
             NoNewAccounts::Closed,
         );
@@ -1954,13 +1953,13 @@ fn a_server_says_it_takes_no_new_accounts_and_refuses_one_with_why() {
             &uuid::Uuid::new_v4().to_string()[..8]
         );
         refused(
-            app.sign_up(&url, &elsewhere, None, PASSWORD, None).err(),
+            app.sign_up(&url, &elsewhere, None, PASSWORD).err(),
             NoNewAccounts::Address,
         );
         assert!(matches!(app.state(), State::SignedOut { .. }));
         // An address it takes.
         let step = app
-            .sign_up(&url, &new_email("taken"), None, PASSWORD, None)
+            .sign_up(&url, &new_email("taken"), None, PASSWORD)
             .unwrap();
         assert!(matches!(step, Step::Done));
     }
