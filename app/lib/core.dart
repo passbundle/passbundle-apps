@@ -2511,12 +2511,17 @@ class Core {
   /// Reads what another app handed over into this account, as [importRead]
   /// reads a file. Swift asks iOS for the items and gives them to the core;
   /// only what it found comes here, to save with [importSave].
-  static Future<Answer> exchangeRead() async => Answer(
-    Map<String, dynamic>.from(
-      await platform.invokeMethod<Map>('exchangeRead', {'account': account}) ??
-          const {'ok': false},
-    ),
-  );
+  static Future<Answer> exchangeRead() async {
+    final said = await platform.invokeMethod<Map>('exchangeRead', {
+      'account': account,
+    });
+    // The channel's maps and lists inside it have no types; the screens want
+    // them as the core's own JSON comes.
+    return Answer(
+      jsonDecode(jsonEncode(said ?? const {'ok': false}))
+          as Map<String, dynamic>,
+    );
+  }
 
   /// Forgets what another app handed over, without asking for it.
   static Future<void> exchangeForget() =>
