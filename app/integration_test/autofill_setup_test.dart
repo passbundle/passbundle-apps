@@ -2,8 +2,9 @@
 // in to the test server, turns on biometric unlock, and locks, as someone's
 // phone would be. Then it waits while the script fills another app's sign-in
 // form from it (the test runner uninstalls the app when its tests end), saves
-// what the script signs in with, chooses "Immediately" and unlocks when the
-// script asks, until the script says it's done. Run only by that script.
+// what the script signs in with, chooses "Immediately", unlocks, locks, and
+// syncs when the script asks, until the script says it's done. Run only by
+// that script.
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -227,7 +228,10 @@ void main() {
     // back locks it. Then it leaves `autofill-done` (run-as), and this ends.
     final unlock = File('$dir/autofill-unlock');
     final noBiometric = File('$dir/autofill-no-biometric');
-    end = DateTime.now().add(const Duration(minutes: 8));
+    final lock = File('$dir/autofill-lock');
+    final sync = File('$dir/autofill-sync');
+    // Long enough for the passkeys and asking again (D38), on Android 14.
+    end = DateTime.now().add(const Duration(minutes: 14));
     while (!done.existsSync() && DateTime.now().isBefore(end)) {
       if (immediately.existsSync()) {
         immediately.deleteSync();
@@ -259,6 +263,31 @@ void main() {
         expect(unlocked!.ok, isTrue, reason: unlocked.error);
         expect(Core().state()['state'], 'unlocked');
         File('$dir/autofill-unlocked').writeAsStringSync('');
+      }
+      // `autofill-lock`: locked, so Android's passkey sheet offers "Unlock
+      // PassBundle" first.
+      if (lock.existsSync()) {
+        lock.deleteSync();
+        Core().lock();
+        expect(Core().state()['state'], 'locked');
+        File('$dir/autofill-locked').writeAsStringSync('');
+      }
+      // `autofill-sync`: unlocked if it isn't, then synced, as the next
+      // unlock would, so what the account's organization changed is here
+      // (asking again before a passkey sign-in, D38). It leaves what each
+      // organization asks, one to a line, for the script to read.
+      if (sync.existsSync()) {
+        sync.deleteSync();
+        if (Core().state()['state'] != 'unlocked') {
+          final unlocked = await tester.runAsync(() => Core.unlock(password));
+          expect(unlocked!.ok, isTrue, reason: unlocked.error);
+        }
+        final synced = await tester.runAsync(Core.sync);
+        expect(synced!.ok, isTrue, reason: synced.error);
+        final asks = Core().passkeyAskAgain().body['organizations'] as List?;
+        File(
+          '$dir/autofill-synced',
+        ).writeAsStringSync((asks ?? const []).join('\n'));
       }
       // `autofill-no-biometric`: biometric unlock off, and locked, so
       // autofill asks for the master password itself.

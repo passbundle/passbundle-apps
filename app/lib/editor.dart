@@ -24,6 +24,7 @@ import 'core.dart';
 import 'generator.dart';
 import 'glyphs.dart';
 import 'new_item.dart';
+import 'picked_icons.dart';
 import 'places.dart';
 import 'secret_copy.dart';
 import 'theme.dart';
@@ -274,6 +275,15 @@ class _ItemEditorState extends State<ItemEditor> {
   /// sets it.
   bool reprompt = false;
 
+  /// A login's picked icon (picked_icons.dart): `{symbol, tone}`, `{png}`,
+  /// or null for none; sent only once the person changes it, so one this
+  /// app can't read stays as it is.
+  Map<String, dynamic>? icon;
+  bool iconChanged = false;
+
+  /// Its website's host, for its icon in the "Icon" row.
+  String? iconHost;
+
   /// Whether the person may change the item's websites: always for a new
   /// item, and for an existing one only when they can see its passwords.
   bool get websitesEditable => !editing || permissions['seePasswords'] == true;
@@ -387,6 +397,8 @@ class _ItemEditorState extends State<ItemEditor> {
       }
       favorite = item['favorite'] == true;
       reprompt = item['reprompt'] == true;
+      icon = (item['picked'] as Map?)?.cast<String, dynamic>();
+      iconHost = item['iconHost'] as String?;
       expires.text = (item['expires'] ?? '') as String;
       // The template's expiration date wins while it holds a date, as the
       // core reads it (core/src/expiration.rs, `stored`).
@@ -622,6 +634,8 @@ class _ItemEditorState extends State<ItemEditor> {
     'collectionIds': collectionIds,
     'favorite': favorite,
     'reprompt': reprompt,
+    // Only once changed: null takes the picked icon away.
+    if (kind == 'login' && iconChanged) 'icon': icon,
     // An empty date clears it and its reminder days (core/src/ffi.rs,
     // pb_save). A card's date is its expiration month and year: a draft
     // without these keeps any other the card has as it is.
@@ -764,7 +778,13 @@ class _ItemEditorState extends State<ItemEditor> {
       size: 20,
       color: context.colors.muted,
     ),
-    onPressed: () => setState(() => hidden = !hidden),
+    onPressed: () {
+      setState(() => hidden = !hidden);
+      // Showing an organization's item's secrets tells its event log, as
+      // the item's own Reveal does (core.dart, [Core.activity]).
+      final id = widget.id;
+      if (!hidden && id != null) widget.core.activity(id, 'shownInEditor');
+    },
   );
 
   /// A text field for a detail; secrets are hidden until shown, and shown,
@@ -1231,6 +1251,19 @@ class _ItemEditorState extends State<ItemEditor> {
                   autofocus: !editing,
                   decoration: labeledField(context, 'Name'),
                 ),
+                // A login's own icon, which goes wherever the login goes.
+                if (kind == 'login' && !isTemplate) ...[
+                  gap(),
+                  IconRow(
+                    name: name.text,
+                    icon: icon,
+                    iconHost: iconHost,
+                    onChanged: (chosen) => setState(() {
+                      icon = chosen;
+                      iconChanged = true;
+                    }),
+                  ),
+                ],
                 if (kind == 'card') ..._cardFields(gap),
                 if (kind == 'identity') ..._identityFields(gap),
                 if (kind == 'login') ...[

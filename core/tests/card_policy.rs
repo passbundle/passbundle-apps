@@ -10,10 +10,11 @@
 use std::sync::{Arc, Mutex};
 
 use passbundle_core::app::{App, ImportRead};
-use passbundle_core::crypto::{encrypt_for, SymmetricKey};
+use passbundle_core::crypto::SymmetricKey;
 use passbundle_core::error::Error;
 use passbundle_core::expiration::{self, Date};
 use passbundle_core::export;
+use passbundle_core::hybrid::{wrap_key, Purpose};
 use passbundle_core::import::{Format, LeftOut};
 use passbundle_core::templates::{self, Base};
 use passbundle_core::vault::{Card, ItemDraft, ItemKind};
@@ -66,13 +67,23 @@ fn sample_sync() -> Value {
     let contoso =
         SymmetricKey::from_bytes(&b64(v["keys"]["organizationKey"].as_str().unwrap())).unwrap();
     let fabrikam = SymmetricKey::generate();
-    let public = b64(v["keys"]["publicKey"].as_str().unwrap());
+    // Fabrikam's key, wrapped to the person's quantum-safe key, for Fabrikam
+    // and this person, as an owner's app wraps it.
+    let public = b64(v["keys"]["hybridPublicKey"].as_str().unwrap());
+    let user = sync["profile"]["id"].as_str().unwrap().to_owned();
+    let key = wrap_key(
+        &public,
+        Purpose::OrganizationKey,
+        &[FABRIKAM, user.as_str()],
+        &fabrikam,
+    )
+    .unwrap();
     sync["profile"]["organizations"]
         .as_array_mut()
         .unwrap()
         .push(json!({
             "id": FABRIKAM, "name": "Fabrikam", "type": 2, "status": 2, "enabled": true,
-            "key": encrypt_for(&public, &fabrikam.to_bytes()).unwrap().to_string(),
+            "key": key,
         }));
     let ciphers = sync["ciphers"].as_array_mut().unwrap();
     ciphers.push(card(CONTOSO_CARD, ORG, &contoso, "Contoso travel card"));

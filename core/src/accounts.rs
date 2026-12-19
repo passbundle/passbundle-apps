@@ -1651,6 +1651,10 @@ impl Accounts {
         let Some(at) = self.list.iter().position(|a| a.id() == id) else {
             return;
         };
+        // What waits for its organizations' event logs goes first, once,
+        // while its session works, as upstream's apps send theirs before
+        // signing out (app/activity.rs). What doesn't go goes with it.
+        let _ = self.list[at].send_activity();
         self.list[at].sign_out();
         self.remove_at(at);
     }
@@ -1776,6 +1780,26 @@ impl Accounts {
         } else if let Some(app) = self.app_kept(id) {
             app.used();
         }
+    }
+
+    /// The device's website icon setting for local vaults, which each one
+    /// uses unless it chooses for itself (local/vault/icons.rs): off until
+    /// the person turns it on.
+    pub fn local_icons(&self) -> store::LocalIcons {
+        self.device.local_icons()
+    }
+
+    pub fn set_local_icons(&mut self, icons: store::LocalIcons) -> Result<()> {
+        self.device.save_local_icons(&icons)
+    }
+
+    /// Whether a local vault's website icons are on: its own setting, or
+    /// the device's. False for an id that isn't a local vault's here.
+    pub fn local_icons_on(&self, id: &str) -> bool {
+        let device = self.device.local_icons().on;
+        self.locals
+            .iter()
+            .any(|v| v.id().as_str() == id && v.icon_setting().on(device))
     }
 
     /// How the app looks on this device, for every account.
