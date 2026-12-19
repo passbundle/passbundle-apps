@@ -261,12 +261,6 @@ class _SignInScreenState extends State<SignInScreen> {
   bool working = false;
   bool hidden = true;
 
-  /// What's wrong with the email, under it: asking for a hint without one.
-  String? emailError;
-
-  /// Asking the server for the hint: its link spins meanwhile.
-  bool gettingHint = false;
-
   /// How strong the new master password is, as it's typed (making an
   /// account): the core's `score` and `word`, or null with nothing typed.
   Map<String, dynamic>? strength;
@@ -280,57 +274,14 @@ class _SignInScreenState extends State<SignInScreen> {
     });
   }
 
-  /// "Get your master password hint", before signing in, as the web vault
-  /// has it: for the email typed, on the server shown. The server emails it,
-  /// or shows it where it's set to, as the lock screen's does.
-  Future<void> getHint() async {
-    final address = email.text.trim();
-    if (address.isEmpty) {
-      setState(() => emailError = 'Type your email first, then ask for your hint.');
-      return;
-    }
-    setState(() {
-      gettingHint = true;
-      emailError = null;
-      serverError = null;
-    });
-    final answer = await whileBusy(() => Core.passwordHintAt(signInTo, address));
-    if (!mounted) return;
-    setState(() => gettingHint = false);
-    if (aboutTheServer(answer)) return;
-    final hint = answer.body['hint'] as String?;
-    await showDialog<void>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(
-          answer.ok ? 'Master password hint' : 'Couldn\'t get your hint',
-        ),
-        content: Text(
-          !answer.ok
-              ? answer.error ?? 'Try again in a moment.'
-              : hint != null
-              ? 'Your hint: $hint'
-              : 'If $address has an account with a hint, its server emailed the hint there.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('OK'),
-          ),
-        ],
-      ),
-    );
-  }
-
   /// Making an account instead (docs/core.md, "Making an account").
   late bool creating = widget.creating;
   final name = TextEditingController();
   final confirm = TextEditingController();
-  final hint = TextEditingController();
 
   /// What's wrong in the form for making an account, each said under its
   /// own field: `email` (with what the server said about the account),
-  /// `password`, `confirm` (the master password again), and `hint`.
+  /// `password`, and `confirm` (the master password again).
   Map<String, String> formErrors = const {};
 
   /// The second step, once the server asks for one: what it offers (two_step.dart).
@@ -508,7 +459,6 @@ class _SignInScreenState extends State<SignInScreen> {
     if (working) return;
     final typed = password.text;
     final again = confirm.text;
-    final hinted = hint.text.trim().toLowerCase();
     final problem = Core().masterPasswordProblem(
       email.text.trim(),
       name.text.trim(),
@@ -520,10 +470,6 @@ class _SignInScreenState extends State<SignInScreen> {
         'password': problem
       else if (typed != again)
         'confirm': 'The two master passwords don\'t match.',
-      if (typed.trim().isNotEmpty &&
-          hinted.isNotEmpty &&
-          hinted.contains(typed.trim().toLowerCase()))
-        'hint': 'The hint can\'t give away your master password.',
     };
     if (wrong.isNotEmpty) {
       setState(() {
@@ -547,7 +493,6 @@ class _SignInScreenState extends State<SignInScreen> {
         email.text.trim(),
         name.text.trim(),
         typed,
-        hint.text.trim(),
       ),
     );
     if (!mounted || aboutTheServer(answer)) return;
@@ -789,7 +734,7 @@ class _SignInScreenState extends State<SignInScreen> {
         // the person is signed in.
         TextButton.icon(
           key: const ValueKey('sign-in-with-device'),
-          onPressed: working || gettingHint ? null : signInWithDevice,
+          onPressed: working ? null : signInWithDevice,
           icon: startingDevice
               ? const SizedBox.square(
                   dimension: 18,
@@ -806,19 +751,6 @@ class _SignInScreenState extends State<SignInScreen> {
           key: const ValueKey('use-sso'),
           onPressed: working ? null : useSso,
           child: const Text('Use single sign-on'),
-        ),
-        TextButton(
-          key: const ValueKey('sign-in-hint'),
-          onPressed: working || gettingHint ? null : getHint,
-          child: gettingHint
-              ? const SizedBox.square(
-                  dimension: 18,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    semanticsLabel: 'Getting your master password hint',
-                  ),
-                )
-              : const Text('Get your master password hint'),
         ),
         const SizedBox(height: 8),
         if (closedHere)
@@ -907,9 +839,10 @@ class _SignInScreenState extends State<SignInScreen> {
   );
 
   /// Making an account: the email (any address the server takes), a name,
-  /// the master password twice, with the guide above the fields and Suggest
-  /// one under the master password's (master_password.dart), and a hint, on
-  /// the same server choice as signing in.
+  /// and the master password twice, with the guide above the fields and
+  /// Suggest one under the master password's (master_password.dart), on the
+  /// same server choice as signing in. No hint: DESIGN.md, "No master password
+  /// hint (D64)".
   Widget _createAccount(BuildContext context) => Centered(
     children: [
       heading(
@@ -921,7 +854,7 @@ class _SignInScreenState extends State<SignInScreen> {
       ),
       const SizedBox(height: 12),
       Text(
-        masterPasswordGuideSignUp,
+        masterPasswordGuide,
         key: const ValueKey('master-password-guide'),
         style: TextStyle(color: context.colors.muted, fontSize: 13),
       ),
@@ -1003,22 +936,11 @@ class _SignInScreenState extends State<SignInScreen> {
           enableSuggestions: false,
           autocorrect: false,
           enableIMEPersonalizedLearning: false,
+          onSubmitted: (_) => createAccount(),
           decoration: InputDecoration(
             labelText: 'Master password again',
             errorText: formErrors['confirm'],
           ),
-        ),
-      ),
-      const SizedBox(height: 12),
-      TextField(
-        controller: hint,
-        enabled: !working,
-        onSubmitted: (_) => createAccount(),
-        decoration: InputDecoration(
-          labelText: 'Hint (optional)',
-          helperText: 'Something that reminds you, never the password',
-          errorText: formErrors['hint'],
-          errorMaxLines: 3,
         ),
       ),
       const SizedBox(height: 16),
@@ -1233,9 +1155,6 @@ class _UnlockScreenState extends State<UnlockScreen> {
   /// The prompt asked for by itself is up ([promptIfAsked]).
   bool prompting = false;
 
-  /// Asking the server for the hint: its link spins meanwhile.
-  bool gettingHint = false;
-
   @override
   void initState() {
     super.initState();
@@ -1323,37 +1242,6 @@ class _UnlockScreenState extends State<UnlockScreen> {
     prompting = true;
     widget.onPrompted?.call();
     unlockWithBiometric(byItself: true).whenComplete(() => prompting = false);
-  }
-
-  /// The master password hint, from the account's server: emailed to the
-  /// account's email, or shown here when the server is set to show it.
-  Future<void> getHint() async {
-    setState(() => gettingHint = true);
-    final answer = await whileBusy(Core.passwordHint);
-    if (!mounted) return;
-    setState(() => gettingHint = false);
-    final hint = answer.body['hint'] as String?;
-    await showDialog<void>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(
-          answer.ok ? 'Master password hint' : 'Couldn\'t get your hint',
-        ),
-        content: Text(
-          !answer.ok
-              ? answer.error ?? 'Try again in a moment.'
-              : hint != null
-              ? 'Your hint: $hint'
-              : 'If your account has a hint, your server emailed it to ${widget.email}.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('OK'),
-          ),
-        ],
-      ),
-    );
   }
 
   /// Unlocks with the phone's biometrics, the Mac's Touch ID, or the
@@ -1527,21 +1415,6 @@ class _UnlockScreenState extends State<UnlockScreen> {
           label: Text('Unlock with $method'),
         ),
       ],
-      // First run, or a while away: the hint the account was made with.
-      if (!usingPin)
-        TextButton(
-          key: const ValueKey('password-hint'),
-          onPressed: working || gettingHint ? null : getHint,
-          child: gettingHint
-              ? const SizedBox.square(
-                  dimension: 18,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    semanticsLabel: 'Getting your master password hint',
-                  ),
-                )
-              : const Text('Get your master password hint'),
-        ),
       // The others: a phone's sheet, or a dialog over a computer's screen,
       // without Sign out (the screen's own is below).
       if (widget.menu case final menu? when menu.several)

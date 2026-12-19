@@ -31,7 +31,6 @@ pub const KDF: Kdf = Kdf::Argon2id {
 pub struct NewAccount {
     pub email: String,
     pub name: Option<String>,
-    pub hint: Option<String>,
     /// What signing in sends: the server's credential, wiped when dropped.
     pub login_hash: Zeroizing<String>,
     pub kdf: Kdf,
@@ -51,27 +50,20 @@ impl NewAccount {
     /// A new account's keys for this email and master password, all new.
     /// Slow: the master key's Argon2id (64 MiB of memory, reserved first, so
     /// a device without it says so), and an RSA key pair.
-    pub fn make(
-        email: &str,
-        name: Option<&str>,
-        password: &str,
-        hint: Option<&str>,
-    ) -> Result<NewAccount> {
-        check(email, name, password, hint)?;
+    pub fn make(email: &str, name: Option<&str>, password: &str) -> Result<NewAccount> {
+        check(email, name, password)?;
         let user_key = SymmetricKey::generate();
         let private = PrivateKey::generate()?;
-        Self::with(email, name, password, hint, &KDF, &user_key, &private, None)
+        Self::with(email, name, password, &KDF, &user_key, &private, None)
     }
 
     /// The same from given keys, and IVs for the two sealed values (the
     /// vectors' fixed ones; None picks new ones). The quantum-safe pair is
     /// always new (hybrid-wrap-v1.json pins its forms).
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn with(
         email: &str,
         name: Option<&str>,
         password: &str,
-        hint: Option<&str>,
         kdf: &Kdf,
         user_key: &SymmetricKey,
         private: &PrivateKey,
@@ -92,15 +84,12 @@ impl NewAccount {
             ),
         };
         let hybrid = HybridKey::generate();
-        let text = |t: Option<&str>| {
-            t.map(str::trim)
-                .filter(|t| !t.is_empty())
-                .map(str::to_owned)
-        };
         Ok(NewAccount {
             email: normalize_email(email),
-            name: text(name),
-            hint: text(hint),
+            name: name
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(str::to_owned),
             login_hash: Zeroizing::new(master.login_hash(password)),
             kdf: *kdf,
             user_key: sealed_user_key,
@@ -126,7 +115,6 @@ impl NewAccount {
             "email": self.email,
             "emailVerificationToken": token,
             "masterPasswordHash": self.login_hash.as_str(),
-            "masterPasswordHint": self.hint,
             "userSymmetricKey": self.user_key.to_string(),
             "userAsymmetricKeys": {
                 "publicKey": STANDARD.encode(&self.public_key),
@@ -142,30 +130,18 @@ impl NewAccount {
     }
 }
 
-/// What a new account takes: an email, a master password the rules take for
-/// it (password_rules.rs; the leaked passwords' rule is asked separately, as
-/// it needs the network), and a hint that isn't the master password.
-pub(crate) fn check(
-    email: &str,
-    name: Option<&str>,
-    password: &str,
-    hint: Option<&str>,
-) -> Result<()> {
+/// What a new account takes: an email, and a master password the rules take
+/// for it (password_rules.rs; the leaked passwords' rule is asked separately,
+/// as it needs the network). There's no hint (DESIGN.md, "No master password
+/// hint (D64)").
+pub(crate) fn check(email: &str, name: Option<&str>, password: &str) -> Result<()> {
     let email = normalize_email(email);
     let (local, domain) = email.split_once('@').unwrap_or_default();
     if local.is_empty() || domain.is_empty() || email.contains(char::is_whitespace) {
         return Err(Error::Refused("that isn't an email address"));
     }
     crate::password_rules::check(password, Some(email.as_str()), name)
-        .map_err(Error::MasterPassword)?;
-    // Case and spaces aside: "Correct Horse Battery" gives away "correct horse battery".
-    let said = |t: &str| t.trim().to_lowercase();
-    if hint.is_some_and(|h| said(h).contains(&said(password))) {
-        return Err(Error::Refused(
-            "the hint can't give away the master password",
-        ));
-    }
-    Ok(())
+        .map_err(Error::MasterPassword)
 }
 
 #[cfg(test)]
@@ -173,12 +149,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_new_account_needs_an_email_a_password_the_rules_take_and_a_hint_that_isnt_it() {
+    fn a_new_account_needs_an_email_and_a_password_the_rules_take() {
         use crate::password_rules::Refusal;
         const GOOD: &str = "seven owls hum softly at dawn";
-        assert!(check("ana@example.test", None, GOOD, None).is_ok());
+        assert!(check("ana@example.test", None, GOOD).is_ok());
         assert_eq!(
-            check("ana@example.test", None, "owls hum softl", None),
+            check("ana@example.test", None, "owls hum softl"),
             Err(Error::MasterPassword(Refusal::Short))
         );
         // The rules have the email as it's kept, and the name.
@@ -186,8 +162,7 @@ mod tests {
             check(
                 " Maria.Lopez@Example.TEST",
                 None,
-                "maria lopez loves the sea",
-                None
+                "maria lopez loves the sea"
             ),
             Err(Error::MasterPassword(Refusal::Email))
         );
@@ -195,34 +170,17 @@ mod tests {
             check(
                 "ana@example.test",
                 Some("Quintavius Bellingham"),
-                "quintaviusbellingham1",
-                None
+                "quintaviusbellingham1"
             ),
             Err(Error::MasterPassword(Refusal::Guessable))
         );
-        assert!(check("ana@example.test", None, "quintaviusbellingham1", None).is_ok());
+        assert!(check("ana@example.test", None, "quintaviusbellingham1").is_ok());
         // An email first.
         assert_eq!(
-            check("not an email", None, "owls", None),
+            check("not an email", None, "owls"),
             Err(Error::Refused("that isn't an email address"))
         );
-        assert!(check("@example.test", None, GOOD, None).is_err());
-        assert!(check("ana@example.test", None, GOOD, Some(GOOD)).is_err());
-        assert!(check(
-            "ana@example.test",
-            None,
-            GOOD,
-            Some("it's seven owls hum softly at dawn!")
-        )
-        .is_err());
-        assert!(check(
-            "ana@example.test",
-            None,
-            "Seven Owls Hum Softly At Dawn",
-            Some("seven owls hum softly at DAWN ")
-        )
-        .is_err());
-        assert!(check("ana@example.test", None, GOOD, Some("the usual")).is_ok());
+        assert!(check("@example.test", None, GOOD).is_err());
     }
 
     #[test]
@@ -231,12 +189,10 @@ mod tests {
             " Ana@Example.TEST ",
             Some(" Ana "),
             "correct horse battery staple",
-            Some(""),
         )
         .unwrap();
         assert_eq!(account.email, "ana@example.test");
         assert_eq!(account.name.as_deref(), Some("Ana"));
-        assert_eq!(account.hint, None);
         let master =
             MasterKey::derive("correct horse battery staple", "ana@example.test", &KDF).unwrap();
         assert_eq!(
@@ -262,6 +218,7 @@ mod tests {
         assert_eq!(body["kdfMemory"], 64);
         assert_eq!(body["kdfParallelism"], 4);
         assert_eq!(body["emailVerificationToken"], "token");
-        assert!(body["masterPasswordHint"].is_null());
+        // No hint is sent, not even an empty one.
+        assert_eq!(body.get("masterPasswordHint"), None);
     }
 }

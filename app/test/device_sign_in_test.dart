@@ -158,7 +158,7 @@ void main() {
     (tester) async {
       final calls = await signInScreen(tester);
       expect(withDevice, findsOneWidget);
-      // It's beside the master password: under Sign in, before the hint.
+      // It's beside the master password: under Sign in, before single sign-on.
       expect(
         tester.getRect(withDevice).top,
         greaterThan(tester.getRect(find.text('Sign in')).bottom),
@@ -166,7 +166,7 @@ void main() {
       expect(
         tester.getRect(withDevice).bottom,
         lessThanOrEqualTo(
-          tester.getRect(find.text('Get your master password hint')).top,
+          tester.getRect(find.text('Use single sign-on')).top,
         ),
       );
 

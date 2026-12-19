@@ -518,7 +518,6 @@ void main() {
       String email = 'ana@example.test',
       String password = '',
       String again = '',
-      String hint = '',
     }) async {
       await tester.enterText(find.widgetWithText(TextField, 'Email'), email);
       await tester.enterText(
@@ -528,10 +527,6 @@ void main() {
       await tester.enterText(
         find.widgetWithText(TextField, 'Master password again'),
         again,
-      );
-      await tester.enterText(
-        find.widgetWithText(TextField, 'Hint (optional)'),
-        hint,
       );
       await tester.ensureVisible(
         find.widgetWithText(FilledButton, 'Create account'),
@@ -583,28 +578,13 @@ void main() {
       expect(find.text('Enter your email address.'), findsNothing);
       expect(find.text('Use at least 15 characters.'), findsNothing);
 
-      await fill(
-        tester,
-        password: 'correct horse battery',
-        again: 'correct horse battery',
-        hint: 'it\'s Correct Horse Battery',
-      );
-      expect(
-        under(
-          'Hint (optional)',
-          'The hint can\'t give away your master password.',
-        ),
-        findsOneWidget,
-      );
-      expect(find.text('The two master passwords don\'t match.'), findsNothing);
-
       // What the server says about the account: under the email.
       await fill(
         tester,
         password: 'correct horse battery',
         again: 'correct horse battery',
-        hint: 'the blue door',
       );
+      expect(find.text('The two master passwords don\'t match.'), findsNothing);
       await pumpUntil(
         tester,
         under(
@@ -701,45 +681,4 @@ void main() {
     await pumpUntil(tester, find.byType(SnackBar));
     expect(standIn.asked.where((a) => a.contains('/attachment/')).length, 1);
   });
-
-  testWidgets(
-    'getting the master password hint spins its link, not Unlock, and a failure says so in its title',
-    (tester) async {
-      final standIn = await StandIn.start(tester);
-      setSize(tester, computer);
-      openSampleOn(standIn.url);
-      await tester.pumpWidget(const PassBundleApp());
-      await pumpUntil(tester, find.text('Unlock PassBundle'));
-      final asked = standIn.hold('/api/accounts/password-hint');
-      final link = find.byKey(const ValueKey('password-hint'));
-      await tester.tap(link);
-      final spinning = find.descendant(
-        of: link,
-        matching: find.byType(CircularProgressIndicator),
-      );
-      await pumpUntil(tester, spinning);
-      // Unlock is as it was: its words, and it works.
-      final unlock = find.widgetWithText(FilledButton, 'Unlock');
-      expect(unlock, findsOneWidget);
-      expect(tester.widget<FilledButton>(unlock).onPressed, isNotNull);
-      expect(
-        find.descendant(
-          of: unlock,
-          matching: find.byType(CircularProgressIndicator),
-        ),
-        findsNothing,
-      );
-      asked.complete((500, null));
-      await pumpUntil(tester, find.text('Couldn\'t get your hint'));
-      expect(find.text('Master password hint'), findsNothing);
-      expect(
-        find.textContaining('Your server had a problem (error 500)'),
-        findsOneWidget,
-      );
-      await tester.tap(find.text('OK'));
-      await tester.pumpAndSettle();
-      expect(spinning, findsNothing);
-      expect(find.text('Get your master password hint'), findsOneWidget);
-    },
-  );
 }

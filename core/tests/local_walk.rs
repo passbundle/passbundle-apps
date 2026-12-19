@@ -252,7 +252,6 @@ fn every_call_on(on: &On, walked: &mut Walked) {
         // version history, sign-in requests, and push.
         put("pb_sync", pb_sync(id));
         put("pb_sync_settings", pb_sync_settings(id));
-        put("pb_password_hint", pb_password_hint(id));
         put(
             "pb_recovery_at_unlock",
             pb_recovery_at_unlock(id, none.as_ptr()),
@@ -465,7 +464,7 @@ fn every_call_on(on: &On, walked: &mut Walked) {
 
 /// The calls that aren't about a vault, and why: the walk doesn't make
 /// them.
-const NOT_ABOUT_A_VAULT: [(&str, &str); 67] = [
+const NOT_ABOUT_A_VAULT: [(&str, &str); 66] = [
     ("pb_sign_in", "signing in to an account"),
     ("pb_sign_up", "making an account"),
     ("pb_finish_sign_in", "signing in: two-step login"),
@@ -499,7 +498,6 @@ const NOT_ABOUT_A_VAULT: [(&str, &str); 67] = [
         "signing in: a link a second copy of the app got",
     ),
     ("pb_check_server", "a server, before signing in"),
-    ("pb_password_hint_at", "a server, before signing in"),
     ("pb_servers", "where to sign in"),
     ("pb_update_status", "updating the app"),
     ("pb_update_check", "updating the app"),
@@ -1561,7 +1559,6 @@ fn every_call_on_a_local_vault_sends_nothing_and_each_refusal_says_so() {
         ("pb_sign_out", ACCOUNT),
         ("pb_sync", ACCOUNT),
         ("pb_sync_settings", ACCOUNT),
-        ("pb_password_hint", ACCOUNT),
         ("pb_recovery_at_unlock", ACCOUNT),
         ("pb_dismiss_two_step_nudge", ACCOUNT),
         ("pb_master_password_check_at_unlock", ACCOUNT),

@@ -9,20 +9,12 @@ import 'package:flutter/material.dart';
 
 import 'core.dart';
 
-/// The guide above the fields when making a personal account, word for
-/// word (the core's `GUIDE_SIGN_UP`, and the web vault's).
-const masterPasswordGuideSignUp =
-    'Your master password is the one password we can\'t reset. Make it a '
-    'sentence only you would write: at least 15 characters, used nowhere '
-    'else, and not a quote or a song lyric. Spaces are fine. Next you\'ll '
-    'choose what happens if you forget it.';
-
-/// The guide anywhere else a master password is set: its first three
-/// sentences.
+/// The guide above the fields where a master password is set, word for word
+/// (the core's `GUIDE`, and the web vault's).
 const masterPasswordGuide =
-    'Your master password is the one password we can\'t reset. Make it a '
-    'sentence only you would write: at least 15 characters, used nowhere '
-    'else, and not a quote or a song lyric. Spaces are fine.';
+    'Long beats complicated. Write a sentence or phrase only you would think '
+    'of, at least 15 characters. Spaces are fine. We can\'t reset it, so make '
+    'it one you\'ll remember.';
 
 /// What the vault says, word for word (the core's `LEAKED_LATER`).
 const masterPasswordLeakedLater =

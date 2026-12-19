@@ -333,12 +333,6 @@ class Core {
   late final _checkServer = _lib.lookupFunction<_Str1, _Str1>(
     'pb_check_server',
   );
-  late final _passwordHint = _lib.lookupFunction<_Str1, _Str1>(
-    'pb_password_hint',
-  );
-  late final _passwordHintAt = _lib.lookupFunction<_Str2, _Str2>(
-    'pb_password_hint_at',
-  );
   late final _passwordStrength = _lib.lookupFunction<_Str2, _Str2>(
     'pb_password_strength',
   );
@@ -357,7 +351,7 @@ class Core {
   late final _testPwnedPasswords = _lib.lookupFunction<_Str1, _Str1>(
     'pb_test_pwned_passwords',
   );
-  late final _signUp = _lib.lookupFunction<_Str5, _Str5>('pb_sign_up');
+  late final _signUp = _lib.lookupFunction<_Str4, _Str4>('pb_sign_up');
   late final _finish = _lib.lookupFunction<_FinishNative, _Finish>(
     'pb_finish_sign_in',
   );
@@ -1073,23 +1067,6 @@ class Core {
     (c, _) => c._with([server], (p) => c._answer(c._checkServer(p[0]))),
   );
 
-  /// The master password hint of the account shown, for the lock screen: its
-  /// server emails it (`hint` null), or shows it (`hint`), as it's set to.
-  static Future<Answer> passwordHint() => _background(
-    (c, a) => c._with([a], (p) => c._answer(c._passwordHint(p[0]))),
-  );
-
-  /// The master password hint for an email on a server, from the sign-in
-  /// screen before any account is here: its server emails it (`hint` null),
-  /// or shows it (`hint`), as it's set to.
-  static Future<Answer> passwordHintAt(String server, String email) =>
-      _background(
-        (c, _) => c._with([
-          server,
-          email,
-        ], (p) => c._answer(c._passwordHintAt(p[0], p[1]))),
-      );
-
   /// How strong a new master password is as it's typed (zxcvbn, in the
   /// core): `score` (0 to 4) and `word` ("weak", "good", or "strong"), with
   /// [hints] (the email and name) counting as easy to guess. Nothing is kept
@@ -1161,13 +1138,12 @@ class Core {
   }
 
   /// Makes an account on the server, then signs in to it (docs/core.md,
-  /// "Making an account"). [name] and [hint] may be empty.
+  /// "Making an account"). [name] may be empty.
   static Future<Answer> signUp(
     String server,
     String email,
     String name,
     String password,
-    String hint,
   ) => _signedIn(
     _background(
       (c, _) => c._with([
@@ -1175,8 +1151,7 @@ class Core {
         email,
         name,
         password,
-        hint,
-      ], (p) => c._answer(c._signUp(p[0], p[1], p[2], p[3], p[4]))),
+      ], (p) => c._answer(c._signUp(p[0], p[1], p[2], p[3]))),
     ),
   );
 

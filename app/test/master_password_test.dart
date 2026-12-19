@@ -21,8 +21,8 @@ import 'package:passbundle/master_password.dart';
 import 'support.dart';
 
 /// The guide, as the design has it.
-const guideSignUp =
-    'Your master password is the one password we can\'t reset. Make it a sentence only you would write: at least 15 characters, used nowhere else, and not a quote or a song lyric. Spaces are fine. Next you\'ll choose what happens if you forget it.';
+const guide =
+    'Long beats complicated. Write a sentence or phrase only you would think of, at least 15 characters. Spaces are fine. We can\'t reset it, so make it one you\'ll remember.';
 
 /// What the vault says, as the design has it.
 const leakedLater =
@@ -207,10 +207,10 @@ void main() {
       await openForm(tester);
 
       // The guide, word for word, above the fields.
-      expect(masterPasswordGuideSignUp, guideSignUp);
-      expect(find.text(guideSignUp), findsOneWidget);
+      expect(masterPasswordGuide, guide);
+      expect(find.text(guide), findsOneWidget);
       expect(
-        tester.getRect(find.text(guideSignUp)).bottom,
+        tester.getRect(find.text(guide)).bottom,
         lessThanOrEqualTo(
           tester.getRect(find.widgetWithText(TextField, 'Email')).top,
         ),

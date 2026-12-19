@@ -578,12 +578,11 @@ impl App {
         email: &str,
         name: Option<&str>,
         password: &str,
-        hint: Option<&str>,
     ) -> Result<Step> {
         // A server address that can't be used, or that isn't a PassBundle
         // server's, is refused before the slow part.
         Server::new(server_url, Device::this_one(&Device::new_identifier()))?.check()?;
-        let account = crate::signup::NewAccount::make(email, name, password, hint)?;
+        let account = crate::signup::NewAccount::make(email, name, password)?;
         self.register(server_url, &account, password)
     }
 
@@ -1079,16 +1078,6 @@ impl App {
             Next::TwoFactor => Err(Error::WrongCode),
             next => self.next_step(Ok(next)),
         }
-    }
-
-    /// The master password hint, for the lock screen (`Server::password_hint`):
-    /// the account kept here asks its server, with no session. None when the
-    /// server emailed it to the account's email.
-    pub fn password_hint(&self) -> Result<Option<String>> {
-        let (Some(server), Some(settings)) = (&self.server, &self.settings) else {
-            return Err(Error::SignedOut);
-        };
-        server.password_hint(&settings.email)
     }
 
     /// What the server offers now, new from it when what this sign-in has

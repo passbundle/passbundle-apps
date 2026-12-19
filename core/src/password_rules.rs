@@ -53,12 +53,9 @@ const ZXCVBN_READS: usize = 100;
 /// this many characters or more.
 const PART_FEWEST: usize = 3;
 
-/// The guide above the fields when making a personal account, word for word.
-pub const GUIDE_SIGN_UP: &str = "Your master password is the one password we can't reset. Make it a sentence only you would write: at least 15 characters, used nowhere else, and not a quote or a song lyric. Spaces are fine. Next you'll choose what happens if you forget it.";
-
-/// The guide anywhere else a master password is set: its first three
-/// sentences.
-pub const GUIDE: &str = "Your master password is the one password we can't reset. Make it a sentence only you would write: at least 15 characters, used nowhere else, and not a quote or a song lyric. Spaces are fine.";
+/// The guide above the fields wherever a master password is set, word for
+/// word.
+pub const GUIDE: &str = "Long beats complicated. Write a sentence or phrase only you would think of, at least 15 characters. Spaces are fine. We can't reset it, so make it one you'll remember.";
 
 /// What the vault says when a master password that couldn't be checked when it
 /// was set turns out to be in a list of leaked passwords.
@@ -344,9 +341,7 @@ mod tests {
             assert_eq!(why.to_string(), why.words());
         }
         assert_eq!(LEAKED_LATER, messages["leakedLater"]);
-        assert_eq!(GUIDE_SIGN_UP, v["guide"]["signUp"]);
-        assert_eq!(GUIDE, v["guide"]["elsewhere"]);
-        assert!(GUIDE_SIGN_UP.starts_with(GUIDE));
+        assert_eq!(GUIDE, v["guide"]);
     }
 
     #[test]

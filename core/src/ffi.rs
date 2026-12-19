@@ -1015,21 +1015,6 @@ fn biometric_status_here(said: crate::Result<Status>) -> &'static str {
     }
 }
 
-/// The account's master password hint, for the lock screen: `{ok, hint}`,
-/// the hint when the server shows it, or null when it emailed it to the
-/// account's email; or the words to show.
-///
-/// # Safety
-/// `account` is null or a NUL-terminated UTF-8 string, valid for the call.
-#[no_mangle]
-pub unsafe extern "C" fn pb_password_hint(account: *const c_char) -> *mut c_char {
-    let account = text(account);
-    with_app_waiting(&account, |app| match app.password_hint() {
-        Ok(hint) => json!({ "ok": true, "hint": hint }),
-        Err(e) => failed(e),
-    })
-}
-
 /// Starts the desktop agent installed next to the app if it isn't running
 /// (its tray, and Windows Hello). `started` says whether it started one.
 #[no_mangle]
@@ -1398,10 +1383,10 @@ pub unsafe extern "C" fn pb_sign_in(
 }
 
 /// Makes an account on the server, then signs in to it (docs/core.md,
-/// "Making an account"): the same answer as `pb_sign_in`. `name` and `hint`
-/// may be empty. A master password the rules refuse, or one in a list of
-/// leaked passwords, is refused before the account goes to the server, with
-/// `field` "password" (password_rules.rs, pwned_passwords.rs).
+/// "Making an account"): the same answer as `pb_sign_in`. `name` may be
+/// empty. A master password the rules refuse, or one in a list of leaked
+/// passwords, is refused before the account goes to the server, with `field`
+/// "password" (password_rules.rs, pwned_passwords.rs).
 ///
 /// # Safety
 /// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
@@ -1411,12 +1396,10 @@ pub unsafe extern "C" fn pb_sign_up(
     email: *const c_char,
     name: *const c_char,
     password: *const c_char,
-    hint: *const c_char,
 ) -> *mut c_char {
     let (server, email, name) = (text(server), text(email), text(name));
-    let (password, hint) = (Zeroizing::new(text(password)), Zeroizing::new(text(hint)));
-    let given = |t: &str| Some(t.to_owned()).filter(|t| !t.trim().is_empty());
-    let (name, hint) = (given(&name), given(&hint).map(Zeroizing::new));
+    let password = Zeroizing::new(text(password));
+    let name = Some(name).filter(|t| !t.trim().is_empty());
     // The slow part (the master key, an RSA key pair) away from the app, so
     // nothing else waits on it; a server address that can't be used first.
     // On a thread of the core's own, as the server check waits on the
@@ -1431,19 +1414,12 @@ pub unsafe extern "C" fn pb_sign_up(
                 )
                 // A PassBundle server there, before the slow part.
                 .and_then(|s| s.check())
-                // The email, the master password's rules (password_rules.rs),
-                // and the hint, then whether the master password is in a list
-                // of leaked passwords, asked of Have I Been Pwned itself
-                // (pwned_passwords.rs). With no answer it's taken, and asked
-                // about again at the next unlock.
-                .and_then(|_| {
-                    crate::signup::check(
-                        &email,
-                        name.as_deref(),
-                        &password,
-                        hint.as_deref().map(|h| h.as_str()),
-                    )
-                })
+                // The email and the master password's rules
+                // (password_rules.rs), then whether the master password is in
+                // a list of leaked passwords, asked of Have I Been Pwned
+                // itself (pwned_passwords.rs). With no answer it's taken, and
+                // asked about again at the next unlock.
+                .and_then(|_| crate::signup::check(&email, name.as_deref(), &password))
                 .and_then(|_| {
                     let hash = crate::pwned_passwords::Hash::of(&password);
                     match crate::pwned_passwords::times_seen(&hash) {
@@ -1455,13 +1431,8 @@ pub unsafe extern "C" fn pb_sign_up(
                     }
                 })
                 .and_then(|unchecked| {
-                    crate::signup::NewAccount::make(
-                        &email,
-                        name.as_deref(),
-                        &password,
-                        hint.as_deref().map(|h| h.as_str()),
-                    )
-                    .map(|account| (account, unchecked))
+                    crate::signup::NewAccount::make(&email, name.as_deref(), &password)
+                        .map(|account| (account, unchecked))
                 })
             })
             .join()
@@ -2117,35 +2088,6 @@ pub unsafe extern "C" fn pb_check_server(server: *const c_char) -> *mut c_char {
             })
             .join()
             .unwrap_or_else(|_| json!({ "ok": false, "error": STOPPED }))
-    }))
-}
-
-/// The master password hint for an email on a server, from the sign-in
-/// screen, before any account is here (`Server::password_hint`): `{ok,
-/// hint}`, the hint when the server shows it, or null when it emailed it (as
-/// it answers for an email with no account); or the words to show, about the
-/// server's address with `field`.
-///
-/// # Safety
-/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
-#[no_mangle]
-pub unsafe extern "C" fn pb_password_hint_at(
-    server: *const c_char,
-    email: *const c_char,
-) -> *mut c_char {
-    let (server, email) = (text(server), text(email));
-    if email.trim().is_empty() {
-        return out(failed(Error::Refused(
-            "type your email first, then ask for your hint",
-        )));
-    }
-    out(waiting(|| {
-        match crate::server::Server::new(&server, crate::server::Device::this_one(""))
-            .and_then(|s| s.password_hint(email.trim()))
-        {
-            Ok(hint) => json!({ "ok": true, "hint": hint }),
-            Err(e) => failed(e),
-        }
     }))
 }
 
