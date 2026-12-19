@@ -140,10 +140,7 @@ void main() {
     (tester) async {
       wideWindow(tester);
       final [w, _] = await both(tester);
-      await tester.tap(find.byTooltip('Accounts'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(ValueKey('account-$w')));
-      await tester.pumpAndSettle();
+      await switchToUnlocked(tester, w);
       await offered(tester, 'ana.home@gmail.com', 'https://www.netflix.com/');
       expect(
         find.text(

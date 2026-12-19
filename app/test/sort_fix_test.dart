@@ -72,10 +72,7 @@ Future<List<String>> sortedAgo(
     await tester.tap(find.byKey(ValueKey('account-$p')));
     await tester.pumpAndSettle();
     await unlockShown(tester, 'Gate code');
-    await tester.tap(find.byTooltip('Accounts'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(ValueKey('account-$w')));
-    await tester.pumpAndSettle();
+    await switchToUnlocked(tester, w);
   }
   return [w, p];
 }

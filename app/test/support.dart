@@ -5,6 +5,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/material.dart' show CircularProgressIndicator;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -327,6 +328,20 @@ Future<void> pumpUntilGone(
     if (finder.evaluate().isEmpty) return;
   }
   throw TestFailure('Never went: $finder');
+}
+
+/// Shows the account [id], already unlocked, from the account menu. Not
+/// pumpAndSettle right after: its vault syncs on opening, on an isolate of
+/// its own, with a spinner going until it's in.
+Future<void> switchToUnlocked(WidgetTester tester, String id) async {
+  await tester.tap(find.byTooltip('Accounts'));
+  await tester.pumpAndSettle();
+  await tester.tap(find.byKey(ValueKey('account-$id')));
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 500));
+  await pumpUntilGone(tester, find.byType(CircularProgressIndicator));
+  await tester.pumpAndSettle();
+  expect(Core.account, id);
 }
 
 /// A phone, on this computer: the phone's words and screens, with a stand-in

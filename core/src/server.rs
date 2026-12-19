@@ -1740,7 +1740,8 @@ impl Server {
     /// Takes a login an import sorted into the person's own folder out of
     /// the organization, once its copy is in their personal account
     /// (`POST /api/keykeeper/ciphers/<id>/move-to-personal`): the server
-    /// deletes it for good and logs it in the organization's event log.
+    /// moves it to the organization's trash, where an owner or admin can
+    /// restore it, and logs it in the organization's event log.
     /// Refused after the 7 days, or for anyone but its person.
     pub fn move_to_personal(&self, session: &mut Session, id: &str) -> Result<()> {
         let id = path_id(id)?;

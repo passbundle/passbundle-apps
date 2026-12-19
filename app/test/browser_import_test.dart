@@ -199,6 +199,8 @@ void main() {
   });
   tearDown(() {
     Core().testBrowsers('');
+    // What this test read isn't the next one's.
+    Core().testBrowsersRead();
     Directory(root).deleteSync(recursive: true);
   });
 

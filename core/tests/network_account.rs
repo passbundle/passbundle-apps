@@ -207,6 +207,11 @@ fn call_everything(server: &Server, session: &mut Session, password: &str) {
     let _ = server.archive_items(session, &[some()], true);
     let _ = server.archive_items(session, &[some()], false);
     let _ = server.move_items(session, &[some()], None);
+    // What an import sorted, marked as it's saved and as it's moved, and a
+    // login moved out of Work (sorted.rs, sort_fix.rs).
+    let _ = server.mark_sorted(session, &[some()], None);
+    let _ = server.post_sorted_marks(session, &[some()], "2026-12-17T10:00:00.000Z");
+    let _ = server.move_to_personal(session, MAIL);
     let _ = server.create_collection(session, ORG, "2.a|b|c");
     let _ = server.create_folder(session, "2.a|b|c");
     let _ = server.rename_folder(session, "folder-1", "2.a|b|c");
@@ -636,6 +641,22 @@ fn no_request_an_account_makes_follows_a_redirect() {
     redirected(
         "move",
         server.move_items(&mut session, &[some()], None).map(|_| ()),
+    );
+    redirected(
+        "mark sorted",
+        server
+            .mark_sorted(&mut session, &[some()], None)
+            .map(|_| ()),
+    );
+    redirected(
+        "mark moved",
+        server
+            .post_sorted_marks(&mut session, &[some()], "2026-12-17T10:00:00.000Z")
+            .map(|_| ()),
+    );
+    redirected(
+        "move to personal",
+        server.move_to_personal(&mut session, MAIL),
     );
     redirected(
         "shared folder",

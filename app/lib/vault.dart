@@ -731,9 +731,10 @@ class VaultScreenState extends State<VaultScreen> {
 
   /// At the top of the person's own folder in a work account: what its
   /// organization's admins can see (company_notice.dart).
-  String? get companyLine => filter == Filter.collection
-      ? places.collection(filterId)?['companyLine'] as String?
-      : null;
+  String? get companyLine {
+    if (filter != Filter.collection) return null;
+    return places.collection(filterId)?['companyLine'] as String?;
+  }
 
   /// Over Health's list on a computer: its reports, and who sees how many of
   /// the person's own passwords are weak, reused, or exposed (own_health.dart).

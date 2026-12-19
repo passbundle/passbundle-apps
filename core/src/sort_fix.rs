@@ -2,7 +2,8 @@
 //! sort"): for 7 days after an import, its person can move a login it
 //! sorted to the other account, from "All accounts", the one place that
 //! shows both. Moving one out of Work is never silent: the work account's
-//! server deletes it and logs it in the organization's event log. Moving one
+//! server moves it to the organization's trash, where an owner or admin can
+//! restore it, and logs it in the organization's event log. Moving one
 //! into Work saves a copy in the person's own folder and deletes the
 //! personal one. Either way the login keeps its import's date, so the 7
 //! days don't start again, and after them neither move is offered.
