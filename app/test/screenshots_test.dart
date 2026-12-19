@@ -360,7 +360,6 @@ void main() {
           email,
           '',
           'correct horse battery staple 9',
-          '',
         ),
       );
       expect(made!.ok, isTrue, reason: made.error);
