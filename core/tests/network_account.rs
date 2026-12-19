@@ -160,8 +160,11 @@ fn signed_in(server: &Server, password: &str) -> Session {
 fn call_everything(server: &Server, session: &mut Session, password: &str) {
     let some = || "thing-1".to_owned();
     server.check().unwrap();
-    let account = NewAccount::make("new@example.test", None, password, None).unwrap();
+    let account = NewAccount::make("new@example.test", None, password, None)
+        .unwrap()
+        .with_code("FAMILY");
     server.register(&account).unwrap();
+    let _ = server.check_code("FAMILY");
     let _ = server.password_hint(EMAIL);
     let _ = server.sso_identifier_for(EMAIL);
     let _ = server.sso_prevalidate("acme");
@@ -182,6 +185,8 @@ fn call_everything(server: &Server, session: &mut Session, password: &str) {
     let _ = server.report_own_health(session, &counts);
     let _ = server.two_step_nudge(session);
     let _ = server.dismiss_two_step_nudge(session);
+    let _ = server.referral_code(&session.access_token, None);
+    let _ = server.referral_code(&session.access_token, Some(ORG));
     let _ = server.set_passkey_ask_again(session, "chosenSites", Some("2.a|b|c"), "hash");
     let _ = server.organization_keys(session, ORG);
     let wrapped = core_vectors()["keys"]["encryptedOrganizationKey"].clone();
@@ -482,7 +487,8 @@ fn no_request_an_account_makes_follows_a_redirect() {
         "sign in",
         server.sign_in_with(&prelogin, EMAIL, password).map(|_| ()),
     );
-    redirected("register", server.register(&account));
+    redirected("register", server.register(&account).map(|_| ()));
+    redirected("check code", server.check_code("FAMILY").map(|_| ()));
     redirected(
         "finish",
         server
@@ -529,6 +535,10 @@ fn no_request_an_account_makes_follows_a_redirect() {
     redirected(
         "dismiss",
         server.dismiss_two_step_nudge(&mut session).map(|_| ()),
+    );
+    redirected(
+        "referral code",
+        server.referral_code(&token, None).map(|_| ()),
     );
     redirected(
         "passkey ask again",

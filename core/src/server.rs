@@ -1689,6 +1689,37 @@ impl Server {
         )?))
     }
 
+    /// The referral code of a plan the person manages (plans.rs,
+    /// `ReferralCode`; DESIGN.md in the meta repo, "Referral codes"): their
+    /// own, or an organization's (its id). The server makes it the first
+    /// time it's asked. With a session's access token, so the app needn't be
+    /// held while it's asked (`App::referral_code_call`). None where it
+    /// isn't theirs to see, and from a server without referral codes (an
+    /// older or other server).
+    pub fn referral_code(
+        &self,
+        access_token: &str,
+        organization: Option<&str>,
+    ) -> Result<Option<crate::plans::ReferralCode>> {
+        let path = match organization {
+            Some(id) => format!("/api/keykeeper/referral-code?organization={}", path_id(id)?),
+            None => "/api/keykeeper/referral-code".to_owned(),
+        };
+        let url = self.url(&path);
+        let (status, body) = self.answer(
+            self.agent
+                .get(&url)
+                .header("Authorization", &format!("Bearer {access_token}"))
+                .call(),
+        )?;
+        if matches!(status, 404 | 405) {
+            return Ok(None);
+        }
+        Ok(Some(crate::plans::ReferralCode::from_answer(
+            &Self::checked(status, body)?,
+        )))
+    }
+
     /// Changes the person's own "Ask again before signing in with a passkey"
     /// (passkey_ask_again.rs; `PUT /api/keykeeper/accounts/passkey-ask-again`),
     /// with their master password's hash, as the server asks before such a
@@ -2588,8 +2619,13 @@ impl Server {
     /// account with it. A server that emails the token instead (it checks
     /// the address) is refused here: the person finishes from that email.
     /// A server that takes no new accounts, or none for this address,
-    /// refuses the first step and says which (`NoNewAccounts`).
-    pub fn register(&self, account: &crate::signup::NewAccount) -> Result<()> {
+    /// refuses the first step and says which (`NoNewAccounts`). Once it's
+    /// made, what the server says became of the invite or referral code
+    /// sent with it (signup.rs, `CodeUsed`), when it says.
+    pub fn register(
+        &self,
+        account: &crate::signup::NewAccount,
+    ) -> Result<Option<crate::signup::CodeUsed>> {
         let (status, body) = self.answer(
             self.agent
                 .post(self.url("/identity/accounts/register/send-verification-email"))
@@ -2626,19 +2662,51 @@ impl Server {
                 "this server finishes new accounts by email, so open the link it sent, then sign in here",
             ));
         };
-        self.raw_post(
-            "/identity/accounts/register/finish",
-            account.finish_body(token),
-        )
-        // Sent, but no answer: it may be there.
-        .map_err(|e| match e {
-            Error::Network { .. } => Error::AccountMade {
-                sure: false,
-                why: Box::new(e),
-            },
-            e => e,
-        })?;
-        Ok(())
+        let made = self
+            .raw_post(
+                "/identity/accounts/register/finish",
+                account.finish_body(token),
+            )
+            // Sent, but no answer: it may be there.
+            .map_err(|e| match e {
+                Error::Network { .. } => Error::AccountMade {
+                    sure: false,
+                    why: Box::new(e),
+                },
+                e => e,
+            })?;
+        Ok(crate::signup::CodeUsed::from_answer(&made))
+    }
+
+    /// What the server says of an invite or referral code before an account
+    /// is made with it (signup.rs, `CodeCheck`; DESIGN.md in the meta repo,
+    /// "Perks, referral codes and the price lock"), without signing in: what
+    /// it gives, or the server's sentence why not. Nothing is counted or
+    /// written. Each check counts against this address's allowance, so the
+    /// screen asks once for each code typed: too many is `TooManyTries`.
+    /// None for a blank code, which isn't sent, and from a server without
+    /// codes (an older or other server).
+    pub fn check_code(&self, code: &str) -> Result<Option<crate::signup::CodeCheck>> {
+        let code = code.trim();
+        if code.is_empty() {
+            return Ok(None);
+        }
+        let (status, body) = self.answer(
+            self.agent
+                .post(self.url("/api/keykeeper/codes/check"))
+                .send_json(json!({ "code": code })),
+        )?;
+        if matches!(status, 404 | 405) {
+            return Ok(None);
+        }
+        if status == 400 {
+            if let Some(message) = message_of(&body) {
+                return Ok(Some(crate::signup::CodeCheck::Refused(message)));
+            }
+        }
+        Ok(crate::signup::CodeCheck::from_answer(&Self::checked(
+            status, body,
+        )?))
     }
 
     /// For tests and setup: an unauthenticated POST.
@@ -3112,6 +3180,7 @@ mod tests {
             user_key: key.encrypt(b"user key"),
             public_key: Vec::new(),
             private_key: key.encrypt(b"private key"),
+            code: None,
             hybrid_public_key: String::new(),
             hybrid_private_key: key.encrypt(b"hybrid private form"),
         }
@@ -3975,6 +4044,202 @@ mod tests {
         // as no nudge.
         let gone = Server::new("http://127.0.0.1:9", Device::this_one("nudge")).unwrap();
         assert!(gone.two_step_nudge(&mut a_session()).is_err());
+    }
+
+    /// The token a server that doesn't email it answers the first step of
+    /// making an account with.
+    fn a_token() -> Vec<u8> {
+        answer(
+            "200 OK",
+            "Content-Type: application/json\r\n",
+            br#""a.b.c""#,
+        )
+    }
+
+    #[test]
+    fn a_new_account_sends_a_code_only_when_one_was_typed_and_hears_what_became_of_it() {
+        use crate::signup::CodeUsed;
+        let json = "Content-Type: application/json\r\n";
+        // No code: the field isn't sent, and nothing is said of one.
+        let (url, served) = answering_with_bodies(vec![
+            a_token(),
+            answer(
+                "200 OK",
+                json,
+                br#"{"object":"register","captchaBypassToken":""}"#,
+            ),
+        ]);
+        let server = Server::new(&url, Device::this_one("")).unwrap();
+        assert_eq!(server.register(&new_account("ana@example.test")), Ok(None));
+        let asked = served.join().unwrap();
+        assert_eq!(asked[1].0, "/identity/accounts/register/finish");
+        let sent: Value = serde_json::from_str(&asked[1].1).unwrap();
+        assert_eq!(sent["email"], "ana@example.test");
+        assert!(sent.get("keykeeperCode").is_none(), "{sent}");
+
+        // A code: sent with the account, never at the first step, and what
+        // the server said became of it.
+        for (said, became) in [
+            (
+                json!({ "applied": true, "kind": "perk" }),
+                CodeUsed::Applied("perk".into()),
+            ),
+            (
+                json!({ "applied": true, "kind": "referral" }),
+                CodeUsed::Applied("referral".into()),
+            ),
+            (
+                json!({ "applied": false, "message": "That code has been used up." }),
+                CodeUsed::Refused("That code has been used up.".into()),
+            ),
+        ] {
+            let made = json!({ "object": "register", "keykeeperCode": said }).to_string();
+            let (url, served) =
+                answering_with_bodies(vec![a_token(), answer("200 OK", json, made.as_bytes())]);
+            let server = Server::new(&url, Device::this_one("")).unwrap();
+            let account = new_account("ana@example.test").with_code(" FAMILY ");
+            assert_eq!(server.register(&account), Ok(Some(became)));
+            let asked = served.join().unwrap();
+            let first: Value = serde_json::from_str(&asked[0].1).unwrap();
+            assert!(first.get("keykeeperCode").is_none(), "{first}");
+            let sent: Value = serde_json::from_str(&asked[1].1).unwrap();
+            assert_eq!(sent["keykeeperCode"], "FAMILY");
+        }
+    }
+
+    #[test]
+    fn a_code_is_checked_before_the_account_is_made_and_a_refusal_is_the_servers_sentence() {
+        use crate::signup::CodeCheck;
+        let json = "Content-Type: application/json\r\n";
+        // As PassBundle's server refuses one: one sentence, as its other
+        // refusals have it.
+        let refused = |message: &str| {
+            let body = json!({
+                "message": message, "error": "", "error_description": "",
+                "validationErrors": { "": [message] },
+                "errorModel": { "message": message, "object": "error" },
+                "object": "error",
+            });
+            answer("400 Bad Request", json, body.to_string().as_bytes())
+        };
+        let (url, served) = answering_with_bodies(vec![
+            answer(
+                "200 OK",
+                json,
+                br#"{"kind":"perk","perk":"premium","code":"FOUNDERS"}"#,
+            ),
+            answer(
+                "200 OK",
+                json,
+                br#"{"kind":"perk","perk":"families","code":"FAMILY"}"#,
+            ),
+            answer(
+                "200 OK",
+                json,
+                br#"{"kind":"perk","perk":"priceLock","code":"LOCKED"}"#,
+            ),
+            answer("200 OK", json, br#"{"kind":"referral","code":"ABCD2345"}"#),
+            refused("That code has been used up."),
+            refused("That code has been turned off."),
+            refused("That code isn't valid."),
+            answer(
+                "429 Too Many Requests",
+                json,
+                br#"{"message":"Too many requests"}"#,
+            ),
+            // A server without codes: an older one, or someone else's.
+            answer("404 Not Found", "", b""),
+            // A perk this app can't name.
+            answer(
+                "200 OK",
+                json,
+                br#"{"kind":"perk","perk":"business","code":"BIZ"}"#,
+            ),
+        ]);
+        let server = Server::new(&url, Device::this_one("")).unwrap();
+        let perk = |perk: &str, code: &str| -> Result<Option<CodeCheck>> {
+            Ok(Some(CodeCheck::Perk {
+                perk: perk.into(),
+                code: code.into(),
+            }))
+        };
+        assert_eq!(server.check_code(" founders "), perk("premium", "FOUNDERS"));
+        assert_eq!(server.check_code("FAMILY"), perk("families", "FAMILY"));
+        assert_eq!(server.check_code("locked"), perk("priceLock", "LOCKED"));
+        assert_eq!(
+            server.check_code("abcd2345"),
+            Ok(Some(CodeCheck::Referral {
+                code: "ABCD2345".into()
+            }))
+        );
+        // Refused: the server's sentence as it is, never "Your server said".
+        for words in [
+            "That code has been used up.",
+            "That code has been turned off.",
+            "That code isn't valid.",
+        ] {
+            assert_eq!(
+                server.check_code("NOPE"),
+                Ok(Some(CodeCheck::Refused(words.into())))
+            );
+        }
+        assert_eq!(server.check_code("NOPE"), Err(Error::TooManyTries));
+        assert_eq!(server.check_code("FAMILY"), Ok(None));
+        assert_eq!(server.check_code("BIZ"), Ok(None));
+        // A blank code isn't sent at all.
+        assert_eq!(server.check_code("   "), Ok(None));
+        let asked = served.join().unwrap();
+        assert_eq!(asked.len(), 10);
+        assert!(asked.iter().all(|(p, _)| p == "/api/keykeeper/codes/check"));
+        let sent: Vec<Value> = asked
+            .iter()
+            .map(|(_, b)| serde_json::from_str(b).unwrap())
+            .collect();
+        // Without spaces at either end, and otherwise as typed: the server
+        // doesn't mind case.
+        assert_eq!(sent[0], json!({ "code": "founders" }));
+        assert_eq!(sent[3], json!({ "code": "abcd2345" }));
+    }
+
+    #[test]
+    fn a_plans_referral_code_is_asked_for_by_whose_plan_it_is() {
+        use crate::plans::ReferralCode;
+        let json = "Content-Type: application/json\r\n";
+        let (url, served) = answering_with_bodies(vec![
+            answer("200 OK", json, br#"{"code":"ABCD2345","sharePercent":20}"#),
+            // A plan that isn't paying has none yet.
+            answer("200 OK", json, br#"{"code":null,"sharePercent":20}"#),
+            // Not theirs to see, or a server without referral codes.
+            answer("404 Not Found", "", b""),
+        ]);
+        let server = Server::new(&url, Device::this_one("referral")).unwrap();
+        let token = "a.b.c";
+        assert_eq!(
+            server.referral_code(token, None),
+            Ok(Some(ReferralCode {
+                code: Some("ABCD2345".into()),
+                share_percent: 20
+            }))
+        );
+        assert_eq!(
+            server.referral_code(token, Some("8f9a7c1e-3b2d-4e5f-9a8b-7c6d5e4f3a2b")),
+            Ok(Some(ReferralCode {
+                code: None,
+                share_percent: 20
+            }))
+        );
+        assert_eq!(server.referral_code(token, Some("o1")), Ok(None));
+        // An id that isn't one never reaches a path.
+        assert!(server.referral_code(token, Some("o1&msp=m1")).is_err());
+        let asked = served.join().unwrap();
+        assert_eq!(
+            asked.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(),
+            [
+                "/api/keykeeper/referral-code",
+                "/api/keykeeper/referral-code?organization=8f9a7c1e-3b2d-4e5f-9a8b-7c6d5e4f3a2b",
+                "/api/keykeeper/referral-code?organization=o1",
+            ]
+        );
     }
 
     #[test]
