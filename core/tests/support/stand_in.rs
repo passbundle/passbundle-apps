@@ -42,19 +42,7 @@ impl Sample {
             "pb-core-transfer-{}",
             uuid::Uuid::new_v4().simple()
         ));
-        let email = v["account"]["salt"].as_str().unwrap().to_owned();
         let store = Store::new(&dir);
-        store
-            .save_settings(&Settings {
-                server: server.into(),
-                email: email.clone(),
-                kdf: 0,
-                kdf_iterations: pre["kdfIterations"].as_u64().unwrap() as u32,
-                kdf_memory: None,
-                kdf_parallelism: None,
-                device_identifier: "d".into(),
-            })
-            .unwrap();
         let mut sync = v["sync"].clone();
         for c in sync["ciphers"].as_array_mut().unwrap() {
             if archived.contains(&c["id"].as_str().unwrap()) {
@@ -68,6 +56,20 @@ impl Sample {
             "share": true, "print": true, "viewHistory": true, "manage": false,
         });
         edit_sync(&mut sync);
+        // Signed in with the account's own email, the sample's unless
+        // `edit_sync` made it another's (support/personal.rs).
+        let email = sync["profile"]["email"].as_str().unwrap().to_owned();
+        store
+            .save_settings(&Settings {
+                server: server.into(),
+                email: email.clone(),
+                kdf: 0,
+                kdf_iterations: pre["kdfIterations"].as_u64().unwrap() as u32,
+                kdf_memory: None,
+                kdf_parallelism: None,
+                device_identifier: "d".into(),
+            })
+            .unwrap();
         store.save_sync(&sync.to_string()).unwrap();
         let secrets = Arc::new(MemorySecretStore::default());
         assert!(secrets.keep(server, &email, "kept-refresh-token"));

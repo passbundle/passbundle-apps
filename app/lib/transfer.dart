@@ -440,7 +440,7 @@ List<String> exportSteps(String format) {
   };
 }
 
-enum _Stage { choosing, reading, password, summary, saving, done }
+enum _Stage { choosing, reading, password, summary, review, saving, done }
 
 class ImportDialog extends StatefulWidget {
   const ImportDialog({super.key, this.format, this.server});
@@ -464,6 +464,20 @@ class _ImportDialogState extends State<ImportDialog> {
   String? path, fileName;
   String? to;
   int added = 0;
+
+  /// Whether an import into this account sorts first (DESIGN.md in the
+  /// meta repo, "Work and personal", "Imports sort before saving"), and
+  /// where to: `Core.importSorting`.
+  Map<String, dynamic> sorting = const {};
+  bool get sorts => sorting['sorts'] == true;
+  String get organization => sorting['organization'] as String? ?? '';
+  bool get personalHere =>
+      (sorting['personal'] as Map<String, dynamic>?)?['unlocked'] == true;
+
+  /// The review, and what a sorted import came to.
+  List<Map<String, dynamic>> review = const [];
+  List<String> answers = const [];
+  Map<String, dynamic>? sorted;
 
   @override
   void dispose() {
@@ -533,10 +547,15 @@ class _ImportDialogState extends State<ImportDialog> {
         final personal = answer.body['personal'] == true;
         final folders = ((answer.body['sharedFolders'] as List?) ?? const [])
             .cast<Map<String, dynamic>>();
+        final sortingNow = await Core.importSorting();
+        if (!mounted) return;
         setState(() {
           summary = answer.body;
+          sorting = sortingNow.ok ? sortingNow.body : const {};
           wrongPassword = false;
-          to = personal
+          to = sorts && sorting['ownFolder'] == true
+              ? 'sorted'
+              : personal
               ? 'personal'
               : folders.isEmpty
               ? null
@@ -546,9 +565,60 @@ class _ImportDialogState extends State<ImportDialog> {
     }
   }
 
+  /// Sorts the file, then asks about what nothing sorted, if anything,
+  /// before anything is saved.
+  Future<void> sortThenReview() async {
+    setState(() {
+      stage = _Stage.saving;
+      error = null;
+    });
+    final answer = await whileBusy(Core.importSort);
+    if (!mounted) return;
+    if (!answer.ok) {
+      setState(() {
+        stage = _Stage.summary;
+        error = answer.error;
+      });
+      return;
+    }
+    final rows = ((answer.body['review'] as List?) ?? const [])
+        .cast<Map<String, dynamic>>();
+    if (rows.isEmpty) return saveSorted(const []);
+    setState(() {
+      review = rows;
+      answers = [for (final r in rows) r['start'] as String? ?? 'skip'];
+      stage = _Stage.review;
+    });
+  }
+
+  /// Saves the sorted file with the review's answers; saving again after
+  /// a failure goes on from what's left.
+  Future<void> saveSorted(List<String?> chosen) async {
+    setState(() {
+      stage = _Stage.saving;
+      error = null;
+    });
+    final answer = await whileBusy(() => Core.importSaveSorted(chosen));
+    if (!mounted) return;
+    if (!answer.ok) {
+      setState(() {
+        stage = review.isEmpty ? _Stage.summary : _Stage.review;
+        error = answer.error;
+      });
+      return;
+    }
+    sorted = answer.body;
+    added =
+        (answer.body['toWork'] as num? ?? 0).toInt() +
+        (answer.body['toPersonal'] as num? ?? 0).toInt();
+    await Core.forgetPicked();
+    if (mounted) setState(() => stage = _Stage.done);
+  }
+
   Future<void> save() async {
     final destination = to;
     if (destination == null) return;
+    if (destination == 'sorted') return sortThenReview();
     setState(() {
       stage = _Stage.saving;
       error = null;
@@ -581,7 +651,9 @@ class _ImportDialogState extends State<ImportDialog> {
   }
 
   void cancel() {
-    if (stage == _Stage.summary || stage == _Stage.password) {
+    if (stage == _Stage.summary ||
+        stage == _Stage.password ||
+        stage == _Stage.review) {
       Core().importCancel();
     }
     Core.forgetPicked();
@@ -601,6 +673,7 @@ class _ImportDialogState extends State<ImportDialog> {
   Widget build(BuildContext context) => _Frame(
     title: switch (stage) {
       _Stage.password => 'This file has a password',
+      _Stage.review => 'Work or personal?',
       _Stage.done => 'Imported',
       _ => 'Import',
     },
@@ -614,6 +687,7 @@ class _ImportDialogState extends State<ImportDialog> {
         ),
         _Stage.password => passwordStage(context),
         _Stage.summary => summaryStage(context),
+        _Stage.review => reviewStage(context),
         _Stage.done => doneStage(context),
       },
       if (error case final error?)
@@ -655,6 +729,15 @@ class _ImportDialogState extends State<ImportDialog> {
         onPressed: to == null || (summary['items'] as num? ?? 0) == 0
             ? null
             : save,
+        child: const Text('Import'),
+      ),
+    ],
+    _Stage.review => [
+      TextButton(onPressed: cancel, child: const Text('Cancel')),
+      const SizedBox(width: 8),
+      FilledButton(
+        key: const ValueKey('import-review-go'),
+        onPressed: () => saveSorted(List<String?>.of(answers)),
         child: const Text('Import'),
       ),
     ],
@@ -836,7 +919,27 @@ class _ImportDialogState extends State<ImportDialog> {
             padding: const EdgeInsets.only(bottom: 6),
             child: Text(line, style: muted),
           ),
-        if (!personal && folders.isEmpty)
+        if (to == 'sorted' &&
+            sorting['personal'] != null &&
+            !personalHere)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: Text(
+              'Unlock ${(sorting['personal'] as Map<String, dynamic>)['email']} to bring your personal logins in too.',
+              key: const ValueKey('import-unlock-personal'),
+              style: muted,
+            ),
+          ),
+        if (sorts && sorting['ownFolder'] != true)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: Text(
+              'Your folder in $organization isn\'t ready yet. It\'s made the next time an owner or admin has PassBundle open. Try again later.',
+              key: const ValueKey('import-own-folder-not-ready'),
+              style: muted,
+            ),
+          ),
+        if (!personal && folders.isEmpty && !(sorts && sorting['ownFolder'] == true))
           Text(
             '${keepsOut ?? 'Your organization'} keeps items out of Personal, and you have no shared folder you can add to. Ask an admin for one, then import the file into it.',
             key: const ValueKey('import-nowhere'),
@@ -855,6 +958,15 @@ class _ImportDialogState extends State<ImportDialog> {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
+                    if (sorts && sorting['ownFolder'] == true)
+                      RadioListTile<String>(
+                        key: const ValueKey('import-to-sorted'),
+                        value: 'sorted',
+                        title: const Text('Work and personal'),
+                        subtitle: Text(
+                          'Work logins go to My items in $organization, personal ones to your personal account, and PassBundle asks about the rest.',
+                        ),
+                      ),
                     if (personal)
                       const RadioListTile<String>(
                         key: ValueKey('import-to-personal'),
@@ -876,18 +988,90 @@ class _ImportDialogState extends State<ImportDialog> {
     );
   }
 
-  Widget doneStage(BuildContext context) {
+  /// The review: each item nothing said was work or personal, pre-sorted,
+  /// with Work, Personal (when there's a personal account to put it in),
+  /// and Skip, and one Import for all of them.
+  Widget reviewStage(BuildContext context) {
     final muted = TextStyle(color: context.colors.muted, height: 1.35);
-    final plain = summary['protected'] != true;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
         Text(
-          '${_items(added)} came in.',
-          key: const ValueKey('import-done'),
+          'PassBundle couldn\'t tell where these go. Check each one, then choose Import.',
           style: muted,
         ),
+        const SizedBox(height: 12),
+        for (var i = 0; i < review.length; i++)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(review[i]['site'] as String? ?? ''),
+                Text(review[i]['username'] as String? ?? '', style: muted),
+                const SizedBox(height: 6),
+                SegmentedButton<String>(
+                  key: ValueKey('import-review-$i'),
+                  showSelectedIcon: false,
+                  segments: [
+                    const ButtonSegment(value: 'work', label: Text('Work')),
+                    if (personalHere)
+                      const ButtonSegment(
+                        value: 'personal',
+                        label: Text('Personal'),
+                      ),
+                    const ButtonSegment(value: 'skip', label: Text('Skip')),
+                  ],
+                  selected: {answers[i]},
+                  onSelectionChanged: (chosen) =>
+                      setState(() => answers[i] = chosen.first),
+                ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+
+  /// A sorted import's last screen, in the design's words.
+  List<String> sortedLines(Map<String, dynamic> done) {
+    String plural(int n, String one, String many) => n == 1 ? one : many;
+    int n(String key) => (done[key] as num? ?? 0).toInt();
+    final email = done['personalEmail'] as String?;
+    return [
+      if (n('toWork') > 0) '${n('toWork')} went to My items in $organization.',
+      if (n('toPersonal') > 0)
+        '${n('toPersonal')} went to your personal account${email == null ? '' : ' ($email)'}.',
+      if (n('notImported') > 0)
+        '${n('notImported')} personal ${plural(n('notImported'), 'login wasn\'t', 'logins weren\'t')} imported. ${plural(n('notImported'), 'It\'s', 'They\'re')} still in the file. To bring them in, sign in to your personal account in the PassBundle app or the browser extension and import again.',
+      if (n('skipped') > 0)
+        '${n('skipped')} ${plural(n('skipped'), 'was', 'were')} skipped.',
+      if (n('weak') > 0 || n('reused') > 0)
+        '${n('weak')} ${plural(n('weak'), 'has a weak password', 'have weak passwords')} and ${n('reused')} ${plural(n('reused'), 'is', 'are')} reused. Health lists them.',
+    ];
+  }
+
+  Widget doneStage(BuildContext context) {
+    final muted = TextStyle(color: context.colors.muted, height: 1.35);
+    final plain = summary['protected'] != true;
+    final done = sorted;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (done == null)
+          Text(
+            '${_items(added)} came in.',
+            key: const ValueKey('import-done'),
+            style: muted,
+          )
+        else
+          for (final line in sortedLines(done))
+            Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: Text(line, style: muted),
+            ),
         if (plain) ...[
           const SizedBox(height: 8),
           Text(

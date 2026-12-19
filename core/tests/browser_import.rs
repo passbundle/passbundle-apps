@@ -24,6 +24,7 @@ use passbundle_core::app::App;
 use passbundle_core::browser_import::{Outcome, Rule, TurnOff, Why};
 use passbundle_core::crypto::{EncString, SymmetricKey};
 use passbundle_core::error::Error;
+use passbundle_core::import_sort::Place;
 use passbundle_core::secrets::{MemorySecretStore, SecretStore};
 use passbundle_core::store::{Settings, Store};
 use serde_json::{json, Value};
@@ -32,6 +33,10 @@ use zeroize::Zeroizing;
 #[path = "support/losing_proxy.rs"]
 mod losing_proxy;
 use losing_proxy::{Lose, LosingProxy};
+
+#[path = "support/personal.rs"]
+mod personal;
+use personal::{under_personal_email, PERSONAL_EMAIL};
 
 fn vectors() -> Value {
     serde_json::from_str(include_str!("vectors/core-v1.json")).unwrap()
@@ -44,12 +49,26 @@ type Sent = Arc<Mutex<Vec<(String, String, String)>>>;
 /// imports kept in its sync (as the server keeps them), and the sync, which
 /// starts as the vectors' sample vault with `policies`.
 fn stand_in(policies: Value) -> (String, Sent) {
+    let mut sync = vectors()["sync"].clone();
+    sync["policies"] = policies;
+    stand_in_with(sync)
+}
+
+/// The stand-in, with this sync to start. It also keeps an import into an
+/// organization's shared folder (in it, as the server does), and marks
+/// items sorted (meta repo DESIGN.md, "Work and personal", "Fixing a
+/// sort"), answering with the ids it was given.
+fn stand_in_with(sync: Value) -> (String, Sent) {
+    stand_in_numbered(sync, 0)
+}
+
+/// `stand_in_with`, whose new ids start with `n` (0 for the usual ones), so
+/// two stand-ins' ids never look alike.
+fn stand_in_numbered(mut sync: Value, n: u32) -> (String, Sent) {
     let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
     let url = format!("http://{}", server.server_addr().to_ip().unwrap());
     let sent: Sent = Arc::default();
     let log = sent.clone();
-    let mut sync = vectors()["sync"].clone();
-    sync["policies"] = policies;
     std::thread::spawn(move || {
         let mut made = 0;
         for mut request in server.incoming_requests() {
@@ -72,7 +91,7 @@ fn stand_in(policies: Value) -> (String, Sent) {
                 made += 1;
                 let name: Value = serde_json::from_str(&body).unwrap();
                 let folder = json!({
-                    "id": format!("f0000000-0000-4000-8000-{made:012}"),
+                    "id": format!("f{n:07}-0000-4000-8000-{made:012}"),
                     "name": name["name"],
                     "object": "folder",
                     "revisionDate": "2026-11-09T10:00:00.000Z",
@@ -90,7 +109,7 @@ fn stand_in(policies: Value) -> (String, Sent) {
                 for (i, cipher) in import["ciphers"].as_array().unwrap().iter().enumerate() {
                     made += 1;
                     let mut kept = cipher.clone();
-                    kept["id"] = format!("c0000000-0000-4000-8000-{made:012}").into();
+                    kept["id"] = format!("c{n:07}-0000-4000-8000-{made:012}").into();
                     kept["object"] = "cipherDetails".into();
                     kept["edit"] = true.into();
                     kept["viewPassword"] = true.into();
@@ -102,6 +121,27 @@ fn stand_in(policies: Value) -> (String, Sent) {
                     sync["ciphers"].as_array_mut().unwrap().push(kept);
                 }
                 String::new()
+            } else if let Some(org) =
+                path.strip_prefix("/api/ciphers/import-organization?organizationId=")
+            {
+                let import: Value = serde_json::from_str(&body).unwrap();
+                let collection = import["collections"][0]["id"].clone();
+                for cipher in import["ciphers"].as_array().unwrap() {
+                    made += 1;
+                    let mut kept = cipher.clone();
+                    kept["id"] = format!("c{n:07}-0000-4000-8000-{made:012}").into();
+                    kept["organizationId"] = org.into();
+                    kept["collectionIds"] = json!([collection]);
+                    kept["object"] = "cipherDetails".into();
+                    kept["edit"] = true.into();
+                    kept["viewPassword"] = true.into();
+                    kept["revisionDate"] = "2026-11-09T10:00:00.000Z".into();
+                    sync["ciphers"].as_array_mut().unwrap().push(kept);
+                }
+                String::new()
+            } else if path == "/api/keykeeper/ciphers/sorted" {
+                let marked: Value = serde_json::from_str(&body).unwrap();
+                json!({ "marked": marked["ids"] }).to_string()
             } else if path.starts_with("/api/sync") {
                 sync.to_string()
             } else {
@@ -123,11 +163,19 @@ struct Sample {
 impl Sample {
     /// The sample vault kept here, signed in to `server`, with `policies`.
     fn new(server: &str, policies: Value) -> Sample {
+        let mut sync = vectors()["sync"].clone();
+        sync["policies"] = policies;
+        Sample::kept(server, &sync)
+    }
+
+    /// An account whose sync is `sync` kept here, signed in to `server`
+    /// with its own email.
+    fn kept(server: &str, sync: &Value) -> Sample {
         let v = vectors();
         let pre = &v["account"]["pbkdf2"]["prelogin"];
         let dir =
             std::env::temp_dir().join(format!("pb-core-import-{}", uuid::Uuid::new_v4().simple()));
-        let email = v["account"]["salt"].as_str().unwrap().to_owned();
+        let email = sync["profile"]["email"].as_str().unwrap().to_owned();
         let store = Store::new(&dir);
         store
             .save_settings(&Settings {
@@ -140,8 +188,6 @@ impl Sample {
                 device_identifier: "d".into(),
             })
             .unwrap();
-        let mut sync = v["sync"].clone();
-        sync["policies"] = policies;
         store.save_sync(&sync.to_string()).unwrap();
         let secrets = Arc::new(MemorySecretStore::default());
         assert!(secrets.keep(server, &email, "kept-refresh-token"));
@@ -920,4 +966,350 @@ fn a_locked_or_signed_out_app_reads_nothing() {
         Err(Error::SignedOut)
     ));
     assert!(read_under(&fixture.root).is_empty());
+}
+
+// Importing into a work account sorts each login first (meta repo
+// DESIGN.md, "Work and personal", "Imports sort before saving"): the
+// sample's organization, Contoso, has "Remove individual vault" on and the
+// person is a member there, with its shared folder as their own folder
+// (upstream's type 1, which the server sends without an email to its
+// member). Their work email is the sample's, so `example.test` counts as
+// the organization's domain; a personal account on the same computer, when
+// there is one, is `ana.lopez@gmail.com`.
+
+const CONTOSO: &str = "8f9a7c1e-3b2d-4e5f-9a8b-7c6d5e4f3a2b";
+const OWN_FOLDER: &str = "2c3d4e5f-6071-4829-9ab0-c1d2e3f40516";
+
+fn org_key() -> SymmetricKey {
+    SymmetricKey::from_bytes(
+        &STANDARD
+            .decode(vectors()["keys"]["organizationKey"].as_str().unwrap())
+            .unwrap(),
+    )
+    .unwrap()
+}
+
+/// The sample's sync as a member of Contoso, which keeps items out of
+/// Personal, with their own folder made (`own_folder`) or not.
+fn work_sync(own_folder: bool) -> Value {
+    let mut sync = vectors()["sync"].clone();
+    sync["policies"] = json!([{
+        "id": "p1",
+        "organizationId": CONTOSO,
+        "type": 5,
+        "enabled": true,
+        "data": null,
+    }]);
+    sync["profile"]["organizations"][0]["type"] = json!(2);
+    if own_folder {
+        sync["collections"][0]["type"] = json!(1);
+        sync["collections"][0]["defaultUserCollectionEmail"] = Value::Null;
+    }
+    sync
+}
+
+/// The sample as someone's personal account: no organization, and their
+/// personal email.
+fn personal_sync() -> Value {
+    let mut sync = vectors()["sync"].clone();
+    sync["policies"] = json!([]);
+    sync["profile"]["organizations"] = json!([]);
+    under_personal_email(&mut sync);
+    sync["collections"] = json!([]);
+    let ciphers: Vec<Value> = sync["ciphers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["organizationId"].is_null())
+        .cloned()
+        .collect();
+    sync["ciphers"] = json!(ciphers);
+    sync
+}
+
+/// Chrome's Work profile, signed in with the work email, holding a work
+/// login, a personal one, one nothing says anything about, one whose
+/// signals disagree (the organization's domain with the personal email),
+/// and the sample's own "Example Mail", already there.
+fn mixed_computer() -> Fixture {
+    let fixture = Fixture::new(Platform::this());
+    fixture.chromium(ChromiumProfile {
+        email: Some(EMAIL),
+        logins: vec![
+            Fake::new("https://crm.example.test/", EMAIL, "Vq8#nTz2!kLp5@Rw"),
+            Fake::new("https://www.netflix.example/", PERSONAL_EMAIL, "netflix1"),
+            Fake::new("https://forum.example.org/", "ana", "Hd4$wQm9!xZt7#Lb"),
+            Fake::new(
+                "https://shop.example.test/",
+                PERSONAL_EMAIL,
+                "Hd4$wQm9!xZt7#Lb",
+            ),
+            Fake::new(
+                "https://mail.example.test/inbox",
+                EMAIL,
+                "not-a-real-password-1",
+            ),
+        ],
+        ..ChromiumProfile::new(Browser::Chrome, "Profile 1", "Work")
+    });
+    fixture
+}
+
+/// Every request to `path`'s start, by body.
+fn bodies(sent: &Sent, path: &str) -> Vec<Value> {
+    sent.lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, p, _)| p.starts_with(path))
+        .map(|(_, _, body)| serde_json::from_str(body).unwrap())
+        .collect()
+}
+
+#[test]
+fn a_work_accounts_import_sorts_work_into_the_own_folder_and_counts_the_personal_ones() {
+    let (url, sent) = stand_in_with(work_sync(true));
+    let sample = Sample::kept(&url, &work_sync(true));
+    let mut app = sample.unlocked();
+    let sorting = app.import_sorting().unwrap();
+    assert_eq!(sorting.organization, "Contoso");
+    assert_eq!(sorting.own_folder.as_deref(), Some(OWN_FOLDER));
+    let fixture = mixed_computer();
+    let chosen = chosen_by_rules(&app, &fixture);
+    let review = app
+        .sort_browser_import(
+            &fixture.home,
+            &TestKeys::default(),
+            &chosen,
+            &no_passwords(),
+            None,
+        )
+        .unwrap();
+    // Read, but nothing sent yet.
+    assert!(!read_under(&fixture.root).is_empty());
+    assert!(bodies(&sent, "/api/ciphers/import").is_empty());
+    assert_eq!(
+        review
+            .iter()
+            .map(|r| (r.site.as_str(), r.username.as_str(), r.start))
+            .collect::<Vec<_>>(),
+        [
+            ("forum.example.org", "ana", Place::Skip),
+            ("shop.example.test", PERSONAL_EMAIL, Place::Work),
+        ]
+    );
+
+    // Forum left out; shop kept as Work, as it started.
+    let done = app
+        .finish_browser_import(&[Some(Place::Skip), None], None)
+        .unwrap();
+    assert_eq!(done.organization, "Contoso");
+    assert_eq!((done.to_work, done.differ), (2, 0));
+    assert_eq!(
+        (done.to_personal, done.not_imported, done.skipped),
+        (0, 1, 1)
+    );
+    assert_eq!(done.already_there, 1, "Example Mail");
+    assert_eq!(done.personal_email, None);
+    assert_eq!((done.weak, done.reused), (0, 0));
+    assert!(done.synced);
+
+    // One request into the own folder, under Contoso's key; none to Personal.
+    assert!(imports(&sent).is_empty());
+    let requests = bodies(&sent, "/api/ciphers/import-organization");
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0]["collections"][0]["id"], OWN_FOLDER);
+    let key = org_key();
+    let mut opened: Vec<(String, String)> = requests[0]["ciphers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            (
+                open(&c["login"]["uris"][0]["uri"], &key),
+                open(&c["login"]["username"], &key),
+            )
+        })
+        .collect();
+    opened.sort();
+    assert_eq!(
+        opened,
+        [
+            ("https://crm.example.test/".to_owned(), EMAIL.to_owned()),
+            (
+                "https://shop.example.test/".to_owned(),
+                PERSONAL_EMAIL.to_owned()
+            ),
+        ]
+    );
+    // Marked sorted: the two it sent, by the ids the server gave them.
+    let marks = bodies(&sent, "/api/keykeeper/ciphers/sorted");
+    assert_eq!(marks.len(), 1);
+    assert_eq!(marks[0]["ids"].as_array().unwrap().len(), 2);
+    // Nothing the person left out or that's theirs reached the server.
+    let everything = all_sent(&sent);
+    for secret in [
+        "netflix1",
+        "netflix.example",
+        "forum.example.org",
+        "Vq8#nTz2!kLp5@Rw",
+    ] {
+        assert!(!everything.contains(secret), "{secret} was sent");
+    }
+}
+
+#[test]
+fn personal_logins_go_to_the_personal_account_here_and_never_to_the_work_server() {
+    let (work_url, work_sent) = stand_in_with(work_sync(true));
+    let work = Sample::kept(&work_url, &work_sync(true));
+    let (personal_url, personal_sent) = stand_in_numbered(personal_sync(), 1);
+    let personal = Sample::kept(&personal_url, &personal_sync());
+    let mut app = work.unlocked();
+    let mut personal_app = personal.unlocked();
+    assert!(app.is_work_account_here());
+    assert!(!personal_app.is_work_account_here());
+    let side = personal_app.import_personal_side().unwrap();
+    assert_eq!(side.email, PERSONAL_EMAIL);
+    let fixture = mixed_computer();
+    let chosen = chosen_by_rules(&app, &fixture);
+    let review = app
+        .sort_browser_import(
+            &fixture.home,
+            &TestKeys::default(),
+            &chosen,
+            &no_passwords(),
+            Some(&side),
+        )
+        .unwrap();
+    assert_eq!(review.len(), 2);
+    // Forum to Personal; shop left at Work.
+    let done = app
+        .finish_browser_import(&[Some(Place::Personal), None], Some(&mut personal_app))
+        .unwrap();
+    assert_eq!((done.to_work, done.to_personal), (2, 2));
+    assert_eq!((done.not_imported, done.skipped), (0, 0));
+    assert_eq!(done.personal_email.as_deref(), Some(PERSONAL_EMAIL));
+    assert_eq!(
+        (done.weak, done.reused),
+        (1, 2),
+        "netflix1 weak; forum and shop share one"
+    );
+
+    // The personal ones went to the personal account's own server, into
+    // Personal, encrypted with its user key.
+    let key = user_key();
+    let requests = bodies(&personal_sent, "/api/ciphers/import");
+    assert_eq!(requests.len(), 1);
+    let mut sites: Vec<String> = requests[0]["ciphers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            assert!(c["organizationId"].is_null());
+            open(&c["login"]["uris"][0]["uri"], &key)
+        })
+        .collect();
+    sites.sort();
+    assert_eq!(
+        sites,
+        ["https://forum.example.org/", "https://www.netflix.example/"]
+    );
+    assert_eq!(
+        bodies(&personal_sent, "/api/keykeeper/ciphers/sorted").len(),
+        1
+    );
+    assert!(bodies(&personal_sent, "/api/ciphers/import-organization").is_empty());
+
+    // The work account's server got the work ones only, and nothing about
+    // the personal account: not its logins, not its email, not their ids.
+    let personal_ids: Vec<String> = bodies(&personal_sent, "/api/keykeeper/ciphers/sorted")[0]
+        ["ids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i.as_str().unwrap().to_owned())
+        .collect();
+    let everything = all_sent(&work_sent);
+    for secret in [
+        "netflix1",
+        "netflix.example",
+        "forum.example.org",
+        PERSONAL_EMAIL,
+    ]
+    .into_iter()
+    .chain(personal_ids.iter().map(String::as_str))
+    {
+        assert!(
+            !everything.contains(secret),
+            "{secret} reached the work server"
+        );
+    }
+    assert_eq!(
+        bodies(&work_sent, "/api/ciphers/import-organization").len(),
+        1
+    );
+}
+
+#[test]
+fn without_the_own_folder_the_import_reads_nothing_and_sends_nothing() {
+    let (url, sent) = stand_in_with(work_sync(false));
+    let sample = Sample::kept(&url, &work_sync(false));
+    let mut app = sample.unlocked();
+    assert_eq!(app.import_sorting().unwrap().own_folder, None);
+    let fixture = mixed_computer();
+    let chosen = chosen_by_rules(&app, &fixture);
+    let refused = app
+        .sort_browser_import(
+            &fixture.home,
+            &TestKeys::default(),
+            &chosen,
+            &no_passwords(),
+            None,
+        )
+        .unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .starts_with("Your folder in your organization isn't ready yet."),
+        "{refused}"
+    );
+    assert!(read_under(&fixture.root).is_empty());
+    assert!(sent.lock().unwrap().is_empty());
+    // And nothing waits to be saved.
+    assert!(app.finish_browser_import(&[], None).is_err());
+}
+
+#[test]
+fn an_account_no_policy_binds_doesnt_sort_and_a_cancelled_sort_saves_nothing() {
+    let (url, sent) = stand_in(json!([]));
+    let sample = Sample::new(&url, json!([]));
+    let mut app = sample.unlocked();
+    // The sample's own organization, where the person is its owner: exempt.
+    assert_eq!(app.import_sorting(), None);
+    let fixture = mixed_computer();
+    let chosen = chosen_by_rules(&app, &fixture);
+    assert!(app
+        .sort_browser_import(
+            &fixture.home,
+            &TestKeys::default(),
+            &chosen,
+            &no_passwords(),
+            None
+        )
+        .is_err());
+
+    let (url, sent_work) = stand_in_with(work_sync(true));
+    let work = Sample::kept(&url, &work_sync(true));
+    let mut app = work.unlocked();
+    app.sort_browser_import(
+        &fixture.home,
+        &TestKeys::default(),
+        &chosen,
+        &no_passwords(),
+        None,
+    )
+    .unwrap();
+    app.cancel_browser_import();
+    assert!(app.finish_browser_import(&[], None).is_err());
+    assert!(bodies(&sent_work, "/api/ciphers/import").is_empty());
+    assert!(sent.lock().unwrap().is_empty());
 }

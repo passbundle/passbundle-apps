@@ -9,6 +9,10 @@
 // default profile "Person 1" (signed in to nothing), "Work" (signed in with
 // the account's email), and "Home" (another account), and Firefox's default
 // profile, with a Primary Password the core made up for the test.
+//
+// In a work account (`work`), the sample's organization, Contoso, keeps
+// items out of Personal and the person is a member there, with its shared
+// folder as their own (DESIGN.md, "Work and personal"): the import sorts.
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
@@ -31,6 +35,26 @@ Future<void> _standIn(List<Object> args) async {
   final sync = jsonDecode(
     File('test/sample/sync.json').readAsStringSync(),
   ) as Map<String, dynamic>;
+  final work = args.length > 2 ? args[2] as String : '';
+  if (work.isNotEmpty) {
+    final organizations = (sync['profile'] as Map)['organizations'] as List;
+    final contoso = organizations.first as Map;
+    contoso['type'] = 2;
+    sync['policies'] = [
+      {
+        'id': 'p1',
+        'organizationId': contoso['id'],
+        'type': 5,
+        'enabled': true,
+        'data': null,
+      },
+    ];
+    if (work == 'ownFolder') {
+      final folder = (sync['collections'] as List).first as Map;
+      folder['type'] = 1;
+      folder['defaultUserCollectionEmail'] = null;
+    }
+  }
   final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
   port.send(server.port);
   var made = 0;
@@ -92,6 +116,26 @@ Future<void> _standIn(List<Object> args) async {
               : (import['folders'] as List)[folder]['id'],
         });
       }
+    } else if (path == '/api/ciphers/import-organization') {
+      final import = jsonDecode(body) as Map<String, dynamic>;
+      final organization = request.uri.queryParameters['organizationId'];
+      final collection = ((import['collections'] as List).first as Map)['id'];
+      for (final cipher
+          in (import['ciphers'] as List).cast<Map<String, dynamic>>()) {
+        made++;
+        (sync['ciphers'] as List).add({
+          ...cipher,
+          'id': 'c0000000-0000-4000-8000-${'$made'.padLeft(12, '0')}',
+          'organizationId': organization,
+          'collectionIds': [collection],
+          'object': 'cipherDetails',
+          'edit': true,
+          'viewPassword': true,
+          'revisionDate': '2026-11-09T10:00:00.000Z',
+        });
+      }
+    } else if (path == '/api/keykeeper/ciphers/sorted') {
+      response.write(jsonEncode({'marked': (jsonDecode(body) as Map)['ids']}));
     } else {
       response.statusCode = 404;
     }
@@ -101,13 +145,23 @@ Future<void> _standIn(List<Object> args) async {
 
 /// Signs in to the stand-in with the sample vault's email and master
 /// password; answers what it was sent so far, as one text.
-Future<String Function()> signIn(WidgetTester tester) async {
+///
+/// [work] makes it a work account: "member" (no own folder yet) or
+/// "ownFolder".
+Future<String Function()> signIn(
+  WidgetTester tester, {
+  String work = '',
+}) async {
   final log = File(
     '${Directory.systemTemp.createTempSync('pb-browser-import-').path}/sent.txt',
   );
   final (standIn, port) = (await tester.runAsync(() async {
     final ports = ReceivePort();
-    final standIn = await Isolate.spawn(_standIn, [ports.sendPort, log.path]);
+    final standIn = await Isolate.spawn(_standIn, [
+      ports.sendPort,
+      log.path,
+      work,
+    ]);
     return (standIn, await ports.first as int);
   }))!;
   addTearDown(standIn.kill);
@@ -145,6 +199,8 @@ void main() {
   });
   tearDown(() {
     Core().testBrowsers('');
+    // What this test read isn't the next one's.
+    Core().testBrowsersRead();
     Directory(root).deleteSync(recursive: true);
   });
 
@@ -325,6 +381,113 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Export from Microsoft Edge'), findsOneWidget);
       expect(find.byKey(const ValueKey('import-choose-file')), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'in a work account it sorts: work logins to My items, the rest on one review, and the last screen says where each went',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 1080);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      openEmpty();
+      final core = Core();
+      core.testBrowsers(root, platform: 'linux', email: email);
+      final sent = await signIn(tester, work: 'ownFolder');
+      await pumpUntil(tester, find.text('Import from your browsers'));
+      await pumpUntil(tester, find.text('Not now'));
+      // Chrome's Work profile and its default, not Firefox's.
+      await tester.tap(find.text('Person 1'));
+      await tester.tap(find.text('Default'));
+      await tester.pump();
+      expect(checked(tester, 'Person 1'), isTrue);
+      expect(checked(tester, 'Default'), isFalse);
+      await tester.tap(find.widgetWithText(FilledButton, 'Import'));
+
+      // The forum login: nothing says which, so it's asked about,
+      // starting at Skip; with no personal account here, there's no
+      // Personal to choose. Nothing is saved yet.
+      await pumpUntil(tester, find.text('Work or personal?'));
+      expect(
+        find.text(
+          'PassBundle couldn\'t tell where these go. Check each one, then choose Import.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('forum.example.org'), findsOneWidget);
+      expect(find.text('someone'), findsOneWidget);
+      final choices = find.byType(SegmentedButton<String>);
+      expect(
+        find.descendant(of: choices, matching: find.text('Personal')),
+        findsNothing,
+      );
+      expect(
+        tester
+            .widget<SegmentedButton<String>>(
+              find.byType(SegmentedButton<String>),
+            )
+            .selected,
+        {'skip'},
+      );
+      expect(sent(), isNot(contains('/api/ciphers/import')));
+      await tester.tap(
+        find.descendant(of: choices, matching: find.text('Work')),
+      );
+      await tester.pump();
+      await tester.tap(find.widgetWithText(FilledButton, 'Import'));
+
+      await pumpUntil(tester, find.text('Imported from your browsers'));
+      // Chrome's mail login (another password than the vault's "Example
+      // Mail"), crm, intranet, and the forum, all in the own folder.
+      expect(find.text('4 went to My items in Contoso.'), findsOneWidget);
+      expect(
+        find.text(
+          '1 differs from a login you already have: compare them in My items.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.textContaining('went to your personal account'), findsNothing);
+      expect(find.textContaining('weren\'t imported'), findsNothing);
+
+      // Into the organization, under its key; nothing to Personal; marked
+      // sorted; nothing as it was.
+      final everything = sent();
+      expect(everything, contains('POST /api/ciphers/import-organization'));
+      expect(everything, isNot(contains('POST /api/ciphers/import {')));
+      expect(everything, contains('POST /api/keykeeper/ciphers/sorted'));
+      for (final plain in [
+        'work-mail-password-2',
+        'work-crm-password-3',
+        'person-one-password-1',
+        'forum-password-7',
+        'forum.example.org',
+      ]) {
+        expect(everything, isNot(contains(plain)), reason: plain);
+      }
+    },
+  );
+
+  testWidgets(
+    'in a work account whose own folder isn\'t made yet, it says so and reads nothing',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 1080);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      openEmpty();
+      final core = Core();
+      core.testBrowsers(root, platform: 'linux', email: email);
+      await signIn(tester, work: 'member');
+      await pumpUntil(tester, find.text('Import from your browsers'));
+      await pumpUntil(
+        tester,
+        find.text(
+          'Your folder in Contoso isn\'t ready yet. It\'s made the next time an owner or admin has PassBundle open. Try again later.',
+        ),
+      );
+      expect(find.widgetWithText(FilledButton, 'Import'), findsNothing);
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
+      expect(core.testBrowsersRead(), isEmpty);
     },
   );
 }

@@ -49,6 +49,10 @@ mod send_files;
 pub use send_files::{send_file, MakingFileSend};
 mod sends;
 pub use sends::SavedSend;
+mod sorted_import;
+#[cfg(not(phone))]
+pub use sorted_import::SortedImported;
+pub use sorted_import::{ReviewRow, SortedFileImport, Sorting as ImportSorting};
 mod transfer;
 pub(crate) use transfer::CONFIRM_FIRST;
 pub use transfer::{Destination, Exported, ImportRead, ImportSaved, EXPORT_CONFIRMATION_LASTS};
@@ -298,6 +302,15 @@ pub struct App {
     /// say where it goes (app/transfer.rs). Forgotten, and its secrets
     /// wiped, when it's saved or given up, or the vault locks.
     pending_import: Option<crate::import::Parsed>,
+    /// A browser import into a work account, read and sorted, waiting for
+    /// the review (app/sorted_import.rs). Forgotten, and its secrets wiped,
+    /// when it's saved or given up, or the vault locks.
+    #[cfg(not(phone))]
+    pending_sort: Option<sorted_import::PendingSort>,
+    /// The file read last, sorted for a work account (app/sorted_import.rs):
+    /// what goes where, and the personal account's part until it's saved.
+    /// Forgotten with the file, and when the vault locks.
+    pending_file_sort: Option<sorted_import::FileSort>,
     /// This unlock (or sign-in) had its try at account recovery
     /// (app/recovery.rs): one per unlock, whatever happened. Forgotten when
     /// the vault locks, and at each sign-in.
@@ -312,7 +325,7 @@ pub struct App {
 /// Importing from the browsers, when an organization keeps items out of
 /// Personal (upstream's personal ownership policy), as the guided import says it.
 #[cfg(not(phone))]
-const KEEPS_ITEMS_OUT: &str = "your organization keeps items out of Personal, so PassBundle can't import your browsers' passwords there. Ask an admin for a shared folder you can add to, then export from your browser and choose Import to bring that file into the shared folder";
+const KEEPS_ITEMS_OUT: &str = "your organization keeps items out of Personal, so PassBundle sorts your browsers' passwords into your folder in it and your personal account first. Import from browsers again to sort them";
 
 /// How long a list that autofill or a passkey showed, having unlocked the
 /// vault with "Immediately" chosen, waits to be picked from (`App::offered`).
@@ -453,6 +466,9 @@ impl App {
             opened_with_pin: false,
             export_confirmed: None,
             pending_import: None,
+            #[cfg(not(phone))]
+            pending_sort: None,
+            pending_file_sort: None,
             recovery_tried: false,
             activity_tried: None,
             activity_sending: None,
@@ -560,6 +576,41 @@ impl App {
 
     pub fn vault(&self) -> Option<&Vault> {
         self.vault.as_ref()
+    }
+
+    /// The sync kept on this device, as the server sent it: what a locked
+    /// account still says in the clear (save_nudge.rs, `Sides::kept`).
+    pub(crate) fn kept_sync(&self) -> Option<String> {
+        self.store.sync()
+    }
+
+    /// The notice that this work account's contents are the company's, the
+    /// first time it unlocks after joining an organization with "Remove
+    /// individual vault" on (company_notice.rs): once per organization on
+    /// this device. None once each is shown, or while it's locked.
+    pub fn company_notice(&self) -> Option<crate::company_notice::Notice> {
+        let vault = self.vault.as_ref()?;
+        let shown = self.store.company_notices_shown();
+        crate::company_notice::notice(vault, &shown)
+    }
+
+    /// "OK" on that notice: remembered for this account and organization
+    /// on this device, and never shown again for it.
+    pub fn company_notice_shown(&mut self, organization_id: &str) -> Result<()> {
+        let mut shown = self.store.company_notices_shown();
+        if !shown.iter().any(|o| o == organization_id) {
+            shown.push(organization_id.to_owned());
+        }
+        self.store.save_company_notices_shown(&shown)
+    }
+
+    /// This account's server and session, for a call another module makes
+    /// (sort_fix.rs). None while it's signed out or has no session.
+    pub(crate) fn connection(&mut self) -> Option<(&Server, &mut Session)> {
+        match (&self.server, self.session.as_mut()) {
+            (Some(server), Some(session)) => Some((server, session)),
+            _ => None,
+        }
     }
 
     /// Makes an account on the server (docs/core.md, "Making an account"),
@@ -1908,6 +1959,11 @@ impl App {
         self.opened_with_pin = false;
         self.export_confirmed = None;
         self.pending_import = None;
+        #[cfg(not(phone))]
+        {
+            self.pending_sort = None;
+        }
+        self.pending_file_sort = None;
         self.recovery_tried = false;
         self.activity_tried = None;
     }
@@ -2611,7 +2667,7 @@ impl App {
         chosen: &[String],
         primary_passwords: &std::collections::HashMap<String, Zeroizing<String>>,
     ) -> Result<crate::browser_import::Imported> {
-        use crate::browser_import::{self as import, Organizations, BATCH};
+        use crate::browser_import::{self as import, Organizations};
         if self.vault.is_none() || self.server.is_none() || self.session.is_none() {
             return Err(Error::SignedOut);
         }
@@ -2630,73 +2686,19 @@ impl App {
         }
         self.sync()?;
         let gathered = import::gather(home, keys, chosen, primary_passwords);
-        let vault = self.vault.as_ref().ok_or(Error::SignedOut)?;
-        let plan = import::plan(vault, gathered.logins);
-        let check_browsers = plan.check_browsers();
-        let check_folders: Vec<String> = check_browsers
-            .iter()
-            .map(|b| import::check_folder(*b))
-            .collect();
-        let mut kept: Vec<Option<String>> = check_folders
-            .iter()
-            .map(|name| {
-                vault
-                    .folders
-                    .iter()
-                    .find(|(_, n)| *n == name)
-                    .map(|(id, _)| id.clone())
-            })
-            .collect();
-        let names: Vec<String> = check_folders
-            .iter()
-            .map(|n| vault.user_key().encrypt_str(n).to_string())
-            .collect();
-        let ciphers = plan
-            .new
-            .iter()
-            .map(|new| vault.encrypt_item(&new.draft, None))
-            .collect::<Result<Vec<_>>>()?;
-        let (Some(server), Some(session)) = (&self.server, self.session.as_mut()) else {
-            return Err(Error::SignedOut);
-        };
-        // The folders first, so every request puts its items in the same ones.
-        for (id, name) in kept.iter_mut().zip(&names) {
-            if id.is_none() && !ciphers.is_empty() {
-                *id = Some(server.create_folder(session, name)?);
-            }
-        }
-        let folders: Vec<(Option<String>, String)> = kept.into_iter().zip(names).collect();
-        let mut sent = Ok(());
-        for (n, batch) in ciphers.chunks(BATCH).enumerate() {
-            let first = n * BATCH;
-            let folder_of: Vec<(usize, usize)> = plan.new[first..first + batch.len()]
-                .iter()
-                .enumerate()
-                .filter(|(_, new)| new.to_check)
-                .filter_map(|(i, new)| {
-                    check_browsers
-                        .iter()
-                        .position(|b| *b == new.browser)
-                        .map(|folder| (i, folder))
-                })
-                .collect();
-            sent = server.import_items(session, batch, &folders, &folder_of);
-            if sent.is_err() {
-                break;
-            }
-        }
-        let synced = self.sync().is_ok();
-        sent?;
+        // Saved as an import into Personal saves it (app/sorted_import.rs),
+        // and not marked sorted: nothing sorted it.
+        let (saved, _) = self.send_browser_logins(gathered.logins)?;
         Ok(import::Imported {
             profiles: gathered.profiles,
-            added: plan.new.len(),
-            to_check: plan.to_check(),
-            already_there: plan.already_there,
+            added: saved.added,
+            to_check: saved.to_check,
+            already_there: saved.already_there,
             empty: gathered.empty,
             never_save: gathered.never_save,
             unreadable: gathered.unreadable,
-            check_folders,
-            synced,
+            check_folders: saved.check_folders,
+            synced: saved.synced,
         })
     }
 
@@ -3020,8 +3022,10 @@ impl App {
     /// organization keeps items out of Personal (`Vault::keeps_items_out`;
     /// the server would refuse it there). Then only a shared folder the
     /// person may add items to, as an import has them
-    /// (`import_shared_folders`), starting in the first where they may also
-    /// edit items and see passwords, before any other.
+    /// (`import_shared_folders`), starting in the person's own folder where
+    /// the organization made them one (the meta repo's DESIGN.md, "Work and
+    /// personal", "Each member's own folder"), otherwise in the first where
+    /// they may also edit items and see passwords, before any other.
     ///
     /// Why those first: a passkey in a folder that hides passwords still
     /// signs in (it's used and never shown, as a hidden password still
@@ -3048,9 +3052,11 @@ impl App {
                 .get(id)
                 .is_some_and(|g| g.edit && g.see_passwords)
         };
+        let own = |id: &str| vault.own_folders.values().any(|f| f == id);
         let start = shared
             .iter()
-            .find(|(_, folder)| replaceable(folder))
+            .find(|(_, folder)| own(folder))
+            .or_else(|| shared.iter().find(|(_, folder)| replaceable(folder)))
             .or_else(|| shared.first())
             .cloned();
         NewItemPlaces {

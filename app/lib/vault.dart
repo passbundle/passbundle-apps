@@ -33,6 +33,7 @@ import 'attaching.dart';
 import 'autofill_offer.dart';
 import 'browser_import.dart';
 import 'closed_reminders.dart';
+import 'company_notice.dart';
 import 'core.dart';
 import 'editor.dart';
 import 'generator.dart';
@@ -386,6 +387,12 @@ class VaultScreenState extends State<VaultScreen> {
       // A sign-in to save opens the editor; the offer waits for another time.
       final saving = widget.start?.save != null || await saveOffered();
       if (!mounted) return;
+      // The first unlock after joining a work account's organization: what
+      // its admins can see, said once, with OK (company_notice.dart).
+      if (!saving && !widget.local) {
+        await showCompanyNotice(context, widget.core);
+        if (!mounted) return;
+      }
       if (!saving && offer) {
         final method = await offerBiometricUnlock(context);
         if (!mounted) return;
@@ -720,6 +727,13 @@ class VaultScreenState extends State<VaultScreen> {
     });
     // The search is every account's there, and this one's elsewhere.
     if (searchesChange && query.isNotEmpty) reload();
+  }
+
+  /// At the top of the person's own folder in a work account: what its
+  /// organization's admins can see (company_notice.dart).
+  String? get companyLine {
+    if (filter != Filter.collection) return null;
+    return places.collection(filterId)?['companyLine'] as String?;
   }
 
   /// Over Health's list on a computer: its reports, and who sees how many of
@@ -1142,6 +1156,17 @@ class VaultScreenState extends State<VaultScreen> {
         widget.core.item(editId)?['keptOutBy'] != null;
     final id = keptOut ? null : editId;
     if (id == null && nowhereToAdd()) return;
+    // A new login Android's autofill offered to save: the nudge to the
+    // other account, where it looks like that one's (core/src/save_nudge.rs;
+    // DESIGN.md, "Work and personal", "Nudges both ways").
+    final kind = prefill?['kind'] as String?;
+    final nudge =
+        prefill != null && id == null && (kind == null || kind == 'login')
+        ? widget.core.saveNudge(prefill['username'] as String?, [
+            if (prefill['uri'] case final String uri) uri,
+          ])
+        : null;
+    var elsewhere = false;
     final wide = isWide(context);
     // An item that asks for the master password gets it before its editor
     // opens, so the editor shows its secrets, not blanks (Android's "Save
@@ -1165,8 +1190,18 @@ class VaultScreenState extends State<VaultScreen> {
       choice: choice,
       place: id == null ? placeShown : null,
       asDialog: wide,
+      nudge: nudge,
+      onElsewhere: () => elsewhere = true,
     );
-    if (saved == null || !mounted) return;
+    if (!mounted) return;
+    // "Save in Work" (or Personal): the other account's editor, filled in,
+    // after its unlock if it's locked (main.dart, `openIn`).
+    if (elsewhere && nudge != null && prefill != null) {
+      final save = Map<String, dynamic>.from(prefill)..remove('id');
+      widget.onOpenIn?.call(nudge['account'] as String, VaultStart(save: save));
+      return;
+    }
+    if (saved == null) return;
     reload();
     setState(() => selected = saved.id.isEmpty ? selected : saved.id);
     // Saved either way; without the sync after it, the rest of the vault
@@ -1345,6 +1380,51 @@ class VaultScreenState extends State<VaultScreen> {
     return true;
   }
 
+  /// The move "All accounts" offers for a login an import sorted, in the
+  /// last 7 days (core/src/sort_fix.rs): only there, the one place that
+  /// shows both accounts.
+  Map<String, dynamic>? sortFixOf(String id) =>
+      filter == Filter.everyAccount && !widget.local
+      ? widget.core.sortFix(id)
+      : null;
+
+  /// "Move to Personal" or "Move to Work" (DESIGN.md, "Work and personal",
+  /// "Fixing a sort"): its question first, then the move, which ends with
+  /// the login in the other account and none here. With [pop], the item's
+  /// own page (a phone's) closes after.
+  Future<void> moveSorted(String id, {bool pop = false}) async {
+    final fix = sortFixOf(id);
+    if (fix == null) return;
+    final sure = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        key: const ValueKey('move-sorted-question'),
+        content: Text(fix['question'] as String? ?? ''),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Move'),
+          ),
+        ],
+      ),
+    );
+    if (sure != true || !mounted) return;
+    final answer = await whileBusy(() => Core.moveSorted(id));
+    if (!mounted) return;
+    if (!answer.ok) {
+      showMessage(context, answer.error ?? 'Couldn\'t move it.');
+      return;
+    }
+    if (pop) Navigator.of(context).pop();
+    setState(() => selected = null);
+    reload();
+    showMessage(context, fix['done'] as String? ?? '');
+  }
+
   /// Restores an item from the trash, back where it was (an archived one to
   /// Archive): true if it went. The trash's own call, for one item.
   Future<bool> restore(String id, String name) =>
@@ -1493,6 +1573,8 @@ class VaultScreenState extends State<VaultScreen> {
         atRisk: atRisk(health[id]),
         onEdit: () => edit(id),
         onSaveAsTemplate: () => saveAsTemplate(id),
+        sortFix: sortFixOf(id),
+        onMoveSorted: () => moveSorted(id, pop: true),
         onChanged: reload,
         onTrash: (name) async {
           if (await trash(id, name) && mounted) Navigator.of(context).pop();
@@ -1645,6 +1727,8 @@ class VaultScreenState extends State<VaultScreen> {
             atRisk: atRisk(health[selected]),
             onEdit: () => edit(selected),
             onSaveAsTemplate: () => saveAsTemplate(selected!),
+            sortFix: sortFixOf(selected!),
+            onMoveSorted: () => moveSorted(selected!),
             onChanged: reload,
             onTrash: (name) => trash(selected!, name),
             onArchive: (name, on) => archive(selected!, name, on),
@@ -1709,7 +1793,10 @@ class VaultScreenState extends State<VaultScreen> {
                         filter == Filter.health &&
                             (health.isNotEmpty || seenBy.isNotEmpty)
                         ? healthHeader
-                        : null,
+                        : switch (companyLine) {
+                            final line? => CompanyLine(line),
+                            null => null,
+                          },
                     badges: !const {
                       Filter.folder,
                       Filter.noFolder,
@@ -2098,6 +2185,12 @@ class VaultScreenState extends State<VaultScreen> {
           SliverPadding(
             padding: const EdgeInsets.fromLTRB(20, 8, 20, 4),
             sliver: SliverToBoxAdapter(child: SeenByLine(seenBy)),
+          ),
+        // The person's own folder in a work account: what its admins see.
+        if (companyLine case final line?)
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(20, 8, 20, 4),
+            sliver: SliverToBoxAdapter(child: CompanyLine(line)),
           ),
         if (inside.isNotEmpty) ...[
           const SliverToBoxAdapter(child: SizedBox(height: 8)),
@@ -3399,7 +3492,8 @@ class ItemList extends StatefulWidget {
   final Widget? emptyState;
 
   /// Over the rows, under the title: Health's reports, and who sees how many
-  /// of the person's own passwords are weak, reused, or exposed.
+  /// of the person's own passwords are weak, reused, or exposed; or on the
+  /// person's own folder in a work account, what its admins can see.
   final Widget? header;
 
   /// What the list shows: All items, a kind, a folder.
@@ -4133,6 +4227,8 @@ class ItemPane extends StatefulWidget {
     this.onDeleteForever,
     this.onChanged,
     this.onSaveAsTemplate,
+    this.sortFix,
+    this.onMoveSorted,
     this.server,
     this.phone = false,
     this.atRisk = false,
@@ -4145,6 +4241,12 @@ class ItemPane extends StatefulWidget {
 
   /// "Save as template", on a login or a note that isn't a template itself.
   final VoidCallback? onSaveAsTemplate;
+
+  /// In "All accounts", for a login an import sorted in the last 7 days:
+  /// the move to the other account it offers (core/src/sort_fix.rs), and
+  /// what makes it ([onMoveSorted] asks first).
+  final Map<String, dynamic>? sortFix;
+  final VoidCallback? onMoveSorted;
 
   /// Health has something to fix with its password (a weak or reused one,
   /// or a website without https): "Change password" opens the site's page.
@@ -4683,6 +4785,20 @@ class _ItemPaneState extends State<ItemPane> {
       Padding(
         padding: const EdgeInsets.symmetric(horizontal: 4),
         child: webVaultButton(),
+      ),
+    // "Move to Personal" or "Move to Work": a login an import sorted, for 7
+    // days after it (DESIGN.md, "Work and personal", "Fixing a sort").
+    if ((widget.sortFix, widget.onMoveSorted) case (
+      final fix?,
+      final move?,
+    ))
+      Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 4),
+        child: TextButton(
+          key: const ValueKey('move-sorted'),
+          onPressed: move,
+          child: Text(fix['menu'] as String? ?? ''),
+        ),
       ),
     // A new template from a login or a note: its fields' labels and kinds.
     if (widget.onSaveAsTemplate case final saveAsTemplate?
