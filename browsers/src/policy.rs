@@ -211,7 +211,9 @@ mod os {
     }
 }
 
-#[cfg(test)]
+// Both read this computer's own policies, which Linux keeps in files: those
+// are tested in src/tests.rs.
+#[cfg(all(test, any(windows, target_os = "macos")))]
 mod tests {
     use super::*;
 
