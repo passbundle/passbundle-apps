@@ -15,7 +15,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:passbundle/last_used.dart';
 import 'package:passbundle/main.dart';
-import 'package:passbundle/vault.dart' show ItemRow;
+import 'package:passbundle/vault.dart' show ItemRow, PhoneItemRow;
 
 import 'launch_fixes_test.dart' show computer, phone, setSize;
 import 'own_health_test.dart' show inMenu, wide;
@@ -51,9 +51,9 @@ void keepDays(
   Map<String, String> items = const {},
 }) {
   final folders = Directory('$dir/accounts').listSync().whereType<Directory>();
-  final settings =
-      jsonDecode(File('test/sample/settings.json').readAsStringSync())
-          as Map<String, dynamic>;
+  final settings = jsonDecode(
+    File('test/sample/settings.json').readAsStringSync(),
+  ) as Map<String, dynamic>;
   File('${folders.single.path}/last-used.json').writeAsStringSync(
     jsonEncode({
       'account': '${settings['server']}\n${settings['email']}',
@@ -98,8 +98,11 @@ Future<void> unlockWith(
   await pumpUntil(tester, find.textContaining('Sign in again to get changes'));
 }
 
-/// Whether Health's list has a login, by name.
+/// Whether Health's list has a login, by name, on a computer.
 Finder row(String name) => find.widgetWithText(ItemRow, name);
+
+/// The same on a phone, whose rows are its own.
+Finder phoneRow(String name) => find.widgetWithText(PhoneItemRow, name);
 
 void main() {
   setUpAll(loadFonts);
@@ -138,9 +141,18 @@ void main() {
     final lastUsed = {
       'since': '2026-12-05',
       'spans': {
-        '30': {'full': false, 'heading': 'Not used since December 5, 2026 (12 days)'},
-        '90': {'full': false, 'heading': 'Not used since December 5, 2026 (12 days)'},
-        '180': {'full': false, 'heading': 'Not used since December 5, 2026 (12 days)'},
+        '30': {
+          'full': false,
+          'heading': 'Not used since December 5, 2026 (12 days)',
+        },
+        '90': {
+          'full': false,
+          'heading': 'Not used since December 5, 2026 (12 days)',
+        },
+        '180': {
+          'full': false,
+          'heading': 'Not used since December 5, 2026 (12 days)',
+        },
       },
     };
     expect(
@@ -281,7 +293,9 @@ void main() {
       await tester.pumpAndSettle();
       expect(
         find.textContaining(
-          RegExp(r'^Counting started on [A-Z][a-z]+ \d{1,2}\. This list fills in after a week\.$'),
+          RegExp(
+            r'^Counting started on [A-Z][a-z]+ \d{1,2}\. This list fills in after a week\.$',
+          ),
         ),
         findsOneWidget,
       );
@@ -304,7 +318,10 @@ void main() {
     await tester.enterText(find.byType(TextField), samplePassword);
     await tester.tap(find.text('Unlock'));
     await pumpUntil(tester, find.text('Logins'));
-    await pumpUntil(tester, find.textContaining('Sign in again to get changes'));
+    await pumpUntil(
+      tester,
+      find.textContaining('Sign in again to get changes'),
+    );
     await tester.pumpAndSettle();
     final card = find.byKey(const ValueKey('health'));
     await tester.ensureVisible(card);
@@ -319,11 +336,13 @@ void main() {
     await tester.tap(find.text(report));
     await tester.pumpAndSettle();
     expect(find.text('Not used in the last 90 days'), findsOneWidget);
-    expect(row('Backup service'), findsOneWidget);
-    expect(row('Example Mail'), findsNothing);
+    expect(phoneRow('Backup service'), findsOneWidget);
+    expect(phoneRow('Example Mail'), findsNothing);
     await tester.tap(find.text('30 days'));
     await tester.pumpAndSettle();
     expect(find.text('Not used in the last 30 days'), findsOneWidget);
-    expect(row('Example Mail'), findsOneWidget);
+    expect(phoneRow('Backup service'), findsOneWidget);
+    expect(phoneRow('Example Mail'), findsOneWidget);
+    expect(phoneRow('Office Wi-Fi'), findsNothing);
   });
 }

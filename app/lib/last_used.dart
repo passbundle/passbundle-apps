@@ -41,23 +41,26 @@ bool anyNotUsed(Map<String, Map<String, dynamic>> judged) => judged.values.any(
       false,
 );
 
+/// The core's words for [span], from `pb_health`'s `lastUsed`.
+String? _words(Map<String, dynamic>? lastUsed, int span) {
+  final spans = lastUsed?['spans'] as Map?;
+  final said = spans?['$span'] as Map?;
+  return said?['heading'] as String?;
+}
+
 /// What the report says over its list for [span], as the core words it
 /// (`pb_health`'s `lastUsed`): "Not used in the last 90 days", "Not used
 /// since December 17, 2026 (12 days)", or that nothing was counted yet.
 /// Null for a local vault, which keeps no last-used days, and in counting's
 /// first week, when the empty list says it instead ([notUsedSettling]).
 String? notUsedHeading(Map<String, dynamic>? lastUsed, int span) =>
-    notUsedSettling(lastUsed, span) != null
-    ? null
-    : ((lastUsed?['spans'] as Map?)?['$span'] as Map?)?['heading'] as String?;
+    notUsedSettlingOffered(lastUsed) ? null : _words(lastUsed, span);
 
 /// In counting's first week, when the report lists nothing yet: "Counting
 /// started on December 17. This list fills in after a week.", as the core
 /// words it. Null otherwise.
 String? notUsedSettling(Map<String, dynamic>? lastUsed, int span) =>
-    lastUsed?['settling'] == true
-    ? ((lastUsed?['spans'] as Map?)?['$span'] as Map?)?['heading'] as String?
-    : null;
+    notUsedSettlingOffered(lastUsed) ? _words(lastUsed, span) : null;
 
 /// Whether the report is offered while it lists nothing: in counting's
 /// first week, so the person sees when it fills in.

@@ -755,10 +755,7 @@ class VaultScreenState extends State<VaultScreen> {
     mainAxisSize: MainAxisSize.min,
     children: [
       if (health.isNotEmpty || notUsedOffered) healthReportsBar,
-      if (report == 'notUsed') ...[
-        const SizedBox(height: 12),
-        notUsedHeader,
-      ],
+      if (report == 'notUsed') ...[const SizedBox(height: 12), notUsedHeader],
       if ((health.isNotEmpty || notUsedOffered) && seenBy.isNotEmpty)
         const SizedBox(height: 10),
       if (seenBy.isNotEmpty) SeenByLine(seenBy),
