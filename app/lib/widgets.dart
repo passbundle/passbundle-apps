@@ -523,14 +523,65 @@ class Centered extends StatelessWidget {
         ),
       ),
     );
-    // On a computer, under the strip along the window's top
-    // (window_chrome.dart); a phone's stays as it is.
-    return Scaffold(body: isPhone ? page : SafeArea(child: page));
+    // Under what's along the top: a computer's window strip
+    // (window_chrome.dart), or a phone's clock and camera, which a page that
+    // the keyboard pushes up, or one that's longer than the screen, would
+    // otherwise slide under.
+    return _Typing(
+      // Asked for here, above the Scaffold, which takes the keyboard's room
+      // out of what its body is told.
+      keyboard: isPhone && MediaQuery.viewInsetsOf(context).bottom > 0,
+      child: Scaffold(body: SafeArea(child: page)),
+    );
   }
 }
 
-/// The logo, the screen's title, and under it what it's about (an email),
-/// with [detail] smaller under that (its server).
+/// Whether a phone's keyboard is up over a [Centered] page. Only a change of
+/// that rebuilds what asks, not each step of the keyboard sliding in.
+class _Typing extends InheritedWidget {
+  const _Typing({required this.keyboard, required super.child});
+
+  final bool keyboard;
+
+  static bool of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_Typing>()?.keyboard ?? false;
+
+  @override
+  bool updateShouldNotify(_Typing old) => old.keyboard != keyboard;
+}
+
+/// The logo at the top of a [heading], and the space under it. It fades out
+/// while a phone's keyboard is up, so the title and the fields have the room,
+/// and comes back when the keyboard goes.
+class _HeadingLogo extends StatelessWidget {
+  const _HeadingLogo();
+
+  @override
+  Widget build(BuildContext context) {
+    const logo = Padding(
+      padding: EdgeInsets.only(bottom: 28),
+      child: Center(child: Wordmark(size: 44)),
+    );
+    final typing = _Typing.of(context);
+    // With animations off (iOS's Reduce Motion), there or not, at once.
+    if (MediaQuery.disableAnimationsOf(context)) {
+      return typing ? const SizedBox.shrink() : logo;
+    }
+    return AnimatedCrossFade(
+      duration: const Duration(milliseconds: 200),
+      sizeCurve: Curves.easeOut,
+      crossFadeState: typing
+          ? CrossFadeState.showSecond
+          : CrossFadeState.showFirst,
+      firstChild: logo,
+      secondChild: const SizedBox(width: double.infinity),
+    );
+  }
+}
+
+/// The logo (away while a phone's keyboard is up), the screen's title, and
+/// under it what it's about (an email), with [detail] smaller under that (its
+/// server).
 Widget heading(
   BuildContext context,
   String title,
@@ -538,8 +589,7 @@ Widget heading(
   String? detail,
 }) => Column(
   children: [
-    const Center(child: Wordmark(size: 44)),
-    const SizedBox(height: 28),
+    const _HeadingLogo(),
     Text(
       title,
       textAlign: TextAlign.center,
