@@ -261,6 +261,10 @@ class _SignInScreenState extends State<SignInScreen> {
   bool working = false;
   bool hidden = true;
 
+  /// What's wrong with the email, under it: single sign-on or signing in
+  /// with a device asked for without one.
+  String? emailError;
+
   /// How strong the new master password is, as it's typed (making an
   /// account): the core's `score` and `word`, or null with nothing typed.
   Map<String, dynamic>? strength;
