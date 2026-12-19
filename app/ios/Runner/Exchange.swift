@@ -71,22 +71,23 @@ final class Exchange {
     guard open["ok"] as? Bool == true else { return open }
     guard let token else { return Self.refused(Self.gone) }
     self.token = nil
-    guard let items = try? await source.document(for: token) else { return Self.refused(Self.gone) }
-    let document = HandedOver(items)
-    guard document.count > 0 else { return Self.refused(Self.gone) }
+    // Straight into what wipes it: a name for it here would keep the bytes.
+    guard let document = try? await HandedOver(source.document(for: token)), document.count > 0 else {
+      return Self.refused(Self.gone)
+    }
     return await Self.core(account, document)
   }
 
   static let gone = "The other app's items aren't there anymore. Start again in that app."
 
-  private static func refused(_ words: String) -> [String: Any] {
+  nonisolated private static func refused(_ words: String) -> [String: Any] {
     ["ok": false, "error": words]
   }
 
   /// The core's answer, off the main thread: it may wait for a call that has
   /// the core, such as a sync. With no document, only whether it's unlocked.
   /// The document is overwritten as soon as the core has read it.
-  private static func core(_ account: String, _ document: HandedOver?) async -> [String: Any] {
+  nonisolated private static func core(_ account: String, _ document: HandedOver?) async -> [String: Any] {
     await withCheckedContinuation { done in
       DispatchQueue.global(qos: .userInitiated).async {
         let text: UnsafeMutablePointer<CChar>?
