@@ -21,6 +21,7 @@ import 'package:flutter/material.dart';
 import 'accounts.dart';
 import 'core.dart';
 import 'device_sign_in.dart';
+import 'exchange.dart';
 import 'new_device.dart';
 import 'secret_copy.dart';
 import 'sso.dart';
@@ -557,6 +558,8 @@ class _SignInScreenState extends State<SignInScreen> {
       });
       return;
     }
+    // Its vault offers to bring passwords in, once (exchange.dart).
+    exchange.accountJustMade = true;
     signedIn(answer);
   }
 

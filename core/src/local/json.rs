@@ -22,7 +22,7 @@ pub(super) const MOST_NESTED: usize = 127;
 /// and its value's own text. `false` from `field` stops. Answers whether
 /// `text` is one JSON object, with nothing but whitespace around it, and
 /// `field` never stopped.
-pub(super) fn each_field<'a>(text: &'a str, field: impl FnMut(&str, &'a str) -> bool) -> bool {
+pub(crate) fn each_field<'a>(text: &'a str, field: impl FnMut(&str, &'a str) -> bool) -> bool {
     /// Only copied if it's escaped.
     #[derive(Deserialize)]
     struct Name<'a>(#[serde(borrow)] Cow<'a, str>);
@@ -48,7 +48,7 @@ pub(super) fn each_field<'a>(text: &'a str, field: impl FnMut(&str, &'a str) -> 
 }
 
 /// As `each_field`, for each element of a JSON array.
-pub(super) fn each_element<'a>(text: &'a str, element: impl FnMut(&'a str) -> bool) -> bool {
+pub(crate) fn each_element<'a>(text: &'a str, element: impl FnMut(&'a str) -> bool) -> bool {
     struct Elements<F>(F);
     impl<'a, F: FnMut(&'a str) -> bool> Visitor<'a> for Elements<F> {
         type Value = ();

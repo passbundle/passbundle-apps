@@ -173,6 +173,17 @@ import UserNotifications
           return
         }
         Exporter.shared.export(path: path) { saved in result(["ok": true, "saved": saved]) }
+      // Passwords and passkeys another app on the phone hands over
+      // (Exchange.swift; app/lib/exchange.dart): whether this iPhone can,
+      // whether one waits, reading it into an account, and "Not now".
+      case "exchangeStatus":
+        result(["here": Exchange.shared.here, "waiting": Exchange.shared.waiting])
+      case "exchangeRead":
+        let account = Platform.account(call)
+        Task { @MainActor in result(await Exchange.shared.read(into: account)) }
+      case "exchangeForget":
+        Exchange.shared.forget()
+        result(nil)
       // What iOS may suggest above the keyboard, after each sync (Suggestions, below).
       case "suggest":
         Suggestions.update { count, stored in result(["count": count, "stored": stored]) }
@@ -225,6 +236,7 @@ import UserNotifications
     // unavailable. The app locks, if the person chose that (main.dart).
     let computer = FlutterMethodChannel(name: "passbundle/computer", binaryMessenger: registrar.messenger())
     self.computer = computer
+    Exchange.shared.arrived = { computer.invokeMethod("exchange", arguments: nil) }
     phoneLocks = NotificationCenter.default.addObserver(
       forName: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil, queue: .main
     ) { _ in

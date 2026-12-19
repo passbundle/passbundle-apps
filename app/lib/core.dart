@@ -2501,6 +2501,27 @@ class Core {
   /// Forgets the file read last, wiping what it held.
   void importCancel() => _with([account], (p) => _answer(_importCancel(p[0])));
 
+  /// On an iPhone, what another app hands over (Exchange.swift,
+  /// exchange.dart): `{here, waiting}`.
+  static Future<Map<String, dynamic>> exchangeStatus() async =>
+      Map<String, dynamic>.from(
+        await platform.invokeMethod<Map>('exchangeStatus') ?? const {},
+      );
+
+  /// Reads what another app handed over into this account, as [importRead]
+  /// reads a file. Swift asks iOS for the items and gives them to the core;
+  /// only what it found comes here, to save with [importSave].
+  static Future<Answer> exchangeRead() async => Answer(
+    Map<String, dynamic>.from(
+      await platform.invokeMethod<Map>('exchangeRead', {'account': account}) ??
+          const {'ok': false},
+    ),
+  );
+
+  /// Forgets what another app handed over, without asking for it.
+  static Future<void> exchangeForget() =>
+      platform.invokeMethod<void>('exchangeForget');
+
   /// Where to save a file on a computer, with its own save dialog (the
   /// Mac's NSSavePanel, Windows' common file dialog, GTK's on Linux),
   /// suggesting [name]: its path, or null when the person gave up. The

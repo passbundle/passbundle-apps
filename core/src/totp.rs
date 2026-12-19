@@ -149,6 +149,21 @@ impl Totp {
         })
     }
 
+    /// What makes its codes, as bytes: the same for two that always show the
+    /// same code, however each was written.
+    pub fn canonical(&self) -> Zeroizing<Vec<u8>> {
+        let mut out = Zeroizing::new(Vec::with_capacity(self.secret.len() + 24));
+        out.push(self.algorithm as u8);
+        out.extend_from_slice(&self.period.to_le_bytes());
+        let digits = match self.style {
+            Style::Digits(digits) => digits,
+            Style::Steam => 0,
+        };
+        out.extend_from_slice(&digits.to_le_bytes());
+        out.extend_from_slice(&self.secret);
+        out
+    }
+
     fn truncated(&self, counter: u64) -> u32 {
         let message = counter.to_be_bytes();
         let hash: Vec<u8> = match self.algorithm {
