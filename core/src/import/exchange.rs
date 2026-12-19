@@ -980,7 +980,7 @@ fn passkey(c: &Object, created: Option<&str>) -> Option<(Passkey, String)> {
     let mut values = vec![
         (
             "credentialId",
-            Zeroizing::new(format!("b64.{}", &*b64url(&credential_id))),
+            Zeroizing::new(format!("b64.{}", b64url(&credential_id).as_str())),
         ),
         ("keyType", z("public-key")),
         ("keyAlgorithm", z("ECDSA")),
