@@ -35,6 +35,7 @@ import 'browser_import.dart';
 import 'closed_reminders.dart';
 import 'core.dart';
 import 'editor.dart';
+import 'exchange.dart';
 import 'generator.dart';
 import 'glyphs.dart';
 import 'history.dart';
@@ -355,6 +356,7 @@ class VaultScreenState extends State<VaultScreen> {
     settingsAsked.addListener(openSettings);
     expiringAsked.addListener(showExpiringIfAsked);
     vaultChanged.addListener(reload);
+    exchange.addListener(takeExchange);
     // Read now, before the first sync has the core.
     final offer = widget.offerBiometric && mayOfferBiometric(widget.core);
     WidgetsBinding.instance.addPostFrameCallback((_) async {
@@ -384,8 +386,14 @@ class VaultScreenState extends State<VaultScreen> {
         }
       }
       // A sign-in to save opens the editor; the offer waits for another time.
-      final saving = widget.start?.save != null || await saveOffered();
+      var saving = widget.start?.save != null || await saveOffered();
       if (!mounted) return;
+      // So does what another app handed over, which comes in first.
+      if (!saving && !widget.local && exchange.waiting) {
+        saving = true;
+        await takeExchange();
+        if (!mounted) return;
+      }
       if (!saving && offer) {
         final method = await offerBiometricUnlock(context);
         if (!mounted) return;
@@ -413,6 +421,11 @@ class VaultScreenState extends State<VaultScreen> {
       // Then, on a phone, the first time there's a reminder to schedule,
       // asking about reminders while PassBundle is closed.
       if (!saving && mounted) await offerClosedReminders(context);
+      // Then, where an account was made just now, on a phone whose other apps
+      // can hand their passwords over, how to (exchange.dart).
+      if (!saving && !widget.local && mounted && await offerExchange(context)) {
+        if (mounted) await importFile();
+      }
       // Then, on a computer, importing from its browsers: offered once per
       // account here, when there's a browser profile to import from.
       if (!saving && !isPhone && widget.syncOnOpen && mounted) {
@@ -452,6 +465,7 @@ class VaultScreenState extends State<VaultScreen> {
     settingsAsked.removeListener(openSettings);
     expiringAsked.removeListener(showExpiringIfAsked);
     vaultChanged.removeListener(reload);
+    exchange.removeListener(takeExchange);
     lifecycle.dispose();
     search.dispose();
     // The vault closed (it locked, or the person signed out): its websites'
@@ -1230,6 +1244,19 @@ class VaultScreenState extends State<VaultScreen> {
   /// vault shows what came in.
   Future<void> importFile([String? format]) =>
       showImport(context, format: format, server: widget.server);
+
+  /// Bringing in what another app on the phone handed over (exchange.dart),
+  /// into this account. An import that's open already takes it itself, or it
+  /// waits for that one to close.
+  Future<void> takeExchange() async {
+    if (!mounted || widget.local || !exchange.waiting || importOpen) return;
+    await showImport(
+      context,
+      exchange: true,
+      server: widget.server,
+      into: widget.email,
+    );
+  }
 
   /// Exporting the person's own items to a file (transfer.dart).
   Future<void> exportFile() async {
@@ -3884,7 +3911,9 @@ class EmptyVault extends StatelessWidget {
                 OutlinedButton.icon(
                   onPressed: fromFile,
                   icon: Glyph(Glyphs.download, size: 18, color: c.muted),
-                  label: const Text('Import a file'),
+                  label: Text(
+                    exchange.here ? 'Import passwords' : 'Import a file',
+                  ),
                 ),
               ],
             ],

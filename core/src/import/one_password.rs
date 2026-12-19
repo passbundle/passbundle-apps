@@ -629,7 +629,7 @@ fn fill_identity(
 
 /// A name as upstream splits one (`processFullName`): the first word, then
 /// the middle one and the rest when there are three or more.
-fn full_name(identity: &mut Identity, full: &str) {
+pub(super) fn full_name(identity: &mut Identity, full: &str) {
     if blank(full) {
         return;
     }
@@ -760,7 +760,7 @@ fn utc_string(ms: f64) -> String {
 }
 
 /// JavaScript's `toISOString`, for the years the server takes (0 to 9999).
-fn iso_date(ms: f64) -> Option<String> {
+pub(super) fn iso_date(ms: f64) -> Option<String> {
     let (days, rest) = js_time(ms)?;
     let (year, month, day) = civil(days);
     if !(0..=9999).contains(&year) {

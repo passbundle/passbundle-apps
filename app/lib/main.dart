@@ -20,6 +20,7 @@ import 'package:flutter/services.dart';
 import 'accounts.dart';
 import 'closed_reminders.dart';
 import 'core.dart';
+import 'exchange.dart';
 import 'local_vault.dart';
 import 'push.dart';
 import 'sign_in.dart';
@@ -202,6 +203,9 @@ class _PassBundleAppState extends State<PassBundleApp> {
     HardwareKeyboard.instance.addHandler(keyPressed);
     // An account's name or color changed (Settings): the menus show it.
     accountsChanged.addListener(refresh);
+    // Another app's passwords, waiting for an account (exchange.dart).
+    exchange.addListener(exchangeChanged);
+    unawaited(exchange.check());
     lifecycle = AppLifecycleListener(
       // "Immediately" locks as the app leaves the screen: each account whose
       // choice, or policy, that is.
@@ -240,11 +244,16 @@ class _PassBundleAppState extends State<PassBundleApp> {
   @override
   void dispose() {
     accountsChanged.removeListener(refresh);
+    exchange.removeListener(exchangeChanged);
     lifecycle.dispose();
     ticker?.cancel();
     HardwareKeyboard.instance.removeHandler(keyPressed);
     computer.setMethodCallHandler(null);
     super.dispose();
+  }
+
+  void exchangeChanged() {
+    if (mounted) setState(() {});
   }
 
   void refresh({bool withPassword = false}) {
@@ -418,6 +427,9 @@ class _PassBundleAppState extends State<PassBundleApp> {
     // A phone's expiration reminder tapped while PassBundle runs: the vault
     // shows Expiring soon, now or once it's unlocked (closed_reminders.dart).
     if (call.method == 'expiring') expiringAsked.value++;
+    // Another app handed its passwords over while PassBundle runs: the vault
+    // shown takes them, now or once it's unlocked (exchange.dart).
+    if (call.method == 'exchange') unawaited(exchange.check());
     // The Mac's Edit menu, Cut and Copy: what Command-X and Command-C do
     // where the keyboard is, so a secret field the person showed copies
     // through the core (secret_copy.dart), and a hidden one copies nothing.
@@ -645,7 +657,16 @@ class _PassBundleAppState extends State<PassBundleApp> {
             child: WindowChrome(
               integrated: vault && isWide(context),
               pages: shown,
-              child: child!,
+              // An account's open vault takes what waits by itself.
+              child: exchange.waiting && !(vault && !local)
+                  ? ExchangeNotice(
+                      words: exchangeNotice(
+                        state: adding ? null : state['state'] as String?,
+                        local: local && !adding,
+                      ),
+                      child: child!,
+                    )
+                  : child!,
             ),
           ),
         ),

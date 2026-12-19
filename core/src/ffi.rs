@@ -3400,6 +3400,8 @@ fn import_summary(app: &App) -> Value {
     json!({
         "ok": true,
         "read": "read",
+        // The app that handed it over, as it names itself; null for a file.
+        "from": parsed.from,
         "protected": parsed.protected,
         "items": parsed.items.len() - parsed.saved,
         "saved": parsed.saved,
@@ -3407,6 +3409,7 @@ fn import_summary(app: &App) -> Value {
             "login": count(1), "note": count(2), "card": count(3), "identity": count(4),
             "sshKey": count(5), "other": count(6) + count(7) + count(8),
         },
+        "passkeys": parsed.items.iter().map(|i| i.passkeys.len()).sum::<usize>(),
         "folders": parsed.folders.len(),
         "archived": parsed.items.iter().filter(|i| i.archived_date.is_some()).count(),
         "toCheck": parsed.to_check.len(),
@@ -3459,6 +3462,49 @@ pub unsafe extern "C" fn pb_import_read(
             Ok(crate::app::ImportRead::WrongPassword) => {
                 json!({ "ok": true, "read": "wrongPassword" })
             }
+            Err(e) => failed(e),
+        }
+    })
+}
+
+/// Reads what another app on the phone handed over (DESIGN.md in the meta
+/// repo, "Straight from another app on the phone"; import/exchange.rs):
+/// the Credential Exchange Format's JSON, `len` bytes at `document`, which
+/// the phone's own code wipes after. `{ok, read: "read", ...}`, what it holds
+/// (`import_summary`), to save with `pb_import_save` or give up with
+/// `pb_import_cancel`; nothing is sent. `unlocked` is false, and the
+/// document isn't read, when the account isn't open: with no document (null,
+/// or no bytes), that's all it says, for the phone to ask before it takes
+/// the items from the system, which it can do only once.
+///
+/// # Safety
+/// `account` is null or a NUL-terminated UTF-8 string, and `document` is
+/// null or points to `len` readable bytes, for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_import_exchange(
+    account: *const c_char,
+    document: *const u8,
+    len: usize,
+) -> *mut c_char {
+    let account = text(account);
+    let document: &[u8] = if document.is_null() {
+        &[]
+    } else {
+        std::slice::from_raw_parts(document, len)
+    };
+    with_app_waiting_or(&account, NotLocal::NotYet, |app| {
+        if app.vault().is_none() {
+            return json!({
+                "ok": false,
+                "unlocked": false,
+                "error": "Unlock PassBundle first, then bring them in.",
+            });
+        }
+        if document.is_empty() {
+            return json!({ "ok": true, "unlocked": true });
+        }
+        match app.read_exchange(document) {
+            Ok(()) => import_summary(app),
             Err(e) => failed(e),
         }
     })

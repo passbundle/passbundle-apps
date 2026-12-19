@@ -194,6 +194,18 @@ impl App {
         })
     }
 
+    /// Reads what another app on the phone handed over (import/exchange.rs),
+    /// as `read_import` reads a file: what's in it waits here until it's
+    /// saved or given up, and nothing is sent. The caller wipes `document`.
+    pub fn read_exchange(&mut self, document: &[u8]) -> Result<()> {
+        self.pending_import = None;
+        let vault = self.vault.as_ref().ok_or(Error::SignedOut)?;
+        if let Read::Parsed(parsed) = import::read(ImportFormat::Exchange, document, None, vault)? {
+            self.pending_import = Some(parsed);
+        }
+        Ok(())
+    }
+
     /// What the file read last holds, waiting to be saved.
     pub fn pending_import(&self) -> Option<&Parsed> {
         self.pending_import.as_ref()

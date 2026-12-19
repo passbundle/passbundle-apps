@@ -103,6 +103,15 @@ impl Key {
             .map_err(|_| Error::Refused("it's a passkey that isn't ES256 (P-256)"))
     }
 
+    /// The key in a PKCS#8 document another app handed over
+    /// (import/exchange.rs): a whole P-256 key, whose public half, when the
+    /// document has it, is its own. Anything else is refused.
+    pub fn from_pkcs8(der: &[u8]) -> Result<Key> {
+        SigningKey::from_pkcs8_der(der)
+            .map(Key)
+            .map_err(|_| Error::Refused("it's a passkey that isn't ES256 (P-256)"))
+    }
+
     /// The key to store (`keyValue`).
     pub fn to_stored(&self) -> Result<Zeroizing<String>> {
         let der = self

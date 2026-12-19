@@ -39,6 +39,12 @@ void pb_set_managed(const char *server_url, const char *org_key_fingerprint, con
 char *pb_save_attachment_in(const char *account, const char *id, const char *attachment_id, const char *dir);
 void pb_free(char *ptr);
 
+// What another app on the phone hands over (Exchange.swift): the Credential
+// Exchange Format's JSON, `len` bytes, read into an account: {"ok", ...}, what
+// it holds, to save as an import, or the words to show. With no document,
+// only whether the account is unlocked. Free the answer with pb_free.
+char *pb_import_exchange(const char *account, const uint8_t *document, size_t len);
+
 // What iOS may suggest above the keyboard, from every unlocked account:
 // [{account, id, username, domain}], never a password (free it with pb_free).
 char *pb_suggestions(void);
