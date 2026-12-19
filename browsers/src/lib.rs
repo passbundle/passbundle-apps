@@ -228,6 +228,9 @@ pub enum TurnOff {
     /// The browser is open, and would put it back when it closes: close it
     /// and try again.
     CloseFirst,
+    /// Nothing was changed: the account the profile is signed in to decides
+    /// it, or a change here could reach the person's other computers.
+    Shared,
     /// It couldn't be changed (a file that couldn't be written).
     Failed,
 }
@@ -275,7 +278,9 @@ pub fn read_logins(profile: &Profile, keys: &dyn Keys, primary_password: Option<
 /// Turns off the profile's own offer to save passwords (and Chromium's
 /// automatic sign-in, Firefox's filling on page load), leaving what it saved
 /// where it is. Only while the browser is closed: it writes its settings back
-/// when it closes, over a change made while it's open.
+/// when it closes, over a change made while it's open. And only where the
+/// change stays on this computer: never the copy a signed-in account keeps,
+/// or one the browser's sync could carry to the person's other computers.
 pub fn turn_off_saving(profile: &Profile) -> TurnOff {
     match profile.browser {
         Browser::Firefox => firefox::turn_off(profile),
@@ -284,8 +289,8 @@ pub fn turn_off_saving(profile: &Profile) -> TurnOff {
     }
 }
 
-/// Whether the profile's own password saving is on, as its settings say
-/// (None where they can't be read).
+/// Whether the profile's own password saving is on, as the browser reads its
+/// settings (None where they can't be read, or don't say).
 pub fn saving_on(profile: &Profile) -> Option<bool> {
     match profile.browser {
         Browser::Firefox => firefox::saving_on(profile),

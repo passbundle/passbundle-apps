@@ -7,8 +7,9 @@
 //
 // The made-up computer (core/src/browser_import.rs, `make_sample`): Chrome's
 // default profile "Person 1" (signed in to nothing), "Work" (signed in with
-// the account's email), and "Home" (another account), and Firefox's default
-// profile, with a Primary Password the core made up for the test.
+// the account's email, and Chrome syncs its password saving with it), and
+// "Home" (another account), and Firefox's default profile, with a Primary
+// Password the core made up for the test.
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
@@ -149,7 +150,7 @@ void main() {
   });
 
   testWidgets(
-    'offered once after signing in: the profiles the rules choose, a Primary Password used once, everything encrypted before it\'s sent, and password saving turned off',
+    'offered once after signing in: the profiles the rules choose, a Primary Password used once, everything encrypted before it\'s sent, and password saving turned off where that stays on this computer',
     (tester) async {
       // Tall enough for the whole menu, Send too.
       tester.view.physicalSize = const Size(1280, 1080);
@@ -225,10 +226,19 @@ void main() {
       );
       expect(find.text('Chrome: Work'), findsOneWidget);
       expect(find.text('Firefox: Default'), findsOneWidget);
+      // Firefox's is off; Chrome's Work profile follows its account, which
+      // PassBundle never changes, so it doesn't say it's off.
       expect(
-        find.textContaining('Password saving is off now.'),
-        findsNWidgets(2),
+        find.text('1 saved password. Password saving is off now.'),
+        findsOneWidget,
       );
+      expect(
+        find.text(
+          '2 saved passwords. PassBundle didn\'t turn off password saving here, because the change could reach your other computers through your Google account. To turn it off on this computer only, open PassBundle\'s extension in Chrome, go to Settings, then Autofill, and choose Make PassBundle your default password manager. Turning it off in Chrome\'s own settings can reach your other computers too.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Turn off'), findsNothing);
 
       // Only the chosen profiles were read (Firefox's each time it was
       // asked: without, with the wrong, and with the right Primary

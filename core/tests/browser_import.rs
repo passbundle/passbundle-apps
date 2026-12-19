@@ -191,7 +191,6 @@ fn computer(platform: Platform) -> Fixture {
         ..ChromiumProfile::new(Browser::Chrome, "Default", "Person 1")
     });
     fixture.chromium(ChromiumProfile {
-        email: Some(EMAIL),
         logins: vec![
             // The sample vault's "Example Mail": already there.
             Fake::new(
@@ -210,7 +209,8 @@ fn computer(platform: Platform) -> Fixture {
             Fake::never_save("https://never.example.test/"),
             Fake::new("https://empty.example.test/", "ana", ""),
         ],
-        ..ChromiumProfile::new(Browser::Chrome, "Profile 1", "Work")
+        // Its account syncs Chrome's settings, and has none for saving.
+        ..ChromiumProfile::new(Browser::Chrome, "Profile 1", "Work").syncing(EMAIL, json!({}))
     });
     fixture.chromium(ChromiumProfile {
         email: Some("ana.home@mail.example.test"),
@@ -920,4 +920,34 @@ fn a_locked_or_signed_out_app_reads_nothing() {
         Err(Error::SignedOut)
     ));
     assert!(read_under(&fixture.root).is_empty());
+}
+
+#[test]
+fn saving_that_the_profiles_account_decides_is_left_as_it_was() {
+    let (url, _) = stand_in(json!([]));
+    let sample = Sample::new(&url, json!([]));
+    let app = sample.unlocked();
+    let fixture = Fixture::new(Platform::this());
+    let work = fixture.chromium(
+        ChromiumProfile::new(Browser::Chrome, "Profile 1", "Work")
+            .syncing(EMAIL, json!({ "credentials_enable_service": true })),
+    );
+    let firefox = fixture.firefox(FirefoxProfile {
+        default: true,
+        prefs: "user_pref(\"services.sync.username\", \"ana.lopez@example.test\");\n",
+        ..FirefoxProfile::new("abc.default-release", "default-release")
+    });
+    let files =
+        || [work.join("Preferences"), firefox.join("prefs.js")].map(|f| std::fs::read(f).unwrap());
+    let before = files();
+    let chosen = chosen_by_rules(&app, &fixture);
+    assert_eq!(chosen.len(), 2);
+    let results = app.turn_off_browser_saving(&fixture.home, &chosen).unwrap();
+    assert_eq!(
+        results.iter().map(|(_, _, r)| *r).collect::<Vec<_>>(),
+        [TurnOff::Shared, TurnOff::Shared]
+    );
+    let found = app.browser_profiles(&fixture.home).unwrap();
+    assert!(found.profiles.iter().all(|l| l.saving_on == Some(true)));
+    assert_eq!(files(), before);
 }

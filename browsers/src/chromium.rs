@@ -444,18 +444,115 @@ fn open_gcm(key: &[u8; 32], sealed: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
 const SAVING: &str = "credentials_enable_service";
 const AUTO_SIGN_IN: &str = "credentials_enable_autosignin";
 
+/// Whose copy of a setting the browser goes by. Chromium syncs both switches
+/// with the signed-in account, and since version 138 keeps the account's
+/// copies apart from this computer's, under `account_values` in the same
+/// file. The source is named in DESIGN.md, "Automatic import", "Afterwards".
+enum Copies {
+    /// This computer's, which goes nowhere else.
+    Computer,
+    /// The account's, for a setting it has one of, else this computer's.
+    /// Only the account's go to the person's other computers.
+    AccountFirst,
+    /// The files don't say: a change here could reach other computers.
+    Unknown,
+}
+
+/// What a setting is now, and whether PassBundle can change it here.
+struct Setting {
+    /// None where the two copies differ and the files don't say which counts.
+    on: Option<bool>,
+    /// Whether this computer's copy decides, and stays on this computer.
+    ours: bool,
+}
+
+fn setting(profile: &Profile, prefs: &Value, name: &str) -> Setting {
+    // On by default, and a value that isn't true or false is as none.
+    let on = |value: &Value| value.as_bool().unwrap_or(true);
+    let computer = on(&prefs[name]);
+    let account = prefs["account_values"].get(name).map(on);
+    match (copies(profile, prefs), account) {
+        (Copies::Computer, _) | (Copies::AccountFirst, None) => Setting {
+            on: Some(computer),
+            ours: true,
+        },
+        (Copies::AccountFirst, Some(account)) => Setting {
+            on: Some(account),
+            ours: false,
+        },
+        (Copies::Unknown, account) => Setting {
+            on: Some(computer).filter(|c| account.is_none_or(|a| a == *c)),
+            ours: false,
+        },
+    }
+}
+
+fn copies(profile: &Profile, prefs: &Value) -> Copies {
+    match profile.browser {
+        // What the browser syncs, as it keeps it beside the two copies: no
+        // list means it never synced since it has kept the copies apart.
+        Browser::Chrome | Browser::Chromium => {
+            match prefs["dual_layer_user_pref_store"]["user_selected_sync_types"].as_array() {
+                Some(synced) if synced.iter().any(|t| t == "preferences") => Copies::AccountFirst,
+                Some(_) => Copies::Computer,
+                None if signed_in(profile, prefs) => Copies::Unknown,
+                None => Copies::Computer,
+            }
+        }
+        // Opera's account isn't anywhere PassBundle knows to look.
+        Browser::Opera => Copies::Unknown,
+        // A sync of their own, not shown to keep the copies apart: any sign
+        // of an account counts. Brave's has no account, only its chain's seed.
+        _ if signed_in(profile, prefs)
+            || [
+                "/account_info",
+                "/account_values",
+                "/sync/transport_data_per_account",
+                "/brave_sync_v2/seed",
+            ]
+            .iter()
+            .any(|at| has(prefs, at)) =>
+        {
+            Copies::Unknown
+        }
+        _ => Copies::Computer,
+    }
+}
+
+/// Whether the profile is signed in to an account: as the browser's list of
+/// profiles says, or the profile's own settings (kept in `Secure
+/// Preferences` on Windows and the Mac).
+fn signed_in(profile: &Profile, prefs: &Value) -> bool {
+    const ACCOUNT: &str = "/google/services/account_id";
+    let folder = profile.dir.file_name().unwrap_or_default();
+    let listed = read_json(&profile.browser_dir.join("Local State")).is_some_and(|state| {
+        let entry = &state["profile"]["info_cache"][&*folder.to_string_lossy()];
+        has(entry, "/user_name") || has(entry, "/gaia_id")
+    });
+    listed
+        || has(prefs, ACCOUNT)
+        || read_json(&profile.dir.join("Secure Preferences")).is_some_and(|p| has(&p, ACCOUNT))
+}
+
+/// Whether there's text, a list, or an object there, and not an empty one.
+fn has(json: &Value, at: &str) -> bool {
+    match json.pointer(at) {
+        Some(Value::String(text)) => !text.is_empty(),
+        Some(Value::Array(list)) => !list.is_empty(),
+        Some(Value::Object(map)) => !map.is_empty(),
+        _ => false,
+    }
+}
+
 pub(crate) fn saving_on(profile: &Profile) -> Option<bool> {
     let prefs = read_json(&profile.dir.join("Preferences"))?;
-    Some(prefs[SAVING].as_bool().unwrap_or(true))
+    setting(profile, &prefs, SAVING).on
 }
 
 /// Turns off the profile's "Offer to save passwords" and automatic sign-in,
-/// as its own Settings switch does, with the browser closed. What it saved
-/// stays.
+/// as its own Settings switch does, with the browser closed, and only where
+/// that stays on this computer. What it saved stays.
 pub(crate) fn turn_off(profile: &Profile) -> TurnOff {
-    if crate::running::chromium(&profile.browser_dir, profile.platform) {
-        return TurnOff::CloseFirst;
-    }
     let path = profile.dir.join("Preferences");
     let mut prefs = match std::fs::read_to_string(&path) {
         Ok(text) => match serde_json::from_str::<Value>(&text) {
@@ -465,14 +562,29 @@ pub(crate) fn turn_off(profile: &Profile) -> TurnOff {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Value::Object(Default::default()),
         Err(_) => return TurnOff::Failed,
     };
-    if prefs[SAVING] == false && prefs[AUTO_SIGN_IN] == false {
+    let saving = setting(profile, &prefs, SAVING);
+    if !saving.ours {
+        return match saving.on {
+            Some(false) => TurnOff::AlreadyOff,
+            _ => TurnOff::Shared,
+        };
+    }
+    if crate::running::chromium(&profile.browser_dir, profile.platform) {
+        return TurnOff::CloseFirst;
+    }
+    let sign_in = setting(profile, &prefs, AUTO_SIGN_IN);
+    let change_sign_in = sign_in.ours && sign_in.on != Some(false);
+    if saving.on == Some(false) && !change_sign_in {
         return TurnOff::AlreadyOff;
     }
     prefs[SAVING] = Value::Bool(false);
-    prefs[AUTO_SIGN_IN] = Value::Bool(false);
+    if change_sign_in {
+        prefs[AUTO_SIGN_IN] = Value::Bool(false);
+    }
+    // Off only once the browser would read it as off.
     match crate::running::replace_file(&path, prefs.to_string().as_bytes()) {
-        Ok(()) => TurnOff::Done,
-        Err(_) => TurnOff::Failed,
+        Ok(()) if saving_on(profile) == Some(false) => TurnOff::Done,
+        _ => TurnOff::Failed,
     }
 }
 

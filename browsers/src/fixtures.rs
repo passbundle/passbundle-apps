@@ -107,6 +107,8 @@ pub struct ChromiumProfile<'a> {
     pub sealed: Sealed,
     /// Also some in `Login Data For Account`.
     pub account_logins: Vec<Fake>,
+    /// Its `Preferences`.
+    pub preferences: Value,
 }
 
 impl<'a> ChromiumProfile<'a> {
@@ -120,7 +122,18 @@ impl<'a> ChromiumProfile<'a> {
             logins: Vec::new(),
             sealed: Sealed::Usual,
             account_logins: Vec::new(),
+            preferences: json!({ "profile": { "name": "x" } }),
         }
+    }
+
+    /// Signed in with `email` and syncing its settings, as Chrome has kept
+    /// it since version 138: `account` is the account's own copy of them.
+    pub fn syncing(mut self, email: &'a str, account: Value) -> Self {
+        self.email = Some(email);
+        self.preferences["dual_layer_user_pref_store"] =
+            json!({ "user_selected_sync_types": ["preferences", "typedUrls"] });
+        self.preferences["account_values"] = account;
+        self
     }
 }
 
@@ -135,6 +148,8 @@ pub struct FirefoxProfile<'a> {
     pub logins: Vec<Fake>,
     pub primary_password: Option<&'a str>,
     pub cipher: FirefoxCipher,
+    /// More lines of its `prefs.js`.
+    pub prefs: &'a str,
 }
 
 impl<'a> FirefoxProfile<'a> {
@@ -147,6 +162,7 @@ impl<'a> FirefoxProfile<'a> {
             logins: Vec::new(),
             primary_password: None,
             cipher: FirefoxCipher::TripleDes,
+            prefs: "",
         }
     }
 }
@@ -284,7 +300,7 @@ impl Fixture {
         std::fs::write(&state_path, state.to_string()).expect("Local State");
         std::fs::write(
             profile_dir.join("Preferences"),
-            "{\"profile\":{\"name\":\"x\"}}",
+            profile.preferences.to_string(),
         )
         .expect("Preferences");
         let seal = |value: &str| -> Vec<u8> { self.seal(profile.browser, profile.sealed, value) };
@@ -362,7 +378,10 @@ impl Fixture {
         }
         std::fs::write(
             dir.join("prefs.js"),
-            "// Mozilla User Preferences\n\nuser_pref(\"browser.startup.page\", 3);\n",
+            format!(
+                "// Mozilla User Preferences\n\nuser_pref(\"browser.startup.page\", 3);\n{}",
+                profile.prefs
+            ),
         )
         .expect("prefs.js");
         write_firefox(&dir, &profile);

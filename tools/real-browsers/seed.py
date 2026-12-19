@@ -27,6 +27,16 @@ saving turned off among them, so it starts here without those
 `seed` ends with each browser saying its saving is on, so that `check`
 finding it off is the import's doing.
 
+Chrome keeps two copies of a synced setting: this computer's and the
+signed-in account's. Nobody is signed in here, ever. Instead `seed` writes
+profiles with both copies, as Chrome's source has them in the file
+(CHROME_COPIES), and has Chrome say which it goes by; the test then has to
+read the same, and `check` sees what Chrome says afterwards. chromedriver
+starts Chrome without its sync (--disable-sync, given here too), so nothing
+syncs, and nothing clears the copy of an account that isn't there. And
+Firefox says here that it still syncs the two settings the import leaves
+alone in a profile that syncs its settings.
+
 Each step of each browser (starting it, opening a page, running a script,
 quitting it) has a time limit of its own (START_SECONDS, STEP_SECONDS). A step
 that runs out of time prints which browser, which step, and the end of its
@@ -55,6 +65,16 @@ home = root / "home"
 chrome_dir = home / ".config" / "google-chrome"
 firefox_root = home / ".mozilla" / "firefox"
 FIREFOX_PROFILES = {"plain.default-release": None, "primary.work": fakes["firefoxPrimary"]["password"]}
+SAVING = "credentials_enable_service"
+# Chrome profiles with two copies of "Offer to save passwords": what the
+# profile syncs, this computer's copy and the account's (None: it has none),
+# and whether saving is on, by Chrome's own word, before the import and after.
+CHROME_COPIES = {
+    "Profile 1": (["preferences"], False, True, True, True),
+    "Profile 2": (["preferences"], True, False, False, False),
+    "Profile 3": (["preferences"], True, None, True, False),
+    "Profile 4": (["typedUrls"], True, False, True, False),
+}
 logs = root / "driver-logs"
 logs.mkdir(parents=True, exist_ok=True)
 
@@ -145,12 +165,15 @@ class Browser:
             self.driver.quit()
 
 
-def chrome():
-    browser = Browser("Chrome", "chrome")
+def chrome(folder="Default"):
+    default = folder == "Default"
+    browser = Browser("Chrome" if default else f"Chrome (profile {folder})", "chrome" if default else f"chrome-{folder}")
     options = webdriver.ChromeOptions()
     for arg in [
         "--headless=new",
         f"--user-data-dir={chrome_dir}",
+        f"--profile-directory={folder}",
+        "--disable-sync",
         "--password-store=basic",
         "--no-first-run",
         "--no-default-browser-check",
@@ -218,6 +241,13 @@ Promise.all(["credentials_enable_service", "credentials_enable_autosignin"]
   }, (e) => done(String(e && e.message || e)));
 """
 
+CHROME_SAVES = """
+const [on, done] = arguments;
+chrome.settingsPrivate.getPref("credentials_enable_service").then(
+  (p) => done(p.value === on ? null : `it goes by ${p.value} for ${p.key}, not ${on}`),
+  (e) => done(String(e && e.message || e)));
+"""
+
 SAVE_FIREFOX = """
 const [logins, primary, done] = arguments;
 (async () => {
@@ -258,6 +288,33 @@ try {
 """
 
 
+# That Firefox syncs settings, and these two among them, unless told not to
+# (services/sync/modules/engines/prefs.sys.mjs). If this fails, see whether
+# the import can turn them off in a profile that syncs its settings.
+FIREFOX_SYNCS = """
+const [done] = arguments;
+try {
+  const not = ["engine.prefs", "prefs.sync.signon.rememberSignons", "prefs.sync.signon.autofillForms"]
+    .map((name) => `services.sync.${name}`)
+    .filter((name) => Services.prefs.getBoolPref(name, false) !== true);
+  done(not.length ? `it no longer has ${not.join(" and ")} on by default` : null);
+} catch (e) {
+  done(String(e && e.message || e));
+}
+"""
+
+
+def chrome_copies(when):
+    for folder, (*_, before, after) in CHROME_COPIES.items():
+        on = {"before": before, "after": after}[when]
+        browser = chrome(folder)
+        try:
+            browser.open("chrome://settings/passwords")
+            browser.run(f"reading which copy of its password saving it goes by {when} the import", CHROME_SAVES, on)
+        finally:
+            browser.quit()
+
+
 def seed():
     chrome_dir.mkdir(parents=True, exist_ok=True)
     browser = chrome()
@@ -273,6 +330,14 @@ def seed():
             if store.exists():
                 rows = sqlite3.connect(f"file:{store}?mode=ro", uri=True).execute("SELECT count(*) FROM logins").fetchone()[0]
                 print(f"Chrome's {name}: {rows} saved", flush=True)
+    for folder, (synced, computer, account, *_) in CHROME_COPIES.items():
+        (chrome_dir / folder).mkdir()
+        (chrome_dir / folder / "Preferences").write_text(json.dumps({
+            "dual_layer_user_pref_store": {"user_selected_sync_types": synced},
+            "account_values": {} if account is None else {SAVING: account},
+            SAVING: computer,
+        }))
+    chrome_copies("before")
     firefox_root.mkdir(parents=True, exist_ok=True)
     (firefox_root / "profiles.ini").write_text(
         "[Profile0]\nName=default-release\nIsRelative=1\nPath=Profiles/plain.default-release\nDefault=1\n\n"
@@ -286,6 +351,7 @@ def seed():
             browser.privileged()
             browser.run("saving the made-up passwords", SAVE_FIREFOX, logins[folder], primary)
             browser.run("reading whether its password saving is on", FIREFOX_SAVING, True)
+            browser.run("reading whether it syncs its password saving", FIREFOX_SYNCS)
         finally:
             browser.quit()
         # What the automation left for itself, not the person's.
@@ -299,6 +365,7 @@ def check():
         browser.run("reading whether its password saving is off", CHROME_SAVING, False)
     finally:
         browser.quit()
+    chrome_copies("after")
     for folder in FIREFOX_PROFILES:
         browser = firefox(folder)
         try:

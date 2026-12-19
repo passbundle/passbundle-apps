@@ -410,11 +410,46 @@ pub fn turn_off_by_hand(browser: Browser) -> &'static str {
     }
 }
 
+/// Why a browser's password saving was left as it was (`TurnOff::Shared`),
+/// and how the person can turn it off. The extension's way is the browser's
+/// own API for extensions: what one sets in Chromium never syncs. In Firefox
+/// it would (DESIGN.md, "Automatic import", "Afterwards"), so it isn't
+/// offered there.
+pub fn shared_words(browser: Browser) -> String {
+    let short = browser.short();
+    let through = match browser {
+        Browser::Chrome | Browser::Chromium => "your Google account",
+        Browser::Edge => "your Microsoft account",
+        Browser::Brave => "Brave Sync",
+        Browser::Vivaldi => "your Vivaldi account",
+        Browser::Opera => "your Opera account",
+        Browser::Firefox => "your Mozilla account",
+        Browser::Safari => "your Apple Account",
+    };
+    let why = format!(
+        "PassBundle didn't turn off password saving here, because the change could reach your other computers through {through}."
+    );
+    if browser == Browser::Firefox {
+        return format!(
+            "{why} If that's all right, go to Firefox's Settings, under Privacy & Security, and turn off Ask to save passwords."
+        );
+    }
+    // Only Chromium's own source shows that it stays on this computer.
+    let only = match browser {
+        Browser::Chrome | Browser::Chromium => "on this computer only",
+        _ => "here",
+    };
+    format!(
+        "{why} To turn it off {only}, open PassBundle's extension in {short}, go to Settings, then Autofill, and choose Make PassBundle your default password manager. Turning it off in {short}'s own settings can reach your other computers too."
+    )
+}
+
 /// At most this many items go to the server in one request.
 pub const BATCH: usize = 250;
 
 /// Turns off the chosen profiles' own password saving (and nothing else),
-/// finding them again by id, as `gather` does.
+/// finding them again by id, as `gather` does. Only when the person asks:
+/// nothing looks at it again, so saving they turn back on stays on.
 pub fn turn_off(home: &Home, chosen: &[String]) -> Vec<(String, Option<Profile>, TurnOff)> {
     let profiles = browsers::find_profiles(home);
     let mut seen = HashSet::new();
@@ -462,7 +497,8 @@ pub mod test_hooks {
     /// Makes the app tests' sample browsers in `root`, laid out for
     /// `platform`, for the person signed in as `email`:
     /// - Chrome's "Person 1" (its default, signed in to nothing), and "Work",
-    ///   signed in with `email`, with two logins and a site never to save;
+    ///   signed in with `email`, with two logins and a site never to save,
+    ///   whose account syncs Chrome's settings, password saving (on) too;
     /// - Chrome's "Home", signed in to another account, with one login;
     /// - Firefox's default profile, with a Primary Password and one login;
     /// - on Windows, Edge, whose passwords only Edge can open.
@@ -476,8 +512,9 @@ pub mod test_hooks {
             )],
             ..ChromiumProfile::new(Browser::Chrome, "Default", "Person 1")
         });
+        // Its account has its own copy of the password saving setting.
+        let account = serde_json::json!({ "credentials_enable_service": true });
         fixture.chromium(ChromiumProfile {
-            email: Some(email),
             logins: vec![
                 Fake::new(
                     "https://mail.example.test/login",
@@ -487,7 +524,7 @@ pub mod test_hooks {
                 Fake::new("https://crm.example.test/", "ana", "work-crm-password-3"),
                 Fake::never_save("https://never.example.test/"),
             ],
-            ..ChromiumProfile::new(Browser::Chrome, "Profile 1", "Work")
+            ..ChromiumProfile::new(Browser::Chrome, "Profile 1", "Work").syncing(email, account)
         });
         fixture.chromium(ChromiumProfile {
             email: Some("ana.home@mail.example.test"),
@@ -546,6 +583,25 @@ mod tests {
             "mail.example.test"
         );
         assert_eq!(name_of("androidapp://com.example.app"), "com.example.app");
+    }
+
+    #[test]
+    fn a_browser_left_as_it_was_says_why_and_how_to_turn_saving_off() {
+        assert_eq!(
+            shared_words(Browser::Chrome),
+            "PassBundle didn't turn off password saving here, because the change could reach your other computers through your Google account. To turn it off on this computer only, open PassBundle's extension in Chrome, go to Settings, then Autofill, and choose Make PassBundle your default password manager. Turning it off in Chrome's own settings can reach your other computers too."
+        );
+        // The extension's change in Firefox is one Firefox syncs.
+        assert_eq!(
+            shared_words(Browser::Firefox),
+            "PassBundle didn't turn off password saving here, because the change could reach your other computers through your Mozilla account. If that's all right, go to Firefox's Settings, under Privacy & Security, and turn off Ask to save passwords."
+        );
+        for browser in Browser::CHROMIUM {
+            let only = matches!(browser, Browser::Chrome | Browser::Chromium);
+            let words = shared_words(browser);
+            assert_eq!(words.contains("on this computer only"), only, "{words}");
+            assert!(words.contains("PassBundle's extension"), "{words}");
+        }
     }
 
     #[test]

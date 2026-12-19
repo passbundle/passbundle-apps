@@ -6,6 +6,8 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use serde_json::{json, Value};
+
 use crate::fixtures::{
     ChromiumProfile, Fake, FirefoxCipher, FirefoxProfile, Fixture, Sealed, TestKeys,
 };
@@ -547,6 +549,264 @@ fn turns_off_firefoxs_password_saving_and_keeps_every_other_setting() {
     assert_eq!(turn_off_saving(&profiles[0]), TurnOff::Failed);
 }
 
+/// A made-up profile of a Chromium browser, by its settings, made and found.
+fn with_settings(fixture: &Fixture, made: ChromiumProfile<'_>) -> Profile {
+    let dir = fixture.chromium(made);
+    find_profiles(&fixture.home)
+        .into_iter()
+        .find(|p| p.dir == dir)
+        .unwrap()
+}
+
+fn preferences(profile: &Profile) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(profile.dir.join("Preferences")).unwrap())
+        .unwrap()
+}
+
+/// Turning saving off comes to this, and changes nothing on the computer.
+fn changes_nothing(fixture: &Fixture, profile: &Profile, comes_to: TurnOff, what: &str) {
+    let before = snapshot(&fixture.root);
+    assert_eq!(turn_off_saving(profile), comes_to, "{what}");
+    assert_eq!(snapshot(&fixture.root), before, "{what}");
+}
+
+const MINE: &str = "ana@acme.test";
+
+#[test]
+fn chromes_account_copy_decides_where_there_is_one_and_is_never_changed() {
+    for platform in PLATFORMS {
+        // The computer's own copy says the opposite each time.
+        for (account, comes_to) in [(true, TurnOff::Shared), (false, TurnOff::AlreadyOff)] {
+            let fixture = Fixture::new(platform);
+            let mut made = ChromiumProfile::new(Browser::Chrome, "Default", "Person 1")
+                .syncing(MINE, json!({ "credentials_enable_service": account }));
+            made.preferences["credentials_enable_service"] = json!(!account);
+            let profile = with_settings(&fixture, made);
+            assert_eq!(saving_on(&profile), Some(account));
+            changes_nothing(
+                &fixture,
+                &profile,
+                comes_to,
+                &format!("{platform:?} {account}"),
+            );
+        }
+    }
+}
+
+#[test]
+fn chromes_own_copy_decides_where_the_account_has_none_or_doesnt_sync_settings() {
+    let mut not_synced = ChromiumProfile::new(Browser::Chrome, "Default", "Person 1")
+        .syncing(MINE, json!({ "credentials_enable_service": true }));
+    not_synced.preferences["dual_layer_user_pref_store"]["user_selected_sync_types"] =
+        json!(["typedUrls"]);
+    let none = ChromiumProfile::new(Browser::Chrome, "Default", "Person 1")
+        .syncing(MINE, json!({ "browser": { "theme": 1 } }));
+    for made in [none, not_synced] {
+        let fixture = Fixture::new(Platform::this());
+        let account = made.preferences["account_values"].clone();
+        let profile = with_settings(&fixture, made);
+        assert_eq!(saving_on(&profile), Some(true));
+        assert_eq!(turn_off_saving(&profile), TurnOff::Done);
+        assert_eq!(saving_on(&profile), Some(false));
+        let after = preferences(&profile);
+        assert_eq!(after["credentials_enable_service"], false);
+        assert_eq!(after["credentials_enable_autosignin"], false);
+        assert_eq!(after["account_values"], account);
+    }
+}
+
+#[test]
+fn chromes_automatic_sign_in_is_left_to_the_account_that_has_its_own_copy() {
+    let fixture = Fixture::new(Platform::this());
+    let made = ChromiumProfile::new(Browser::Chrome, "Default", "Person 1")
+        .syncing(MINE, json!({ "credentials_enable_autosignin": true }));
+    let profile = with_settings(&fixture, made);
+    assert_eq!(turn_off_saving(&profile), TurnOff::Done);
+    let after = preferences(&profile);
+    assert_eq!(after["credentials_enable_service"], false);
+    assert!(after.get("credentials_enable_autosignin").is_none());
+    assert_eq!(
+        after["account_values"],
+        json!({ "credentials_enable_autosignin": true })
+    );
+    changes_nothing(&fixture, &profile, TurnOff::AlreadyOff, "again");
+}
+
+#[test]
+fn a_chrome_from_before_it_kept_the_copies_apart_is_left_alone_while_signed_in() {
+    // Signed in by the browser's list of profiles, and by the profile's own
+    // settings in either file.
+    for how in ["Local State", "Preferences", "Secure Preferences"] {
+        let fixture = Fixture::new(Platform::this());
+        let mut made = ChromiumProfile::new(Browser::Chrome, "Default", "Person 1");
+        let account = json!({ "google": { "services": { "account_id": "made-up" } } });
+        match how {
+            "Local State" => made.email = Some(MINE),
+            "Preferences" => made.preferences = account.clone(),
+            _ => {}
+        }
+        let profile = with_settings(&fixture, made);
+        if how == "Secure Preferences" {
+            std::fs::write(profile.dir.join(how), account.to_string()).unwrap();
+        }
+        assert_eq!(saving_on(&profile), Some(true), "{how}");
+        changes_nothing(&fixture, &profile, TurnOff::Shared, how);
+    }
+}
+
+#[test]
+fn the_other_chromium_browsers_are_left_alone_with_any_sign_of_an_account() {
+    let signs = [
+        json!({ "google": { "services": { "account_id": "made-up" } } }),
+        json!({ "account_info": [{ "email": MINE }] }),
+        json!({ "account_values": { "credentials_enable_service": true } }),
+        json!({ "sync": { "transport_data_per_account": { "made-up": {} } } }),
+        // Brave's sync has no account: a chain of computers with one seed.
+        json!({ "brave_sync_v2": { "seed": "made-up" } }),
+    ];
+    for browser in [Browser::Edge, Browser::Brave, Browser::Vivaldi] {
+        for sign in &signs {
+            let fixture = Fixture::new(Platform::this());
+            let made = ChromiumProfile {
+                preferences: sign.clone(),
+                ..ChromiumProfile::new(browser, "Default", "Person 1")
+            };
+            let profile = with_settings(&fixture, made);
+            let what = format!("{browser:?} {sign}");
+            changes_nothing(&fixture, &profile, TurnOff::Shared, &what);
+        }
+        // As Chrome keeps it, which isn't shown to be how these do.
+        let fixture = Fixture::new(Platform::this());
+        let made = ChromiumProfile::new(browser, "Default", "Person 1").syncing(MINE, json!({}));
+        let profile = with_settings(&fixture, made);
+        changes_nothing(&fixture, &profile, TurnOff::Shared, browser.name());
+        // No account: this computer's own, as before.
+        let fixture = Fixture::new(Platform::this());
+        let made = ChromiumProfile {
+            preferences: json!({
+                "account_info": [],
+                "google": { "services": { "account_id": "" } },
+                "brave_sync_v2": { "seed": "" },
+            }),
+            ..ChromiumProfile::new(browser, "Default", "Person 1")
+        };
+        let profile = with_settings(&fixture, made);
+        assert_eq!(turn_off_saving(&profile), TurnOff::Done, "{browser:?}");
+        assert_eq!(saving_on(&profile), Some(false));
+    }
+    // Opera's account isn't anywhere PassBundle knows to look.
+    let fixture = Fixture::new(Platform::this());
+    let opera = ChromiumProfile::new(Browser::Opera, "Default", "Person 1");
+    let opera = with_settings(&fixture, opera);
+    changes_nothing(&fixture, &opera, TurnOff::Shared, "Opera");
+}
+
+#[test]
+fn two_copies_that_differ_in_a_browser_that_doesnt_say_which_counts_are_neither_on_nor_off() {
+    for (computer, account, says) in [
+        (false, true, None),
+        (true, false, None),
+        (false, false, Some(false)),
+        (true, true, Some(true)),
+    ] {
+        let fixture = Fixture::new(Platform::this());
+        let mut made = ChromiumProfile::new(Browser::Edge, "Default", "Person 1")
+            .syncing(MINE, json!({ "credentials_enable_service": account }));
+        made.preferences["credentials_enable_service"] = json!(computer);
+        let profile = with_settings(&fixture, made);
+        assert_eq!(saving_on(&profile), says);
+        let comes_to = if says == Some(false) {
+            TurnOff::AlreadyOff
+        } else {
+            TurnOff::Shared
+        };
+        changes_nothing(
+            &fixture,
+            &profile,
+            comes_to,
+            &format!("{computer} {account}"),
+        );
+    }
+}
+
+#[test]
+fn a_firefox_that_syncs_its_settings_is_left_alone() {
+    const SYNC: &str = "user_pref(\"services.sync.username\", \"ana@acme.test\");\n";
+    const NOT_SETTINGS: &str = "user_pref(\"services.sync.engine.prefs\", false);\n";
+    const OFF: &str = "user_pref(\"signon.rememberSignons\", false);\n";
+    const OTHER_OFF: &str = "user_pref(\"services.sync.engine.tabs\", false);\n";
+    let made = |prefs: &str, user: &str| {
+        let fixture = Fixture::new(Platform::this());
+        let dir = fixture.firefox(FirefoxProfile {
+            email: Some(MINE),
+            prefs,
+            ..FirefoxProfile::new("abc.default-release", "default-release")
+        });
+        if !user.is_empty() {
+            std::fs::write(dir.join("user.js"), user).unwrap();
+        }
+        let profile = find_profiles(&fixture.home).remove(0);
+        (fixture, profile)
+    };
+    let others = [SYNC, OTHER_OFF].concat();
+    for (prefs, user) in [(SYNC, ""), ("", SYNC), (others.as_str(), "")] {
+        let (fixture, profile) = made(prefs, user);
+        assert_eq!(saving_on(&profile), Some(true));
+        changes_nothing(&fixture, &profile, TurnOff::Shared, prefs);
+    }
+    // Off already, whoever turned it off: said, and nothing changed.
+    let (fixture, profile) = made(&[SYNC, OFF].concat(), "");
+    assert_eq!(saving_on(&profile), Some(false));
+    changes_nothing(&fixture, &profile, TurnOff::AlreadyOff, "off");
+    // Signed in without Sync, or syncing other things: this computer's own.
+    let no_settings = [SYNC, NOT_SETTINGS].concat();
+    for (prefs, user) in [
+        ("", ""),
+        ("user_pref(\"services.sync.username\", \"\");\n", ""),
+        (no_settings.as_str(), ""),
+        (SYNC, NOT_SETTINGS),
+    ] {
+        let (_fixture, profile) = made(prefs, user);
+        assert_eq!(turn_off_saving(&profile), TurnOff::Done, "{prefs}{user}");
+        assert_eq!(saving_on(&profile), Some(false));
+    }
+}
+
+#[test]
+fn saving_the_person_turns_back_on_stays_on() {
+    let fixture = Fixture::new(Platform::this());
+    let chrome = fixture.chromium(ChromiumProfile {
+        logins: work_logins(),
+        ..ChromiumProfile::new(Browser::Chrome, "Default", "Person 1")
+    });
+    let firefox = fixture.firefox(FirefoxProfile {
+        logins: vec![Fake::new("https://a.example.test", "ana", "kept-1")],
+        ..FirefoxProfile::new("abc.default-release", "default-release")
+    });
+    for profile in find_profiles(&fixture.home) {
+        assert_eq!(turn_off_saving(&profile), TurnOff::Done);
+    }
+    // As each browser's own setting writes it.
+    for file in [chrome.join("Preferences"), firefox.join("prefs.js")] {
+        let text = std::fs::read_to_string(&file).unwrap();
+        let on = text
+            .replace(
+                "\"credentials_enable_service\":false",
+                "\"credentials_enable_service\":true",
+            )
+            .replace("user_pref(\"signon.rememberSignons\", false);\n", "");
+        assert_ne!(on, text);
+        std::fs::write(&file, on).unwrap();
+    }
+    let before = snapshot(&fixture.root);
+    for profile in find_profiles(&fixture.home) {
+        let (logins, ..) = found(read_logins(&profile, &TestKeys::default(), None));
+        assert!(!logins.is_empty());
+        assert_eq!(saving_on(&profile), Some(true), "{}", profile.id);
+    }
+    assert_eq!(snapshot(&fixture.root), before);
+}
+
 #[cfg(unix)]
 #[test]
 fn an_open_browser_is_asked_to_close_first_and_nothing_is_changed() {
@@ -575,6 +835,17 @@ fn an_open_browser_is_asked_to_close_first_and_nothing_is_changed() {
         );
     }
     assert_eq!(snapshot(&fixture.root), before);
+    // Nobody is asked to close a browser for a change that won't be made.
+    let path = chrome.join("Preferences");
+    let own = std::fs::read(&path).unwrap();
+    let synced = ChromiumProfile::new(Browser::Chrome, "Default", "Person 1")
+        .syncing(MINE, json!({ "credentials_enable_service": true }));
+    std::fs::write(&path, synced.preferences.to_string()).unwrap();
+    assert_eq!(
+        turn_off_saving(&find_profiles(&fixture.home)[0]),
+        TurnOff::Shared
+    );
+    std::fs::write(&path, own).unwrap();
     // Closed (a link left by a process that's gone): changed.
     for (link, target) in [
         (

@@ -113,7 +113,9 @@ jobs:
     # of the run's own (tools/real-browsers/seed.py), one Firefox profile
     # behind a Primary Password made up for it; the browsers crate reads them
     # back as each browser keeps them and turns their password saving off;
-    # and the browsers, started again, have it off. Never anyone's own
+    # and the browsers, started again, have it off. Chrome profiles made with
+    # an account's copy of that setting beside the computer's show which one
+    # Chrome goes by, with nobody signed in to anything. Never anyone's own
     # profiles: the runner is fresh, and nothing reads its real home folder.
     # The browsers are whichever versions the runner has, on purpose (the
     # import has to read what today's browsers write), so they change under

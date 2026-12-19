@@ -12,7 +12,9 @@
 // words, then to importing that file here (transfer.dart), with that
 // browser chosen and its export's steps. Afterwards, each
 // profile read has its own password saving turned off (what it saved
-// stays); an open browser is asked to close first.
+// stays), on this computer only: one whose browser could carry that to the
+// person's other computers is left as it was, said with how to do it. An
+// open browser is asked to close first.
 import 'package:flutter/material.dart';
 
 import 'core.dart';
@@ -352,7 +354,7 @@ class _BrowserImportDialogState extends State<BrowserImportDialog> {
           Padding(
             padding: const EdgeInsets.fromLTRB(4, 16, 4, 0),
             child: Text(
-              'After importing, PassBundle turns off password saving in the profiles it imported from. The passwords they saved stay where they are.',
+              'After importing, PassBundle turns off password saving in the profiles it imported from. Where that could reach your other computers, it leaves saving as it is and tells you what to do. The passwords they saved stay where they are.',
               style: muted.copyWith(fontSize: 13),
             ),
           ),
@@ -483,6 +485,7 @@ class _BrowserImportDialogState extends State<BrowserImportDialog> {
       'alreadyOff' => 'Password saving was already off.',
       'closeFirst' =>
         'Close $short, then choose Turn off to stop it saving passwords.',
+      'shared' => result!['shared'] as String,
       _ => (result?['byHand'] as String?) ?? '',
     };
     return ListTile(
