@@ -9,7 +9,8 @@
 // takes it; and it's offered once after making an account.
 import 'dart:async';
 import 'dart:convert';
-import 'dart:ffi';
+import 'dart:ffi' hide Size;
+import 'dart:ffi' as ffi show Size;
 import 'dart:io';
 
 import 'package:ffi/ffi.dart';
@@ -20,14 +21,17 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:passbundle/core.dart';
 import 'package:passbundle/exchange.dart';
 import 'package:passbundle/main.dart';
-import 'package:passbundle/settings.dart';
 import 'package:passbundle/transfer.dart';
 import 'package:passbundle/vault.dart';
 
 import 'support.dart';
 import 'transfer_test.dart' show StandIn;
 
-typedef _ReadC = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Uint8>, Size);
+typedef _ReadC = Pointer<Utf8> Function(
+  Pointer<Utf8>,
+  Pointer<Uint8>,
+  ffi.Size,
+);
 typedef _Read = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Uint8>, int);
 
 /// The iPhone's half: whether it can, what waits, and reading it, once, into
@@ -282,19 +286,15 @@ void main() {
         find.textContaining('Sign in again to get changes'),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('Settings'));
-      await tester.pumpAndSettle();
-      final entry = find.byKey(const ValueKey('import'));
-      await tester.scrollUntilVisible(
-        entry,
-        200,
-        scrollable: find
-            .descendant(
-              of: find.byType(SettingsPage),
-              matching: find.byType(Scrollable),
-            )
-            .first,
+      await tester.tap(
+        find.descendant(
+          of: find.byType(NavigationBar),
+          matching: find.text('Settings'),
+        ),
       );
+      final entry = find.byKey(const ValueKey('import'));
+      await pumpUntil(tester, entry);
+      await tester.ensureVisible(entry);
       await tester.pumpAndSettle();
       await tester.tap(entry);
       await tester.pumpAndSettle();

@@ -11,7 +11,6 @@ import 'package:flutter/material.dart';
 
 import 'core.dart';
 import 'theme.dart';
-import 'widgets.dart';
 
 /// Whether another app's items wait to come in, told when that changes.
 class Exchange extends ChangeNotifier {

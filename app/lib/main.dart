@@ -429,7 +429,7 @@ class _PassBundleAppState extends State<PassBundleApp> {
     if (call.method == 'expiring') expiringAsked.value++;
     // Another app handed its passwords over while PassBundle runs: the vault
     // shown takes them, now or once it's unlocked (exchange.dart).
-    if (call.method == 'exchange') await exchange.check();
+    if (call.method == 'exchange') unawaited(exchange.check());
     // The Mac's Edit menu, Cut and Copy: what Command-X and Command-C do
     // where the keyboard is, so a secret field the person showed copies
     // through the core (secret_copy.dart), and a hidden one copies nothing.
