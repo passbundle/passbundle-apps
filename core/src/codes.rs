@@ -62,6 +62,8 @@ mod tests {
             email: "ana@example.test".into(),
             key: None,
             private_key: None,
+            keykeeper_kem_private_key: None,
+            keykeeper_kem_public_key: None,
             organizations: Vec::new(),
             organizations_new: serde_json::Value::Null,
             premium,

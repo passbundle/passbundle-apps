@@ -245,6 +245,28 @@ pub fn offered<'caller>(mut unowned_env: EnvUnowned<'caller>, _class: JClass<'ca
         .resolve::<ThrowRuntimeExAndDefault>();
 }
 
+/// Autofill filled an item (FillActivity, once its values went to the other
+/// app): its organization's event log hears of it, as upstream's apps tell
+/// theirs (activity.rs; DESIGN.md in the meta repo, "Activity from the
+/// apps"). Nothing for the person's own items. Never waits.
+#[cfg(feature = "ffi")]
+#[jni_mangle("com.passbundle.app.Core")]
+pub fn filled<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
+    account: JString<'caller>,
+    id: JString<'caller>,
+) {
+    unowned_env
+        .with_env(|env| -> JniResult<()> {
+            let account = account.try_to_string(env)?;
+            let id = id.try_to_string(env)?;
+            crate::ffi::filled(&account, &id);
+            Ok(())
+        })
+        .resolve::<ThrowRuntimeExAndDefault>();
+}
+
 /// Opens the core on the app's own folder unless it's open: the autofill
 /// service can start the app's process without its screens (or Dart).
 #[cfg(feature = "ffi")]

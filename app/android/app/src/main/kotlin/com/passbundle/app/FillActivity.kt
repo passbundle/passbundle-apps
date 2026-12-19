@@ -121,10 +121,18 @@ class FillActivity : Activity() {
      */
     private fun handBackList(fields: Fields) = finishWith(Responses.forFields(this, fields, keyboard = Inline.keyboard(this, intent)))
 
-    /** Hands back the picked item's values for the fields; a login's is remembered for the code screen after it. */
+    /**
+     * Hands back the picked item's values for the fields; a login's is
+     * remembered for the code screen after it. A fill of an organization's
+     * item is noted for its event log first, while the vault is still open
+     * (with "Immediately" it locks as this finishes).
+     */
     private fun finishFilled(fields: Fields, account: String, item: String, kind: Kind) {
         val filled = Responses.filled(this, fields, account, item, kind)
-        if (filled != null && kind == Kind.LOGIN) Responses.filledLogin(fields, account, item)
+        if (filled != null) {
+            if (kind == Kind.LOGIN) Responses.filledLogin(fields, account, item)
+            Core.filled(account, item)
+        }
         finishWith(filled)
     }
 

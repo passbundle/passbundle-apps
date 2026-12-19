@@ -180,6 +180,14 @@ object Core {
      */
     @JvmStatic external fun waitingSignIns(account: String): String?
 
+    /**
+     * Autofill filled an item, picked by the person, from its account: its
+     * organization's event log hears of it, as upstream's apps tell theirs
+     * (DESIGN.md in the meta repo, "Activity from the apps"). Nothing for the
+     * person's own items. Never waits: call it before the vault may lock.
+     */
+    @JvmStatic external fun filled(account: String, id: String)
+
     /** Opens the core on the app's own folder unless it's open (autofill can start the app without its screens). */
     @JvmStatic external fun openIfClosed(dir: String)
 
