@@ -20,6 +20,8 @@ pub mod device_signin;
 pub mod error;
 pub mod expiration;
 pub mod export;
+#[cfg(not(phone))]
+pub mod extension_inventory;
 pub mod fill_rules;
 pub mod generator;
 pub mod generator_policy;

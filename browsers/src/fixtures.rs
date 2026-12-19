@@ -710,3 +710,456 @@ impl Keys for TestKeys {
         }
     }
 }
+
+// Browser extensions, for the inventory of extensions (extensions.rs): what
+// Chrome and Firefox write about each one in a profile, with real-looking
+// preferences and manifests and no extension code. Each profile also gets
+// things the inventory must never read, each with a value of its own
+// (`NEVER_READ`): history, a site's cookie setting, an extension's settings
+// and its storage, its code, and Firefox's records of where it starts.
+
+/// Values in the made-up profiles that nothing the inventory reads may hold.
+pub const NEVER_READ: [&str; 8] = [
+    "history.example.test",
+    "cookie-site.example.test",
+    "extension-settings-value",
+    "extension-storage-on-disk",
+    "extension-code-sentinel",
+    "addon-home.example.test",
+    "startup-listener.example.test",
+    "optional-permission-sentinel",
+];
+
+/// Every profile folder whose extensions were read, in this process: tests
+/// check a profile nobody may see never is.
+static EXTENSIONS_READ: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+pub(crate) fn note_extensions_read(dir: &Path) {
+    EXTENSIONS_READ
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .push(dir.to_owned());
+}
+
+/// The profile folders under `root` whose extensions were read so far.
+pub fn extensions_read_under(root: &Path) -> Vec<PathBuf> {
+    EXTENSIONS_READ
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .iter()
+        .filter(|d| d.starts_with(root))
+        .cloned()
+        .collect()
+}
+
+/// An extension in a made-up Chromium profile, as Chromium keeps it in the
+/// profile's preferences (`extensions.settings`).
+#[derive(Clone, Debug)]
+pub struct ChromiumExtension {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    /// Chromium's install location: 1 from a store or a file; 2, 3, or 6
+    /// put there by another program; 4 unpacked; 5 and 10 the browser's own;
+    /// 7 and 9 an administrator's policy; 8 the command line.
+    pub location: i64,
+    pub from_webstore: bool,
+    /// Installed with the browser.
+    pub by_default: bool,
+    pub enabled: bool,
+    /// The manifest's `permissions`: API names, and in Manifest V2 hosts too.
+    pub permissions: Vec<String>,
+    /// The manifest's `host_permissions` (Manifest V3).
+    pub host_permissions: Vec<String>,
+    /// Where its content scripts run.
+    pub content_scripts: Vec<String>,
+    /// What Chromium records it was granted (`active_permissions`): API
+    /// names, hosts, and where its scripts run. None: only the manifest says.
+    pub active: Option<(Vec<String>, Vec<String>, Vec<String>)>,
+    /// Its manifest only in its own folder, not in the preferences.
+    pub manifest_on_disk: bool,
+    /// Its name is `__MSG_appName__`, with the name in its default locale.
+    pub localized: bool,
+    /// The browser's blocklist marks it (malware).
+    pub blocklisted: bool,
+    /// In `Secure Preferences`, as Chrome keeps it on Windows and the Mac.
+    pub secure: bool,
+    pub theme: bool,
+    /// Edge's store's update address in its manifest, without
+    /// `from_webstore`, as Edge keeps one from its own store.
+    pub edge_store: bool,
+}
+
+impl ChromiumExtension {
+    /// From its store, turned on, asking for nothing.
+    pub fn new(id: &str, name: &str, version: &str) -> Self {
+        ChromiumExtension {
+            id: id.into(),
+            name: name.into(),
+            version: version.into(),
+            location: 1,
+            from_webstore: true,
+            by_default: false,
+            enabled: true,
+            permissions: Vec::new(),
+            host_permissions: Vec::new(),
+            content_scripts: Vec::new(),
+            active: None,
+            manifest_on_disk: false,
+            localized: false,
+            blocklisted: false,
+            secure: false,
+            theme: false,
+            edge_store: false,
+        }
+    }
+
+    pub fn permissions(mut self, permissions: &[&str]) -> Self {
+        self.permissions = permissions.iter().map(|p| p.to_string()).collect();
+        self
+    }
+
+    pub fn hosts(mut self, hosts: &[&str]) -> Self {
+        self.host_permissions = hosts.iter().map(|h| h.to_string()).collect();
+        self
+    }
+
+    pub fn scripts(mut self, matches: &[&str]) -> Self {
+        self.content_scripts = matches.iter().map(|m| m.to_string()).collect();
+        self
+    }
+
+    pub fn location(mut self, location: i64, from_webstore: bool) -> Self {
+        self.location = location;
+        self.from_webstore = from_webstore;
+        self
+    }
+}
+
+/// An add-on in a made-up Firefox profile, as Firefox keeps it in the
+/// profile's `extensions.json`.
+#[derive(Clone, Debug)]
+pub struct FirefoxAddOn {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    /// `extension`, or `theme`, `dictionary`, `locale`.
+    pub kind: String,
+    /// `app-profile`, `app-temporary`, `app-system-defaults`, and so on.
+    pub location: String,
+    /// `installTelemetryInfo.source`: `amo`, `about:addons`,
+    /// `enterprise-policy`, `file-url`, or `temporary-addon`.
+    pub installed_by: Option<String>,
+    pub active: bool,
+    /// Put there by another program.
+    pub foreign_install: bool,
+    pub permissions: Vec<String>,
+    pub origins: Vec<String>,
+    /// Mozilla's blocklist blocks it.
+    pub blocked: bool,
+}
+
+impl FirefoxAddOn {
+    /// From addons.mozilla.org, turned on, asking for nothing.
+    pub fn new(id: &str, name: &str, version: &str) -> Self {
+        FirefoxAddOn {
+            id: id.into(),
+            name: name.into(),
+            version: version.into(),
+            kind: "extension".into(),
+            location: "app-profile".into(),
+            installed_by: Some("amo".into()),
+            active: true,
+            foreign_install: false,
+            permissions: Vec::new(),
+            origins: Vec::new(),
+            blocked: false,
+        }
+    }
+
+    pub fn permissions(mut self, permissions: &[&str], origins: &[&str]) -> Self {
+        self.permissions = permissions.iter().map(|p| p.to_string()).collect();
+        self.origins = origins.iter().map(|o| o.to_string()).collect();
+        self
+    }
+}
+
+/// A made-up extension's manifest, as Chromium has it.
+fn chromium_manifest(ext: &ChromiumExtension) -> Value {
+    let mut manifest = json!({
+        "manifest_version": 3,
+        "name": if ext.localized { "__MSG_appName__" } else { ext.name.as_str() },
+        "version": ext.version,
+        "description": "A made-up extension for tests.",
+        "permissions": ext.permissions,
+        "host_permissions": ext.host_permissions,
+        "background": { "service_worker": "background.js" },
+        "icons": { "128": "icon128.png" },
+    });
+    if !ext.content_scripts.is_empty() {
+        manifest["content_scripts"] =
+            json!([{ "matches": ext.content_scripts, "js": ["content.js"] }]);
+    }
+    if ext.localized {
+        manifest["default_locale"] = json!("en");
+    }
+    if ext.from_webstore {
+        manifest["update_url"] = json!("https://clients2.google.com/service/update2/crx");
+    }
+    if ext.edge_store {
+        manifest["update_url"] = json!("https://edge.microsoft.com/extensionwebstorebase/v1/crx");
+    }
+    if ext.theme {
+        manifest["theme"] = json!({ "colors": { "frame": [71, 105, 91] } });
+    }
+    manifest
+}
+
+/// Reads a made-up profile's preferences file, or an empty one.
+fn read_prefs(path: &Path) -> Value {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}))
+}
+
+impl Fixture {
+    /// Puts extensions in a made-up Chromium profile (its folder, from
+    /// `chromium`): their entries in its preferences, with the fields Chromium
+    /// writes besides the ones the inventory reads, each one's folder (its
+    /// manifest when it's kept there, its default locale's messages, and a
+    /// script), and things the inventory must never read (`NEVER_READ`).
+    pub fn chromium_extensions(&self, profile_dir: &Path, extensions: &[ChromiumExtension]) {
+        let prefs_path = profile_dir.join("Preferences");
+        let secure_path = profile_dir.join("Secure Preferences");
+        let mut prefs = read_prefs(&prefs_path);
+        let mut secure = read_prefs(&secure_path);
+        prefs["browser"]["last_visited"] = json!("https://history.example.test/visited");
+        prefs["profile"]["content_settings"]["exceptions"]["cookies"]
+            ["https://cookie-site.example.test:443,*"] =
+            json!({ "last_modified": "13350000000000000", "setting": 1 });
+        secure["protection"]["macs"]["browser"]["show_home_button"] =
+            json!("0F1E2D3C4B5A69788796A5B4C3D2E1F0");
+        for ext in extensions {
+            let unpacked = matches!(ext.location, 4 | 8);
+            let folder = if unpacked {
+                self.root.join("unpacked").join(&ext.id)
+            } else {
+                profile_dir
+                    .join("Extensions")
+                    .join(&ext.id)
+                    .join(format!("{}_0", ext.version))
+            };
+            std::fs::create_dir_all(folder.join("_locales").join("en"))
+                .expect("the extension's folder");
+            let manifest = chromium_manifest(ext);
+            if ext.manifest_on_disk {
+                std::fs::write(folder.join("manifest.json"), manifest.to_string())
+                    .expect("manifest.json");
+            }
+            std::fs::write(
+                folder.join("_locales").join("en").join("messages.json"),
+                json!({
+                    "appName": { "message": ext.name, "description": "The extension's name." },
+                    "appDesc": { "message": "Made up for tests.", "description": "Its description." },
+                })
+                .to_string(),
+            )
+            .expect("messages.json");
+            std::fs::write(
+                folder.join("background.js"),
+                "// extension-code-sentinel: never read.\n",
+            )
+            .expect("background.js");
+            let storage = profile_dir.join("Local Extension Settings").join(&ext.id);
+            std::fs::create_dir_all(&storage).expect("the extension's storage");
+            std::fs::write(storage.join("000003.log"), "extension-storage-on-disk")
+                .expect("the extension's storage");
+
+            let path = if unpacked {
+                folder.to_string_lossy().into_owned()
+            } else {
+                format!("{}/{}_0", ext.id, ext.version)
+            };
+            let mut entry = json!({
+                "location": ext.location,
+                "from_webstore": ext.from_webstore,
+                "was_installed_by_default": ext.by_default,
+                "was_installed_by_oem": false,
+                "state": if ext.enabled { 1 } else { 0 },
+                "disable_reasons": if ext.enabled { json!([]) } else { json!([1]) },
+                "install_time": "13350000000000000",
+                "first_install_time": "13350000000000000",
+                "path": path,
+                "preferences": { "saved": "extension-settings-value" },
+                "regular_only_preferences": {},
+                "content_settings": [],
+                "incognito_content_settings": [],
+                "events": ["runtime.onInstalled"],
+                "serviceworkerevents": ["tabs.onUpdated"],
+                "commands": {},
+                "lastpingday": "13350000000000000",
+                "newAllowFileAccess": true,
+            });
+            if !ext.manifest_on_disk {
+                entry["manifest"] = manifest;
+            }
+            if let Some((api, explicit, scriptable)) = &ext.active {
+                let granted = json!({
+                    "api": api,
+                    "explicit_host": explicit,
+                    "manifest_permissions": [],
+                    "scriptable_host": scriptable,
+                });
+                entry["active_permissions"] = granted.clone();
+                entry["granted_permissions"] = granted;
+            }
+            if ext.blocklisted {
+                entry["blacklist_state"] = json!(1);
+            }
+            let into = if ext.secure { &mut secure } else { &mut prefs };
+            into["extensions"]["settings"][ext.id.as_str()] = entry;
+        }
+        std::fs::write(&prefs_path, prefs.to_string()).expect("Preferences");
+        std::fs::write(&secure_path, secure.to_string()).expect("Secure Preferences");
+        std::fs::write(
+            profile_dir.join("History"),
+            "SQLite format 3\0https://history.example.test/visited",
+        )
+        .expect("History");
+    }
+
+    /// Puts add-ons in a made-up Firefox profile (its folder, from
+    /// `firefox`): `extensions.json`, with the fields Firefox writes besides
+    /// the ones the inventory reads, and things it must never read
+    /// (`NEVER_READ`).
+    pub fn firefox_add_ons(&self, profile_dir: &Path, add_ons: &[FirefoxAddOn]) {
+        let addons: Vec<Value> = add_ons
+            .iter()
+            .map(|a| {
+                // In parts: one json! of every field is past the macro's
+                // recursion limit.
+                let path = profile_dir
+                    .join("extensions")
+                    .join(format!("{}.xpi", a.id));
+                let telemetry = a
+                    .installed_by
+                    .as_ref()
+                    .map(|s| json!({ "source": s, "method": "amWebAPI" }));
+                let parts = [
+                    json!({
+                        "id": a.id,
+                        "syncGUID": "{a1b2c3d4-0000-4000-8000-000000000001}",
+                        "version": a.version,
+                        "type": a.kind,
+                        "loader": null,
+                        "updateURL": null,
+                        "installOrigins": null,
+                        "manifestVersion": 2,
+                        "optionsURL": null,
+                        "optionsType": null,
+                        "aboutURL": null,
+                    }),
+                    json!({
+                        "defaultLocale": {
+                            "name": a.name,
+                            "description": "A made-up add-on for tests.",
+                            "creator": "Made Up",
+                            "homepageURL": "https://addon-home.example.test/",
+                        },
+                        "visible": true,
+                        "active": a.active,
+                        "userDisabled": !a.active,
+                        "appDisabled": false,
+                        "embedderDisabled": false,
+                        "installDate": 1_767_225_600_000_i64,
+                        "updateDate": 1_767_225_600_000_i64,
+                        "applyBackgroundUpdates": 1,
+                        "path": path.to_string_lossy(),
+                    }),
+                    json!({
+                        "skinnable": false,
+                        "sourceURI": "https://addons.mozilla.org/firefox/downloads/file/1/made_up.xpi",
+                        "releaseNotesURI": null,
+                        "softDisabled": false,
+                        "foreignInstall": a.foreign_install,
+                        "strictCompatibility": true,
+                        "locales": [],
+                        "targetApplications": [
+                            { "id": "toolkit@mozilla.org", "minVersion": "58.0", "maxVersion": null },
+                        ],
+                        "targetPlatforms": [],
+                        "signedState": 2,
+                        "signedTypes": [2, 1],
+                    }),
+                    json!({
+                        "seen": true,
+                        "dependencies": [],
+                        "incognito": "spanning",
+                        "userPermissions": {
+                            "permissions": a.permissions,
+                            "origins": a.origins,
+                            "data_collection": [],
+                        },
+                        "optionalPermissions": {
+                            "permissions": ["optional-permission-sentinel"],
+                            "origins": [],
+                            "data_collection": [],
+                        },
+                        "icons": {},
+                        "iconURL": null,
+                        "blocklistAttentionDismissed": false,
+                        "blocklistState": if a.blocked { 2 } else { 0 },
+                        "blocklistURL": null,
+                    }),
+                    json!({
+                        "startupData": { "persistentListeners": { "webRequest": {
+                            "onBeforeRequest": [[
+                                {
+                                    "urls": ["https://startup-listener.example.test/*"],
+                                    "types": null,
+                                    "tabId": null,
+                                    "windowId": null,
+                                    "incognito": null,
+                                },
+                                ["blocking"],
+                            ]],
+                        } } },
+                        "hidden": false,
+                        "installTelemetryInfo": telemetry,
+                        "recommendationState": null,
+                        "rootURI": "jar:file:///made-up/!/",
+                        "location": a.location,
+                    }),
+                ];
+                let mut addon = serde_json::Map::new();
+                for part in parts {
+                    if let Value::Object(fields) = part {
+                        addon.extend(fields);
+                    }
+                }
+                Value::Object(addon)
+            })
+            .collect();
+        std::fs::write(
+            profile_dir.join("extensions.json"),
+            json!({ "schemaVersion": 36, "addons": addons }).to_string(),
+        )
+        .expect("extensions.json");
+        for a in add_ons {
+            let storage = profile_dir.join("browser-extension-data").join(&a.id);
+            std::fs::create_dir_all(&storage).expect("the add-on's storage");
+            std::fs::write(
+                storage.join("storage.js"),
+                "{\"kept\":\"extension-storage-on-disk\"}",
+            )
+            .expect("the add-on's storage");
+        }
+        std::fs::write(
+            profile_dir.join("places.sqlite"),
+            "SQLite format 3\0https://history.example.test/visited",
+        )
+        .expect("places.sqlite");
+    }
+}

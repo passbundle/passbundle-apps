@@ -16,9 +16,10 @@
 // enforces them (plan.dart). On a phone, which organizations see how many of
 // the person's own passwords are weak, reused, or exposed (own_health.dart),
 // as a computer's Health says, and expiration reminders while PassBundle is
-// closed (closed_reminders.dart). Under the account, which of its
-// organizations see what the person does with their items here, by name
-// ([activityLine]).
+// closed (closed_reminders.dart). On a computer, whether an organization
+// sees the browser extensions on it (extension_inventory.dart). Under the
+// account, which of its organizations see what the person does with their
+// items here, by name ([activityLine]).
 //
 // A vault that stays on this device (local_vault.dart) has its own: its name
 // and color, when it locks, the sheet, and "Delete this vault", with the
@@ -35,6 +36,7 @@ import 'accounts.dart';
 import 'autofill_offer.dart';
 import 'closed_reminders.dart';
 import 'core.dart';
+import 'extension_inventory.dart';
 import 'icons.dart';
 import 'local_vault.dart';
 import 'own_health.dart';
@@ -165,6 +167,13 @@ class _SettingsListState extends State<SettingsList> {
   late final List<String> seenBy = isPhone && !widget.local
       ? core.ownHealthSeenBy()
       : const [];
+
+  /// On a computer, the organizations that see the browser extensions on
+  /// it, and whether for every profile (extension_inventory.dart).
+  late final ({List<String> names, bool everyProfile}) extensions =
+      !isPhone && !widget.local
+      ? core.extensionInventorySeenBy()
+      : (names: const <String>[], everyProfile: false);
 
   /// The account's organizations that see what the person does with their
   /// items here, by name ([activityLine]).
@@ -780,6 +789,23 @@ class _SettingsListState extends State<SettingsList> {
               ListTile(
                 key: const ValueKey('settings-own-health-seen-by'),
                 leading: const Icon(Icons.visibility_outlined),
+                title: Text(line, style: const TextStyle(fontSize: 14)),
+              ),
+            ],
+          ),
+        // On a computer: whether an organization sees which browser
+        // extensions are on it, and for which profiles.
+        if (extensionInventoryLine(
+              extensions.names,
+              everyProfile: extensions.everyProfile,
+            )
+            case final line?)
+          SettingsGroup(
+            title: 'Browser extensions',
+            children: [
+              ListTile(
+                key: const ValueKey('settings-extension-inventory'),
+                leading: const Icon(Icons.extension_outlined),
                 title: Text(line, style: const TextStyle(fontSize: 14)),
               ),
             ],
