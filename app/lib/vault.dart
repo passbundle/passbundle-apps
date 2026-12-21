@@ -391,6 +391,8 @@ class VaultScreenState extends State<VaultScreen> {
       // So does what another app handed over, which comes in first.
       if (!saving && !widget.local && exchange.waiting) {
         saving = true;
+        // Signed in again since, or another account's vault: asked afresh.
+        exchange.signInFirst = false;
         await takeExchange();
         if (!mounted) return;
       }
@@ -1249,7 +1251,13 @@ class VaultScreenState extends State<VaultScreen> {
   /// into this account. An import that's open already takes it itself, or it
   /// waits for that one to close.
   Future<void> takeExchange() async {
-    if (!mounted || widget.local || !exchange.waiting || importOpen) return;
+    if (!mounted || widget.local || !exchange.waiting) return;
+    if (exchange.signInFirst) {
+      // The server just said so: the banner with "Sign in again".
+      if (!signedOut) setState(() => signedOut = true);
+      return;
+    }
+    if (importOpen) return;
     await showImport(
       context,
       exchange: true,

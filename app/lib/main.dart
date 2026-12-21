@@ -429,7 +429,7 @@ class _PassBundleAppState extends State<PassBundleApp> {
     if (call.method == 'expiring') expiringAsked.value++;
     // Another app handed its passwords over while PassBundle runs: the vault
     // shown takes them, now or once it's unlocked (exchange.dart).
-    if (call.method == 'exchange') unawaited(exchange.check());
+    if (call.method == 'exchange') unawaited(exchange.arrived());
     // The Mac's Edit menu, Cut and Copy: what Command-X and Command-C do
     // where the keyboard is, so a secret field the person showed copies
     // through the core (secret_copy.dart), and a hidden one copies nothing.
@@ -657,12 +657,16 @@ class _PassBundleAppState extends State<PassBundleApp> {
             child: WindowChrome(
               integrated: vault && isWide(context),
               pages: shown,
-              // An account's open vault takes what waits by itself.
-              child: exchange.waiting && !(vault && !local)
+              // An account's open vault takes what waits by itself, if it's
+              // still signed in.
+              child:
+                  exchange.waiting &&
+                      (exchange.signInFirst || !(vault && !local))
                   ? ExchangeNotice(
                       words: exchangeNotice(
                         state: adding ? null : state['state'] as String?,
                         local: local && !adding,
+                        signInFirst: exchange.signInFirst,
                       ),
                       child: child!,
                     )

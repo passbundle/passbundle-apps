@@ -526,7 +526,10 @@ class _ImportDialogState extends State<ImportDialog> {
   /// over: they're what this import is for now. Not over a file that's being
   /// asked about.
   void exchangeArrived() {
-    if (!closing && phone.exchange.waiting && stage == _Stage.choosing) {
+    if (!closing &&
+        phone.exchange.waiting &&
+        !phone.exchange.signInFirst &&
+        stage == _Stage.choosing) {
       takeExchange();
     }
   }
@@ -541,9 +544,13 @@ class _ImportDialogState extends State<ImportDialog> {
       error = null;
     });
     final answer = await whileBusy(Core.exchangeRead);
+    // Signed out on the server: nothing was asked for, and it waits.
+    if (!answer.ok && answer.signedOut) phone.exchange.signInFirst = true;
     // It's used, or waits on if the vault locked meanwhile.
     await phone.exchange.check();
     if (!mounted) return;
+    // The notice over the vault says what to do.
+    if (widget.exchange && phone.exchange.signInFirst) return close();
     if (answer.ok) {
       showSummary(answer);
     } else {

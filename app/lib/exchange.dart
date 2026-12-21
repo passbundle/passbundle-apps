@@ -20,6 +20,11 @@ class Exchange extends ChangeNotifier {
   /// Some wait for an account to be unlocked.
   bool waiting = false;
 
+  /// The account it was to go into has been signed out on the server, so it
+  /// waits, unasked for, until the person signs in again (or opens another
+  /// account's vault).
+  bool signInFirst = false;
+
   /// An account was made just now: the next vault to open offers this, once.
   bool accountJustMade = false;
 
@@ -32,9 +37,15 @@ class Exchange extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// The phone says one arrived: tried afresh, whatever became of the last.
+  Future<void> arrived() {
+    signInFirst = false;
+    return check();
+  }
+
   /// "Not now": the phone forgets it, and the items are never asked for.
   Future<void> forget() async {
-    waiting = false;
+    waiting = signInFirst = false;
     notifyListeners();
     await Core.exchangeForget();
   }
@@ -45,7 +56,7 @@ class Exchange extends ChangeNotifier {
   /// Tests only: as before anything was asked.
   @visibleForTesting
   void reset() {
-    here = waiting = accountJustMade = false;
+    here = waiting = signInFirst = accountJustMade = false;
   }
 }
 
@@ -55,7 +66,7 @@ final exchange = Exchange();
 const exchangeSteps = [
   'Open the Passwords app, and tap the … button.',
   'Tap Export Data to Another App.',
-  'Choose what to bring, then Continue.',
+  'Choose what to bring, then Continue, and Continue on the next page.',
   'Choose PassBundle, and confirm. PassBundle opens again with what you chose.',
 ];
 
@@ -83,8 +94,14 @@ class ExchangeSteps extends StatelessWidget {
 }
 
 /// What the notice over a screen says while another app's items wait and no
-/// account's vault is open to take them.
-String exchangeNotice({required String? state, required bool local}) => local
+/// account's vault can take them.
+String exchangeNotice({
+  required String? state,
+  required bool local,
+  bool signInFirst = false,
+}) => signInFirst
+    ? 'Another app\'s passwords are waiting. You\'ve been signed out, so sign in again to bring them in.'
+    : local
     ? 'Another app\'s passwords are waiting. A vault on this device can\'t take them yet: switch to an account, or sign in to one.'
     : state == 'locked'
     ? 'Another app\'s passwords are waiting. Unlock PassBundle to bring them in.'

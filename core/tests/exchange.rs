@@ -22,7 +22,7 @@ use serde_json::{json, Value};
 
 #[path = "support/stand_in.rs"]
 mod stand_in;
-use stand_in::{open, sent, stand_in, user_key, Sample, IT, ORG};
+use stand_in::{open, sent, stand_in, user_key, Sample, StandIn, IT, ORG};
 
 fn vectors() -> Value {
     serde_json::from_str(include_str!("vectors/credential-exchange-v1.json")).unwrap()
@@ -697,6 +697,27 @@ fn where_an_organization_keeps_items_out_of_personal_it_goes_in_a_shared_folder(
     assert_eq!(saved.added, 1);
     let bodies = sent(&asked, "POST /api/ciphers/import-organization");
     assert_eq!(bodies.len(), 1);
+}
+
+/// Asked before the phone is, which gives the items only once: an ended
+/// session says so, and a vault that's offline can still take them.
+#[test]
+fn an_ended_session_is_known_before_anything_is_taken() {
+    let server = StandIn::start(vec![], &[]);
+    let sample = Sample::new(&server.url, &[], |_| {});
+    let mut app = sample.unlocked();
+    assert!(app.ready_for_exchange().is_ok());
+    *server.signed_out.lock().unwrap() = true;
+    assert!(matches!(app.ready_for_exchange(), Err(Error::SignedOut)));
+    // And again, now that this device knows; the vault stays open to read.
+    assert!(matches!(app.ready_for_exchange(), Err(Error::SignedOut)));
+    assert!(app.vault().is_some());
+
+    let offline = Sample::new("http://127.0.0.1:9", &[], |_| {});
+    let mut app = offline.unlocked();
+    assert!(app.ready_for_exchange().is_ok());
+    app.lock();
+    assert!(app.ready_for_exchange().is_err());
 }
 
 #[test]

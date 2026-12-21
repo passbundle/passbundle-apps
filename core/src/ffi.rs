@@ -3473,9 +3473,10 @@ pub unsafe extern "C" fn pb_import_read(
 /// the phone's own code wipes after. `{ok, read: "read", ...}`, what it holds
 /// (`import_summary`), to save with `pb_import_save` or give up with
 /// `pb_import_cancel`; nothing is sent. `unlocked` is false, and the
-/// document isn't read, when the account isn't open: with no document (null,
-/// or no bytes), that's all it says, for the phone to ask before it takes
-/// the items from the system, which it can do only once.
+/// document isn't read, when the account isn't open. With no document (null,
+/// or no bytes), it only says whether the account can take one, for the
+/// phone to ask before it takes the items from the system, which it can do
+/// only once: that syncs, and with the session ended says so (`signedOut`).
 ///
 /// # Safety
 /// `account` is null or a NUL-terminated UTF-8 string, and `document` is
@@ -3501,7 +3502,10 @@ pub unsafe extern "C" fn pb_import_exchange(
             });
         }
         if document.is_empty() {
-            return json!({ "ok": true, "unlocked": true });
+            return match app.ready_for_exchange() {
+                Ok(()) => json!({ "ok": true, "unlocked": true }),
+                Err(e) => failed(e),
+            };
         }
         match app.read_exchange(document) {
             Ok(()) => import_summary(app),

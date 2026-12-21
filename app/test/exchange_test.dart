@@ -12,6 +12,7 @@ import 'dart:convert';
 import 'dart:ffi' hide Size;
 import 'dart:ffi' as ffi show Size;
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:ffi/ffi.dart';
 import 'package:flutter/material.dart';
@@ -47,6 +48,9 @@ class ExchangeStandIn extends PhoneStandIn {
 
   /// What the other app handed over, until it's read or forgotten.
   Object? document;
+  var tries = 0;
+
+  /// The times it was used: iOS gives the items once.
   var reads = 0;
   var forgets = 0;
 
@@ -60,16 +64,28 @@ class ExchangeStandIn extends PhoneStandIn {
         document = null;
         return null;
       case 'exchangeRead':
+        tries++;
+        final account = (call.arguments as Map)['account'] as String;
+        // Whether the account can take it, before it's used.
+        final ready = await _into(account, const []);
+        if (ready['ok'] != true) return ready;
         reads++;
         final text = utf8.encode(jsonEncode(document));
         document = null;
-        return _into((call.arguments as Map)['account'] as String, text);
+        return _into(account, text);
     }
     return null;
   }
 
   /// As Swift calls it (Runner-Bridging-Header.h).
-  static Map<String, dynamic> _into(String account, List<int> document) {
+  /// Off this isolate, as Swift is off the main thread: it waits for the
+  /// server, whose stand-in answers here.
+  static Future<Map<String, dynamic>> _into(
+    String account,
+    List<int> document,
+  ) => Isolate.run(() => _call(account, document));
+
+  static Map<String, dynamic> _call(String account, List<int> document) {
     final core = DynamicLibrary.open(Platform.environment['PB_CORE_LIB']!);
     final read = core.lookupFunction<_ReadC, _Read>('pb_import_exchange');
     final free = core
@@ -152,6 +168,29 @@ void main() {
     await tester.ensureVisible(find.text('Sign in').last);
     await tester.tap(find.text('Sign in').last);
     return standIn;
+  }
+
+  /// Until the vault is open and its sync is done.
+  Future<void> open(WidgetTester tester) async {
+    await pumpUntil(tester, find.text('Logins'));
+    await pumpUntil(tester, find.byTooltip('Sync'));
+    await tester.pumpAndSettle();
+  }
+
+  /// PassBundle signed in to a stand-in for the server.
+  Future<StandIn> signedIn(WidgetTester tester) async {
+    openEmpty();
+    await tester.pumpWidget(const PassBundleApp());
+    await tester.pumpAndSettle();
+    final standIn = await signIn(tester);
+    await open(tester);
+    return standIn;
+  }
+
+  Future<void> lock(WidgetTester tester) async {
+    await tester.tap(find.byTooltip('Lock'));
+    await tester.pumpAndSettle();
+    expect(find.text('Unlock PassBundle'), findsOneWidget);
   }
 
   testWidgets(
@@ -237,9 +276,10 @@ void main() {
     'locked: it waits and says so; Not now forgets it, and unlocking shows one that waits',
     (tester) async {
       phoneSize(tester);
-      openSample();
-      final phone = ExchangeStandIn(tester, document: vectors());
-      await tester.pumpWidget(const PassBundleApp());
+      final phone = ExchangeStandIn(tester);
+      await signedIn(tester);
+      await lock(tester);
+      await phone.arrive(tester, vectors());
       await tester.pumpAndSettle();
       expect(
         find.text(
@@ -262,11 +302,7 @@ void main() {
       expect(phone.reads, 1);
       await pumpUntil(tester, find.text('Cancel'));
       await tester.tap(find.text('Cancel'));
-      await pumpUntil(
-        tester,
-        find.textContaining('Sign in again to get changes'),
-      );
-      await tester.pumpAndSettle();
+      await open(tester);
       expect(find.byKey(go), findsNothing);
       expect(find.byKey(notice), findsNothing);
     },
@@ -276,16 +312,8 @@ void main() {
     'the steps are first in Import, and the import that\'s open takes what arrives',
     (tester) async {
       phoneSize(tester);
-      openSample();
       final phone = ExchangeStandIn(tester);
-      await tester.pumpWidget(const PassBundleApp());
-      await tester.pumpAndSettle();
-      await unlock(tester);
-      await pumpUntil(
-        tester,
-        find.textContaining('Sign in again to get changes'),
-      );
-      await tester.pumpAndSettle();
+      await signedIn(tester);
       await tester.tap(
         find.descendant(
           of: find.byType(NavigationBar),
@@ -328,6 +356,12 @@ void main() {
       await tester.pumpAndSettle();
       expect(phone.reads, 2);
       await tester.tap(find.text('Cancel'));
+      // This one closes, and then the next one's opens.
+      await pumpUntilGone(
+        tester,
+        find.byKey(go),
+        step: const Duration(milliseconds: 50),
+      );
       await pumpUntil(tester, find.byKey(go));
       await tester.pumpAndSettle();
       expect(phone.reads, 3);
@@ -341,16 +375,8 @@ void main() {
     'locked on the way to the other app, with Import open: what arrives comes in once it\'s unlocked',
     (tester) async {
       phoneSize(tester);
-      openSample();
       final phone = ExchangeStandIn(tester);
-      await tester.pumpWidget(const PassBundleApp());
-      await tester.pumpAndSettle();
-      await unlock(tester);
-      await pumpUntil(
-        tester,
-        find.textContaining('Sign in again to get changes'),
-      );
-      await tester.pumpAndSettle();
+      await signedIn(tester);
       unawaited(showImport(tester.element(find.byType(VaultScreen))));
       await tester.pumpAndSettle();
       expect(find.byKey(steps), findsOneWidget);
@@ -447,6 +473,59 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Bring your passwords in'), findsNothing);
       expect(exchange.accountJustMade, isFalse);
+    },
+  );
+
+  testWidgets(
+    'signed out on the server: nothing is used up; it says so once, waits, and comes in after signing in again',
+    (tester) async {
+      phoneSize(tester);
+      final phone = ExchangeStandIn(tester);
+      final standIn = await signedIn(tester);
+      standIn.ended = true;
+      await phone.arrive(tester, vectors());
+      const signInFirst =
+          'Another app\'s passwords are waiting. You\'ve been signed out, so sign in again to bring them in.';
+      await pumpUntil(tester, find.text(signInFirst));
+      await tester.pumpAndSettle();
+      // Asked once, and not again by itself: the token is still there.
+      expect(phone.tries, 1);
+      expect(phone.reads, 0);
+      expect(phone.document, isNotNull);
+      expect(find.byKey(go), findsNothing);
+      expect(find.byType(Dialog), findsNothing);
+
+      // In an import of the person's own, it says so there.
+      unawaited(showImport(tester.element(find.byType(VaultScreen))));
+      await tester.pumpAndSettle();
+      expect(find.byKey(steps), findsOneWidget);
+      expect(phone.tries, 1);
+      await phone.arrive(tester, vectors());
+      await pumpUntil(tester, find.byKey(const ValueKey('import-error')));
+      expect(find.textContaining('Sign in again'), findsWidgets);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(phone.tries, 2);
+      expect(phone.reads, 0);
+
+      standIn.ended = false;
+      // The vault's own banner, which the server's word brought.
+      await tester.tap(find.widgetWithText(TextButton, 'Sign in'));
+      await tester.pumpAndSettle();
+      expect(find.text(signInFirst), findsOneWidget);
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Master password'),
+        samplePassword,
+      );
+      await tester.ensureVisible(find.text('Sign in').last);
+      await tester.tap(find.text('Sign in').last);
+      await pumpUntil(tester, find.byKey(go));
+      await tester.pumpAndSettle();
+      expect(find.byKey(notice), findsNothing);
+      expect(phone.reads, 1);
+      expect(find.textContaining('17 items come in'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
     },
   );
 }

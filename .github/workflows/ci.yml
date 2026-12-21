@@ -517,6 +517,11 @@ jobs:
     name: iOS
     runs-on: macos-15
     timeout-minutes: 110
+    # Not the image's default (16.4): the types iOS 26 hands another app's
+    # passwords over in aren't what that one's SDK has (Exchange.swift, and
+    # its tests), and the App Store takes only builds with iOS 26's SDK.
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     defaults:
       run:
         shell: bash

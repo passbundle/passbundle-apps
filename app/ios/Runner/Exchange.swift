@@ -63,7 +63,8 @@ final class Exchange {
 
   /// Reads the hand-off that waits into an account: what the core found in it
   /// (`pb_import_exchange`), to save or give up like a file's, or the words
-  /// to show. While the account is locked, the token goes on waiting.
+  /// to show. While the account is locked, or its session has ended, the
+  /// token goes on waiting.
   func read(into account: String) async -> [String: Any] {
     guard let source, token != nil else { return Self.refused(Self.gone) }
     // Asked before the token is used: it works only once.
@@ -85,7 +86,8 @@ final class Exchange {
   }
 
   /// The core's answer, off the main thread: it may wait for a call that has
-  /// the core, such as a sync. With no document, only whether it's unlocked.
+  /// the core, such as a sync. With no document, only whether the account can
+  /// take one: it's unlocked, and still signed in on the server.
   /// The document is overwritten as soon as the core has read it.
   nonisolated private static func core(_ account: String, _ document: HandedOver?) async -> [String: Any] {
     await withCheckedContinuation { done in
