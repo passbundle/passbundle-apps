@@ -1,9 +1,11 @@
 //! Serves the extension: accepts the native-messaging host's connections on
 //! the agent's socket and answers each with [`protocol::Connection`]. Nothing
-//! here listens on the network.
+//! here listens on the network. Only a program installed with the agent (its
+//! host, or the app) is answered ([`Peers`]; DESIGN.md, "Biometric unlock").
 
 use std::{
     io,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicUsize, Ordering},
         Arc,
@@ -28,8 +30,46 @@ pub const HELLO: &str = "keykeeper.host";
 /// a program that opens more is hung up on.
 const MOST_CONNECTIONS: usize = 64;
 
+/// Who the agent answers: a program installed with it, as the OS names the
+/// program at the other end (`passbundle_ipc::installed_with`). The host
+/// beside it and the app it's in or beside each find the agent the same way,
+/// so each side checks the other.
+pub struct Peers {
+    agent: PathBuf,
+    /// A test that is the app itself (core/tests/agent.rs, the app's tests):
+    /// the program `PASSBUNDLE_AGENT_TEST_PEER` names, in test builds only.
+    test: Option<PathBuf>,
+}
+
+impl Peers {
+    /// This agent's.
+    pub fn installed() -> Peers {
+        let agent = std::env::current_exe().unwrap_or_default();
+        #[cfg(feature = "test-authenticator")]
+        let test = std::env::var_os("PASSBUNDLE_AGENT_TEST_PEER").map(PathBuf::from);
+        #[cfg(not(feature = "test-authenticator"))]
+        let test = None;
+        Peers { agent, test }
+    }
+
+    /// Those of the agent at `agent`.
+    pub fn of(agent: PathBuf) -> Peers {
+        Peers { agent, test: None }
+    }
+
+    fn take(&self, program: &Path) -> bool {
+        let same = |a: &Path, b: &Path| match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
+        };
+        passbundle_ipc::installed_with(&self.agent, program, crate::brand::NAME)
+            || self.test.as_deref().is_some_and(|test| same(test, program))
+    }
+}
+
 pub struct Server {
     biometrics: Box<dyn Biometrics>,
+    peers: Peers,
     gate: PromptGate,
     /// What the tray says about items expiring (reminders.rs).
     reminders: Arc<Reminders>,
@@ -55,7 +95,16 @@ impl Drop for Place {
 
 impl Server {
     pub fn new(biometrics: Box<dyn Biometrics>, reminders: Arc<Reminders>) -> Arc<Self> {
+        Self::answering(Peers::installed(), biometrics, reminders)
+    }
+
+    pub fn answering(
+        peers: Peers,
+        biometrics: Box<dyn Biometrics>,
+        reminders: Arc<Reminders>,
+    ) -> Arc<Self> {
         Arc::new(Self {
+            peers,
             biometrics,
             gate: PromptGate::default(),
             reminders,
@@ -79,14 +128,22 @@ impl Server {
     }
 
     fn handle(&self, mut stream: ipc::ServerStream) -> io::Result<()> {
+        // Nothing is read from a program that isn't installed with the agent.
+        if !ipc::client_program(&stream).is_some_and(|program| self.peers.take(&program)) {
+            return Ok(());
+        }
         let mut browser = String::from("your browser");
         let mut connection: Option<Connection> = None;
+        let mut first = true;
         while let Some(frame) = read_frame(&mut stream)? {
             let Ok(text) = std::str::from_utf8(&frame) else {
                 continue;
             };
+            // Only the first frame may name the caller: the host's, before
+            // anything it passes on from whoever started it.
+            let said_hello = std::mem::take(&mut first);
             if connection.is_none() {
-                if let Some(name) = hello(text) {
+                if let Some(name) = hello(text).filter(|_| said_hello) {
                     browser = name;
                     continue;
                 }
@@ -154,6 +211,115 @@ mod tests {
         fn remove(&self, _: &str) {}
     }
 
+    /// The agent's answers for this test program, as for a program installed
+    /// with it: as if the agent were beside it.
+    fn this_one() -> Peers {
+        let this = std::env::current_exe().unwrap();
+        Peers::of(passbundle_ipc::agent_next_to(&this, crate::brand::NAME))
+    }
+
+    /// A private socket, served with `peers` and `prompts`.
+    fn serving(name: &str, peers: Peers, prompts: Box<dyn Biometrics>) -> PathBuf {
+        let base = if cfg!(unix) {
+            "/tmp".into()
+        } else {
+            std::env::temp_dir()
+        };
+        let home = base.join(format!("pb-{name}-{}", std::process::id()));
+        let address = passbundle_ipc::address_for(home.as_os_str(), "PassBundle", "example.test");
+        let listener = ipc::Listener::bind(&address).unwrap();
+        let server = Server::answering(peers, prompts, Arc::default());
+        thread::spawn(move || server.serve(listener));
+        address
+    }
+
+    #[test]
+    fn only_a_program_installed_with_the_agent_is_answered() {
+        let ours = serving("peers-ours", this_one(), Box::new(NoPrompts));
+        assert!(answers(&mut ipc::connect(&ours).unwrap()));
+        // An agent somewhere else: this program isn't installed with it.
+        let elsewhere = std::env::temp_dir()
+            .join("elsewhere")
+            .join("passbundle-agent");
+        let theirs = serving("peers-theirs", Peers::of(elsewhere), Box::new(NoPrompts));
+        assert!(!answers(&mut ipc::connect(&theirs).unwrap()));
+        assert!(!answers(&mut ipc::connect(&theirs).unwrap()));
+    }
+
+    /// Writes down each prompt's words.
+    struct Asked(std::sync::Mutex<Vec<String>>);
+
+    impl Biometrics for Arc<Asked> {
+        fn status(&self) -> BiometricsStatus {
+            BiometricsStatus::Available
+        }
+        fn is_enrolled(&self, _: &str) -> bool {
+            false
+        }
+        fn enroll(&self, _: &str, _: &[u8], reason: &str) -> Answer<()> {
+            self.0.lock().unwrap().push(reason.into());
+            Answer::Canceled
+        }
+        fn unlock(&self, _: &str, _: &str) -> Answer<Zeroizing<Vec<u8>>> {
+            Answer::Canceled
+        }
+        fn authenticate(&self, reason: &str) -> Answer<()> {
+            self.0.lock().unwrap().push(reason.into());
+            Answer::Canceled
+        }
+        fn remove(&self, _: &str) {}
+    }
+
+    #[test]
+    fn only_a_connections_first_frame_names_the_caller() {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        use rsa::{
+            pkcs8::{DecodePrivateKey, EncodePublicKey},
+            Oaep, RsaPrivateKey,
+        };
+        use serde_json::json;
+        let asked = Arc::new(Asked(std::sync::Mutex::new(Vec::new())));
+        let address = serving("hello", this_one(), Box::new(Arc::clone(&asked)));
+        let mut client = ipc::connect(&address).unwrap();
+        let mut send = |value: serde_json::Value| {
+            write_frame(&mut client, value.to_string().as_bytes()).unwrap();
+        };
+        // The host's hello, then one from whoever started it.
+        send(json!({ HELLO: { "browser": "Firefox" } }));
+        send(json!({ HELLO: { "browser": "the PassBundle app" } }));
+        let vectors: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/vectors/native-messaging.json")).unwrap();
+        let der = STANDARD
+            .decode(vectors["rsa"]["privateKeyPkcs8"].as_str().unwrap())
+            .unwrap();
+        let key = RsaPrivateKey::from_pkcs8_der(&der).unwrap();
+        let public = key.to_public_key().to_public_key_der().unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        send(json!({ "appId": "a", "message": {
+            "command": "setupEncryption",
+            "publicKey": STANDARD.encode(public.as_bytes()),
+            "timestamp": now,
+        } }));
+        drop(send);
+        let reply: serde_json::Value =
+            serde_json::from_slice(&read_frame(&mut client).unwrap().unwrap()).unwrap();
+        let wrapped = STANDARD
+            .decode(reply["sharedSecret"].as_str().unwrap())
+            .unwrap();
+        let shared = key.decrypt(Oaep::new::<sha1::Sha1>(), &wrapped).unwrap();
+        let session = crate::channel::SessionKey::from_test_bytes(&shared);
+        let message = json!({
+            "command": "authenticateWithBiometrics", "messageId": 1, "userId": "u", "timestamp": now,
+        });
+        let frame = json!({ "appId": "a", "message": { "encryptedString": session.encrypt(&message.to_string()) } });
+        write_frame(&mut client, frame.to_string().as_bytes()).unwrap();
+        read_frame(&mut client).unwrap().unwrap();
+        assert_eq!(*asked.0.lock().unwrap(), ["Confirm it's you in Firefox"]);
+    }
+
     /// Whether the agent answers on a connection, rather than hanging up.
     fn answers(client: &mut ipc::ClientStream) -> bool {
         let frame = br#"{"appId":"a","message":{"encryptedString":"2.a|b|c"}}"#;
@@ -171,7 +337,7 @@ mod tests {
         let home = base.join(format!("pb-most-{}", std::process::id()));
         let address = passbundle_ipc::address_for(home.as_os_str(), "PassBundle", "example.test");
         let listener = ipc::Listener::bind(&address).unwrap();
-        let server = Server::new(Box::new(NoPrompts), Arc::default());
+        let server = Server::answering(this_one(), Box::new(NoPrompts), Arc::default());
         thread::spawn(move || server.serve(listener));
 
         let connect = || ipc::connect(&address).unwrap();

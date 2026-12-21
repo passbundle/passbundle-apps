@@ -88,13 +88,15 @@ pub struct PromptGate {
 
 impl PromptGate {
     fn prompt<T>(&self, now: Instant, show: impl FnOnce() -> Answer<T>) -> Answer<T> {
+        // Waits for a prompt already showing, rather than stacking two; then
+        // looks for a cancel, which may be that prompt's. So requests that
+        // waited behind one that was canceled are refused too.
+        let _showing = self.showing.lock().unwrap();
         if let Some(at) = *self.last_cancel.lock().unwrap() {
             if now.saturating_duration_since(at) < AFTER_CANCEL {
                 return Answer::Canceled;
             }
         }
-        // Waits for a prompt already showing, rather than stacking two.
-        let _showing = self.showing.lock().unwrap();
         let answer = show();
         if matches!(
             answer,
@@ -320,10 +322,20 @@ impl<'a> Connection<'a> {
                     .and_then(|k| STANDARD.decode(k).ok())
                     .map(Zeroizing::new)
                     .filter(|k| USER_KEY_BYTES.contains(&k.len()));
-                let email = message
+                // Prompt text only: no control or direction characters,
+                // and no longer than an email can be.
+                let email: String = message
                     .get("email")
                     .and_then(Value::as_str)
-                    .unwrap_or("this account");
+                    .unwrap_or_default()
+                    .chars()
+                    .filter(|c| !c.is_control() && !is_format(*c))
+                    .take(254)
+                    .collect();
+                let email = match email.trim() {
+                    "" => "this account",
+                    email => email,
+                };
                 let enrolled = match key {
                     Some(key) if !user_id.is_empty() => {
                         let reason =
@@ -368,6 +380,12 @@ impl<'a> Connection<'a> {
         }
         Some(reply)
     }
+}
+
+/// Unicode's format characters that change how text around them reads:
+/// direction marks and overrides, and the invisible ones.
+fn is_format(c: char) -> bool {
+    matches!(c, '\u{AD}' | '\u{61C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}')
 }
 
 fn invalidate(app_id: &str) -> String {
@@ -687,6 +705,76 @@ mod tests {
         assert_eq!(fake.reasons.lock().unwrap().len(), 2);
         // The key is still enrolled: a cancel isn't a failure.
         assert!(fake.is_enrolled(USER));
+    }
+
+    #[test]
+    fn requests_waiting_behind_a_canceled_prompt_are_refused_too() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Barrier,
+        };
+        const MANY: usize = 32;
+        let gate = PromptGate::default();
+        let shown = AtomicUsize::new(0);
+        let waiting = Barrier::new(MANY);
+        let answers: Vec<Answer<()>> = std::thread::scope(|scope| {
+            let asks: Vec<_> = (0..MANY)
+                .map(|_| {
+                    scope.spawn(|| {
+                        waiting.wait();
+                        gate.prompt(Instant::now(), || {
+                            shown.fetch_add(1, Ordering::SeqCst);
+                            // The person takes a moment, and cancels.
+                            std::thread::sleep(Duration::from_millis(200));
+                            Answer::Canceled
+                        })
+                    })
+                })
+                .collect();
+            asks.into_iter().map(|ask| ask.join().unwrap()).collect()
+        });
+        assert_eq!(shown.load(Ordering::SeqCst), 1);
+        assert!(answers.iter().all(|a| *a == Answer::Canceled));
+        // Once the wait has passed, one shows again.
+        let later = Instant::now() + AFTER_CANCEL;
+        assert_eq!(
+            gate.prompt(later, || Answer::Approved(())),
+            Answer::Approved(())
+        );
+    }
+
+    #[test]
+    fn the_email_a_prompt_names_is_plain_text() {
+        let fake = Fake::new(&["no", "no", "no"]);
+        let gate = PromptGate::default();
+        let mut extension = Extension::new();
+        let mut connection = Connection::new(&fake, &gate, context()).with_clock(|| NOW);
+        extension.setup(&mut connection, NOW).unwrap();
+        let names = [
+            "ana@example.test\u{202e}tset.elpmaxe@neb\n\rWindows Security",
+            &format!("{}@example.test", "a".repeat(400)),
+            " \u{200b}\t",
+        ];
+        for (i, email) in names.iter().enumerate() {
+            let mut message = enroll_message();
+            message["email"] = json!(email);
+            extension.call(&mut connection, message).unwrap();
+            // The gate's wait after each cancel, passed.
+            *gate.last_cancel.lock().unwrap() = None;
+            let reasons = fake.reasons.lock().unwrap();
+            let reason = reasons[i].strip_suffix(" in Chrome").unwrap();
+            let named = reason
+                .strip_prefix("Turn on unlock with Windows Hello for ")
+                .unwrap();
+            assert!(
+                named.chars().all(|c| !c.is_control() && !is_format(c)),
+                "{named:?}"
+            );
+            assert!(named.chars().count() <= 254);
+        }
+        let reasons = fake.reasons.lock().unwrap();
+        assert!(reasons[0].contains("ana@example.testtset.elpmaxe@nebWindows Security"));
+        assert!(reasons[2].contains("for this account in"));
     }
 
     #[test]

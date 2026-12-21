@@ -143,10 +143,43 @@ pub fn reached(stream: &ClientStream, expected: &Path) -> bool {
     }
 }
 
+/// Whether `peer` is a program installed with the agent at `agent`: one
+/// whose agent, as `agent_next_to` finds it, is that one. So the native-
+/// messaging host beside it, and the app it's in (the Mac) or beside
+/// (Windows), each of which finds the agent the same way. The agent asks this
+/// of each program that connects to it ([`client_program`]).
+pub fn installed_with(agent: &Path, peer: &Path, name: &str) -> bool {
+    match (real(agent), real(&agent_next_to(peer, name))) {
+        (Some(agent), Some(peer_agent)) => agent == peer_agent,
+        _ => false,
+    }
+}
+
+/// A path with every link and `..` in it resolved, the last part too when
+/// it's there; a file that isn't there yet, by its folder's.
+fn real(path: &Path) -> Option<PathBuf> {
+    std::fs::canonicalize(path).ok().or_else(|| {
+        Some(
+            std::fs::canonicalize(path.parent()?)
+                .ok()?
+                .join(path.file_name()?),
+        )
+    })
+}
+
 #[cfg(unix)]
 pub use unix::peer_program;
 #[cfg(windows)]
 pub use windows::peer_program;
+
+/// The program at the other end of a connection the agent accepted: its
+/// process, as the operating system says, and that process's executable.
+#[cfg(unix)]
+pub fn client_program(stream: &ServerStream) -> Option<PathBuf> {
+    unix::peer_program(stream)
+}
+#[cfg(windows)]
+pub use windows::client_program;
 
 #[cfg(unix)]
 mod unix {
@@ -276,9 +309,9 @@ mod windows {
         },
         System::{
             Pipes::{
-                ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeServerProcessId, WaitNamedPipeW,
-                PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
-                PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+                ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId,
+                GetNamedPipeServerProcessId, WaitNamedPipeW, PIPE_READMODE_BYTE,
+                PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
             },
             Threading::{CreateEventW, GetCurrentProcess, OpenProcessToken},
             IO::{GetOverlappedResult, OVERLAPPED},
@@ -410,11 +443,26 @@ mod windows {
     /// The program at the other end of the pipe: the process that made it,
     /// and that process's executable.
     pub fn peer_program(stream: &ClientStream) -> Option<std::path::PathBuf> {
+        program_of(stream.server_process_id()?)
+    }
+
+    /// The program at the other end of a pipe the agent accepted: the
+    /// process that opened it, and that process's executable.
+    pub fn client_program(stream: &ServerStream) -> Option<std::path::PathBuf> {
+        use std::os::windows::io::AsRawHandle;
+        let mut pid = 0u32;
+        let ok = unsafe { GetNamedPipeClientProcessId(stream.as_raw_handle() as HANDLE, &mut pid) };
+        if ok == 0 {
+            return None;
+        }
+        program_of(pid)
+    }
+
+    fn program_of(pid: u32) -> Option<std::path::PathBuf> {
         use std::os::windows::ffi::OsStringExt;
         use windows_sys::Win32::System::Threading::{
             OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
         };
-        let pid = stream.server_process_id()?;
         let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
         if process.is_null() {
             return None;
@@ -605,7 +653,12 @@ mod tests {
         let address = dir.join("agent.sock");
         let listener = Listener::bind(&address).unwrap();
         let client = connect(&address).unwrap();
-        let _server = listener.accept().unwrap();
+        let server = listener.accept().unwrap();
+        // And the agent's end names the program that connected: this one.
+        assert_eq!(
+            std::fs::canonicalize(client_program(&server).unwrap()).unwrap(),
+            std::fs::canonicalize(std::env::current_exe().unwrap()).unwrap()
+        );
         // The other end is this test program, which the OS names.
         let peer = std::fs::canonicalize(unix::peer_program(&client).unwrap()).unwrap();
         assert_eq!(
@@ -616,6 +669,63 @@ mod tests {
         assert!(!reached(&client, &agent_next_to(&this, "PassBundle")));
         // It is the program it is.
         assert!(reached(&client, &this));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_agent_takes_only_what_is_installed_with_it() {
+        let dir = std::env::temp_dir().join(format!("pb-ipc-with-{}", std::process::id()));
+        let exe = std::env::consts::EXE_SUFFIX;
+        let flat = dir.join("flat");
+        std::fs::create_dir_all(&flat).unwrap();
+        let agent = flat.join(format!("passbundle-agent{exe}"));
+        std::fs::write(&agent, b"").unwrap();
+        // The host beside it, and the app beside it (Windows), or one that
+        // isn't there any more.
+        for beside in ["passbundle-agent-host", "passbundle", "gone"] {
+            let program = flat.join(format!("{beside}{exe}"));
+            assert!(installed_with(&agent, &program, "PassBundle"), "{beside}");
+        }
+        // Anything anywhere else, the same name included.
+        let elsewhere = dir.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        for program in [
+            elsewhere.join(format!("passbundle-agent-host{exe}")),
+            dir.join(format!("passbundle{exe}")),
+            flat.join("..").join(format!("passbundle{exe}")),
+        ] {
+            assert!(
+                !installed_with(&agent, &program, "PassBundle"),
+                "{program:?}"
+            );
+        }
+        // The same folder, reached through a link to it.
+        #[cfg(unix)]
+        {
+            let link = dir.join("link");
+            std::os::unix::fs::symlink(&flat, &link).unwrap();
+            assert!(installed_with(
+                &agent,
+                &link.join("passbundle-agent-host"),
+                "PassBundle"
+            ));
+        }
+        // The Mac app: the agent in its helper takes the app's own program.
+        let app = dir.join("PassBundle.app/Contents");
+        let helper = app.join("Helpers/PassBundle Agent.app/Contents/MacOS");
+        std::fs::create_dir_all(app.join("MacOS")).unwrap();
+        std::fs::create_dir_all(&helper).unwrap();
+        std::fs::write(helper.join("passbundle-agent"), b"").unwrap();
+        let in_helper = helper.join("passbundle-agent");
+        assert!(installed_with(
+            &in_helper,
+            &helper.join("passbundle-agent-host"),
+            "PassBundle"
+        ));
+        assert_eq!(
+            installed_with(&in_helper, &app.join("MacOS/passbundle"), "PassBundle"),
+            cfg!(target_os = "macos")
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

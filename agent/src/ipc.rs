@@ -4,7 +4,9 @@
 
 use std::{io, path::PathBuf};
 
-pub use passbundle_ipc::{connect, read_frame, write_frame, ClientStream, Listener, ServerStream};
+pub use passbundle_ipc::{
+    client_program, connect, read_frame, write_frame, ClientStream, Listener, ServerStream,
+};
 
 /// Where the agent listens, for the person running this.
 pub fn address() -> PathBuf {
