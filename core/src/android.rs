@@ -131,6 +131,28 @@ pub fn copy_value<'caller>(
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
+/// Whether an organization hides an item's value from the person, for
+/// autofill: it fills such a password only into a field that hides it too
+/// (docs/phones.md, "Autofill"). True while that account is locked or busy.
+#[cfg(feature = "ffi")]
+#[jni_mangle("com.passbundle.app.Core")]
+pub fn hides_value<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
+    account: JString<'caller>,
+    id: JString<'caller>,
+    what: JString<'caller>,
+) -> jni::sys::jboolean {
+    unowned_env
+        .with_env(|env| -> JniResult<bool> {
+            let account = account.try_to_string(env)?;
+            let id = id.try_to_string(env)?;
+            let what = what.try_to_string(env)?;
+            Ok(crate::ffi::hides_value(&account, &id, &what))
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
 /// An unlocked account's user key, for Kotlin to seal with that account's
 /// Keystore key that needs biometrics (docs/phones.md, "Unlocking with
 /// biometrics"), as bytes it zeroes after use; null while it's locked or

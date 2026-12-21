@@ -104,12 +104,17 @@ object Roles {
         val format: String? = null,
         /** A list's options, for a card's expiry month or year, or an address's state or country, in a list. */
         val options: List<String>? = null,
+        /** For a password's: whether it shows what's in it, as far as it says (`hidesText`). */
+        val shows: Boolean = false,
     )
 
     /** What PassBundle fills on a screen: each field it's sure about, and what for. */
     class Screen<T>(val found: List<Found<T>>) {
         val username: T? get() = found.firstOrNull { it.role == Role.USERNAME }?.id
         val password: T? get() = found.firstOrNull { it.role == Role.PASSWORD }?.id
+
+        /** Whether that field would show the password to the person. */
+        val showsPassword: Boolean get() = found.any { it.role == Role.PASSWORD && it.shows }
 
         /** The first field that asks for a one-time code. */
         val code: T? get() = found.firstOrNull { it.role == Role.CODE }?.id
@@ -127,6 +132,22 @@ object Roles {
             InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD,
             InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,
         )
+    /**
+     * Whether a field hides what's in it, as a password's does: a page's by
+     * its type, an app's by its input type. One only called a password, or
+     * one made to show it, doesn't.
+     */
+    fun hidesText(field: Field<*>): Boolean {
+        field.html["type"]?.let { return it.lowercase() == "password" }
+        val variation = field.inputType and InputType.TYPE_MASK_VARIATION
+        return when (field.inputType and InputType.TYPE_MASK_CLASS) {
+            InputType.TYPE_CLASS_TEXT ->
+                variation == InputType.TYPE_TEXT_VARIATION_PASSWORD || variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
+            InputType.TYPE_CLASS_NUMBER -> variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            else -> false
+        }
+    }
+
     private val USERNAME_WORDS = listOf("user", "email", "e-mail", "login", "account")
 
     /** What each field on the screen is for. */
@@ -219,7 +240,7 @@ object Roles {
         val logins =
             listOfNotNull<Found<T>>(
                 (username ?: textBeforePassword?.takeIf { it !in theirs })?.let { Found(it, Role.USERNAME) },
-                password?.let { Found(it, Role.PASSWORD) },
+                password?.let { id -> Found(id, Role.PASSWORD, shows = fields.none { it.id == id && hidesText(it) }) },
                 code?.let { Found(it, Role.CODE) },
             )
         return Screen(logins + cardFields + identityFields)

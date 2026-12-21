@@ -50,6 +50,26 @@ class RolesTest {
         assertEquals(mapOf("u" to listOf(Role.USERNAME), "p" to listOf(Role.PASSWORD)), found)
     }
 
+    @Test fun `a password's field says whether it would show it`() {
+        val visible = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+        val pin = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+        fun shows(field: Roles.Field<String>): Boolean {
+            val found = screen(field)
+            assertEquals("p", found.password)
+            return found.showsPassword
+        }
+        assertFalse(shows(page("p", "current-password", type = "password")))
+        assertFalse(shows(app("p", "password", inputType = password)))
+        assertFalse(shows(app("p", "password", inputType = pin)))
+        // Called a password, and shown as it's typed: the page's own type counts, whatever Android says.
+        assertTrue(shows(page("p", "current-password", type = "text")))
+        assertTrue(shows(page("p", "current-password", type = "text").copy(inputType = password)))
+        assertTrue(shows(app("p", "password")))
+        assertTrue(shows(app("p", "password", inputType = visible)))
+        assertTrue(shows(app("p", "password", inputType = 0)))
+        assertFalse(screen(app("u", "username")).showsPassword)
+    }
+
     @Test fun `a page's sign-in, and the field before a password that says nothing`() {
         assertEquals(
             mapOf("username" to listOf(Role.USERNAME), "password" to listOf(Role.PASSWORD)),

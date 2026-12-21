@@ -2112,6 +2112,14 @@ pub(crate) fn value_for_fill(account: &str, id: &str, what: &str) -> Option<Zero
     on_phone(account, |app| app.value(id, what).ok())
 }
 
+/// Whether an item's value is one its organization hides from the person
+/// (`App::hides`), for Android's autofill, which knows whether a field would
+/// show it. True for an account that's locked or busy.
+#[cfg(target_os = "android")]
+pub(crate) fn hides_value(account: &str, id: &str, what: &str) -> bool {
+    on_phone(account, |app| Some(app.hides(id, what))).unwrap_or(true)
+}
+
 /// An item's value for the iOS app's Swift to put on the pasteboard
 /// ("username", "password", "totp", "notes", or "field:<index>"; or, with
 /// no id, "typed": what the person selected in a secret field, taken once),
@@ -2455,6 +2463,7 @@ pub(crate) fn fillable(package: &str, domain: &str) -> Value {
                     "username": i.username,
                     "reprompt": i.kept.reprompt != 0,
                     "totp": has_code(account, i),
+                    "https": crate::matching::saved_for_https(i, &target),
                 })
             })
             .collect();

@@ -554,6 +554,47 @@ final class AutoFillTests: XCTestCase {
     XCTAssertEqual(filled?.password, "not-a-real-password-3")
   }
 
+  /// The site's own login, saved for it over HTTPS, on its page over plain
+  /// HTTP: it asks first. Over HTTPS, or in an app, it fills as it's picked.
+  func testALoginSavedForHTTPSAsksBeforeItFillsOnAPageWithoutIt() throws {
+    let web = { (address: String) in ASCredentialServiceIdentifier(identifier: address, type: .URL) }
+    XCTAssertTrue(Provider.isUnsecured(web("http://backup.example.test/login")))
+    XCTAssertTrue(Provider.isUnsecured(web("HTTP://backup.example.test")))
+    XCTAssertFalse(Provider.isUnsecured(web("https://backup.example.test/login")))
+    XCTAssertFalse(
+      Provider.isUnsecured(ASCredentialServiceIdentifier(identifier: "http.example.test", type: .domain)))
+
+    for unsecured in [true, false] {
+      let provider = Provider()
+      var filled: ASPasswordCredential?
+      provider.onFinish = { answer in
+        if case .password(let credential) = answer { filled = credential }
+      }
+      try show(provider)
+      provider.start(domains: ["backup.example.test"], picked: nil, unsecured: unsecured)
+      wait("asked to unlock") { isLocked(provider) }
+      provider.unlock(password: Self.password)
+      wait("listed the site's logins") { isLogins(provider) }
+      let login = try XCTUnwrap(provider.logins.first { $0.name == "Backup service" })
+      XCTAssertTrue(login.https)
+      provider.pick(login)
+      if unsecured {
+        guard case .elsewhere(let asked) = provider.screen else {
+          return XCTFail("Didn't ask: \(provider.screen)")
+        }
+        XCTAssertNil(filled)
+        XCTAssertEqual(asked.title, "This page isn't secure")
+        XCTAssertTrue(asked.words.hasPrefix("It opened over HTTP"))
+        XCTAssertEqual(asked.current, "http://backup.example.test")
+        XCTAssertTrue(asked.saved.isEmpty)
+        snapshot("7-page-not-secure")
+        provider.pick(login, anyway: true)
+      }
+      wait("filled") { filled != nil }
+      XCTAssertEqual(filled?.user, "backup@example.test")
+    }
+  }
+
   /// The question's other wordings, the browser extension's too: several
   /// websites saved, and a website that is this very site under a rule that
   /// doesn't fill here. And a saved website's host, however it was written.
