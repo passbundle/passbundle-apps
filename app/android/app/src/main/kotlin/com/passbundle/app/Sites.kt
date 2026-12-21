@@ -30,4 +30,14 @@ object Sites {
         val focused = fields.firstOrNull { it.focused }
         return if (focused != null) focused.site else fields.firstNotNullOfOrNull { it.site }
     }
+
+    /**
+     * Which of the fields are filled (their places in the list): those of
+     * the one site. A field that names no site, beside a website's, is the
+     * app's own (a browser's address bar, say), never part of the page.
+     */
+    fun taken(fields: List<Place>): List<Int> {
+        val site = filled(fields)
+        return fields.indices.filter { fields[it].site == site }
+    }
 }

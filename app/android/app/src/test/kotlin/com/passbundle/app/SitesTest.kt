@@ -32,6 +32,16 @@ class SitesTest {
         assertNull(Sites.filled(listOf(Place(page, false), Place(null, true))))
     }
 
+    @Test fun `only the filled site's fields are taken`() {
+        assertEquals(listOf(1), Sites.taken(listOf(Place(page, false), Place(frame, true), Place(page, false))))
+        assertEquals(listOf(0, 2), Sites.taken(listOf(Place(page, true), Place(frame, false), Place(page, false))))
+        // A field that names no site beside a website's is the app's own
+        // (a browser's address bar, say): the website's login never goes there.
+        assertEquals(listOf(0), Sites.taken(listOf(Place(page, true), Place(null, false))))
+        assertEquals(listOf(1), Sites.taken(listOf(Place(page, false), Place(null, true))))
+        assertEquals(emptyList<Int>(), Sites.taken(emptyList()))
+    }
+
     @Test fun `with no field said to be the one, the first website's`() {
         val addressBar = Place(null, false)
         assertEquals(page, Sites.filled(listOf(addressBar, Place(page, false), Place(frame, false))))

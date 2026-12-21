@@ -323,7 +323,7 @@ class Fields(
             }
             for (i in 0 until structure.windowNodeCount) visit(structure.getWindowNodeAt(i).rootViewNode, null, null)
             val site = Sites.filled(places)
-            val here = everyField.indices.filter { places[it].site == site }
+            val here = Sites.taken(places)
             val described = here.map { everyField[it] }
             val pageFields = everyPageField.filter { it.at in here }.map { it.copy(at = here.indexOf(it.at)) }
             // Fill rules are for a website's own fields: a page a browser says it's showing.
