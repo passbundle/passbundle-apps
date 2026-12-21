@@ -137,6 +137,20 @@ final class AutoFillTests: XCTestCase {
     #endif
   }
 
+  func testAFolderForPlaintextIsInNoBackupAndClosedWhileLocked() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("scratch-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try Shared.scratchFolder(dir)
+    let values = try dir.resourceValues(forKeys: [.isExcludedFromBackupKey])
+    XCTAssertEqual(values.isExcludedFromBackup, true)
+    // Made again over one that's there, as the export's is each time.
+    try Shared.scratchFolder(dir)
+    #if !targetEnvironment(simulator)
+      let attributes = try FileManager.default.attributesOfItem(atPath: dir.path)
+      XCTAssertEqual(attributes[.protectionKey] as? FileProtectionType, .complete)
+    #endif
+  }
+
   func testUnlocksEachAccountOnItsOwnLabelsItsLoginsAndFillsFromItsOwnAccount() throws {
     let provider = Provider()
     var filled: ASPasswordCredential?
