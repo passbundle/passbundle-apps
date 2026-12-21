@@ -850,6 +850,9 @@ fn a_companys_policy_comes_before_an_account_and_an_open_browser() {
         chrome.parent().unwrap().join("SingletonLock"),
     )
     .unwrap();
+    // Windows makes no such link without admin rights.
+    #[cfg(not(unix))]
+    let _ = &chrome;
     let before = find_profiles(&fixture.home).remove(0);
     changes_nothing(&fixture, &before, TurnOff::Shared, "no policy");
     fixture.policies(Browser::Chrome, json!({ "PasswordManagerEnabled": false }));
