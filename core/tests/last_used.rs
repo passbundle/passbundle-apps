@@ -301,3 +301,39 @@ fn a_passkey_sign_in_is_a_use_and_a_refused_one_isnt() {
     assert_eq!(on_server(&server)["items"][BACKUP], Date::today().iso());
     assert_eq!(items_touched(&server), [] as [String; 0]);
 }
+
+/// A use iOS's AutoFill noted beside the app, in a file this sync can't read
+/// (here, while its permissions shut everyone out): it isn't lost. The sync
+/// leaves the file, and the next one takes the day in and removes it.
+#[cfg(unix)]
+#[test]
+fn a_fill_this_sync_cant_read_comes_in_at_the_next() {
+    use std::os::unix::fs::PermissionsExt;
+    let server = StandIn::start(vec![], &[]);
+    let sample = Sample::new(&server.url, &[], |_| {});
+    let mut app = sample.unlocked();
+    let today = Date::today();
+    passbundle_core::store::Store::new(&sample.path(""))
+        .note_beside(MAIL, today)
+        .unwrap();
+    let file = std::fs::read_dir(sample.path("last-used-beside"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // Someone who reads anything anyway (root) can't make this failure.
+    if std::fs::read_to_string(&file).is_ok() {
+        return;
+    }
+    app.sync().unwrap();
+    assert!(file.exists(), "a file this sync couldn't read stays");
+    assert_eq!(app.last_used(MAIL), Some((None, "Not used yet".to_owned())));
+
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    app.sync().unwrap();
+    assert_eq!(app.last_used(MAIL), Some((Some(today), "Today".to_owned())));
+    assert!(!file.exists(), "taken in, then removed");
+    assert_eq!(on_server(&server)["items"][MAIL], today.iso());
+}

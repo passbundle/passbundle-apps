@@ -319,9 +319,20 @@ impl Store {
     }
 
     /// The uses noted beside the app (`note_beside`), and their files, to
-    /// remove once the uses are kept (`remove_beside`). A file that isn't
-    /// one is removed with them; one still being written isn't read yet.
+    /// remove once the uses are kept (`remove_beside`). A file that couldn't
+    /// be read stays for the next sync, so a passing error never loses a
+    /// fill; one that was read and isn't a use is removed with them; one
+    /// still being written isn't read yet.
     pub fn beside_uses(&self, today: Date) -> (Vec<(String, Date)>, Vec<PathBuf>) {
+        self.beside_uses_read(today, read_file)
+    }
+
+    /// `beside_uses`, reading each file with `read`.
+    fn beside_uses_read(
+        &self,
+        today: Date,
+        read: impl Fn(&Path) -> std::io::Result<String>,
+    ) -> (Vec<(String, Date)>, Vec<PathBuf>) {
         let mut uses = Vec::new();
         let mut files = Vec::new();
         let Some(entries) = self
@@ -336,10 +347,10 @@ impl Store {
             if path.extension().and_then(|e| e.to_str()) != Some("json") {
                 continue;
             }
-            if let Some(noted) = fs::read_to_string(&path)
-                .ok()
-                .and_then(|text| last_used::parse_beside(&text, today))
-            {
+            let Ok(text) = read(&path) else {
+                continue;
+            };
+            if let Some(noted) = last_used::parse_beside(&text, today) {
                 uses.push(noted);
             }
             files.push(path);
@@ -500,6 +511,11 @@ pub(crate) fn private_dir(dir: &Path) -> std::io::Result<()> {
     fs::create_dir_all(dir)
 }
 
+/// A file's text, for `Store::beside_uses`.
+fn read_file(path: &Path) -> std::io::Result<String> {
+    fs::read_to_string(path)
+}
+
 /// A file or folder this device didn't let PassBundle write: out of space,
 /// or something else (its words are the OS's, which nobody needs to read).
 fn disk(e: std::io::Error) -> Error {
@@ -547,6 +563,40 @@ fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A use iOS's AutoFill wrote that can't be read this time (a passing
+    /// I/O error) isn't removed: the next sync takes its day in, and only
+    /// then removes its file. A file that was read and isn't a use goes at
+    /// once.
+    #[test]
+    fn a_use_noted_beside_the_app_that_cant_be_read_waits_for_the_next_sync() {
+        let dir = std::env::temp_dir().join(format!("pb-store-{}", uuid::Uuid::new_v4()));
+        let store = Store::new(&dir);
+        let today = Date::parse_iso("2026-12-17").unwrap();
+        store.note_beside("login-1", today).unwrap();
+        let beside = dir.join(LAST_USED_BESIDE);
+        fs::write(beside.join("not-a-use.json"), "{}").unwrap();
+        let failed = std::cell::Cell::new(false);
+        let (uses, files) = store.beside_uses_read(today, |path| {
+            if path.file_name() != Some(std::ffi::OsStr::new("not-a-use.json")) && !failed.get() {
+                failed.set(true);
+                return Err(std::io::Error::other("busy for a moment"));
+            }
+            read_file(path)
+        });
+        assert!(failed.get());
+        assert_eq!(uses, []);
+        assert_eq!(files, [beside.join("not-a-use.json")]);
+        store.remove_beside(&files);
+
+        // The next sync.
+        let (uses, files) = store.beside_uses(today);
+        assert_eq!(uses, [("login-1".to_owned(), today)]);
+        assert_eq!(files.len(), 1);
+        store.remove_beside(&files);
+        assert_eq!(store.beside_uses(today), (Vec::new(), Vec::new()));
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn keeps_settings_choices_and_the_sync_and_forgets_the_vault_on_sign_out() {
