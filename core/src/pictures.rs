@@ -7,7 +7,8 @@
 //! - **What's read, by its first bytes:** PNG, JPEG, GIF (its first
 //!   frame), WebP, ICO (or CUR), BMP, and SVG. Never by a name or a
 //!   `Content-Type`.
-//! - **SVG** is drawn by resvg, which has no script engine, with an image
+//! - **SVG**, only from the person's own files (never a website's: those
+//!   are refused, as `FETCHED` says), is drawn by resvg, which has no script engine, with an image
 //!   resolver that refuses every address but a `data:` picture (checked as
 //!   any picture is) and never reads a file, and no fonts, so text isn't
 //!   drawn. Before it's drawn, its size is bounded: how deep it nests, how
@@ -36,7 +37,7 @@ mod drawn;
 pub struct Limits {
     /// The most bytes read as a picture.
     pub file: usize,
-    /// The most bytes of an SVG.
+    /// The most bytes of an SVG; 0 for none at all.
     pub svg: usize,
     /// The most pixels a side of a picture that isn't an SVG, by its header.
     pub side: u32,
@@ -54,10 +55,12 @@ pub const PICKED: Limits = Limits {
 };
 
 /// An icon a website serves, for a local vault's website icons: it never
-/// leaves the vault, so its PNG may be larger.
+/// leaves the vault, so its PNG may be larger. Never an SVG: what one draws
+/// can't be bounded well enough to draw a stranger's (DESIGN.md in the meta
+/// repo, "The renderer"), so the site's letter shows instead.
 pub const FETCHED: Limits = Limits {
     file: 256 * 1024,
-    svg: 256 * 1024,
+    svg: 0,
     side: 1024,
     png: 16 * 1024,
 };
@@ -169,6 +172,7 @@ pub fn icon_png(bytes: &[u8], limits: &Limits) -> Result<Vec<u8>, PictureError> 
         return Err(PictureError::TooLarge);
     }
     let picture = match kind_of(bytes).ok_or(PictureError::NotAPicture)? {
+        Kind::Svg if limits.svg == 0 => return Err(PictureError::NotAPicture),
         Kind::Svg => {
             if bytes.len() > limits.svg {
                 return Err(PictureError::TooLarge);
@@ -356,6 +360,11 @@ fn svg_tree(bytes: &[u8]) -> Result<usvg::Tree, PictureError> {
 /// elements, and no more than its limits once everything an element names
 /// is counted as what it repeats (`drawn::check`).
 fn checked_svg(text: &str) -> Result<(), PictureError> {
+    // The XML reader expands an entity as often as it's named, with no limit
+    // of its own: none at all, then. A DOCTYPE without any is read as before.
+    if text.contains("<!ENTITY") {
+        return Err(PictureError::TooLarge);
+    }
     let document = roxmltree::Document::parse_with_options(
         text,
         roxmltree::ParsingOptions {

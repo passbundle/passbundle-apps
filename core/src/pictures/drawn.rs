@@ -9,8 +9,13 @@
 //! - `fill`, `stroke`, and the markers, on every shape that has them or
 //!   inherits them (a marker in the middle of a line is drawn once for each
 //!   of its points);
-//! - `href` on `feImage`, and on a pattern, a gradient, or a filter that
+//! - `href` on `feImage` and `tref` (whose target's text is copied, though
+//!   text isn't drawn), and on a pattern, a gradient, or a filter that
 //!   takes another's content.
+//!
+//! An element's own text counts too, a sixteenth of a shape for each byte:
+//! usvg keeps a copy of it each time it's repeated, so at most 320 KB of
+//! copies in all.
 //!
 //! Each may come from an attribute, a `style`, or a `<style>` sheet. A name
 //! two elements have counts as both.
@@ -217,7 +222,14 @@ fn elements(root: Node) -> Result<HashMap<NodeId, Element>, PictureError> {
             if property < INHERITED && values.contains(&"inherit") {
                 return Err(PictureError::TooLarge);
             }
-            let mut ids: Vec<NodeId> = values.iter().flat_map(|v| urls(v)).flat_map(find).collect();
+            // "inherit" keeps what its parent names, whatever else it says:
+            // which one wins depends on where each is said.
+            let mut ids: Vec<NodeId> = if values.contains(&"inherit") {
+                named[property].to_vec()
+            } else {
+                Vec::new()
+            };
+            ids.extend(values.iter().flat_map(|v| urls(v)).flat_map(find));
             // The paint of the shape its marker is on: any there is.
             if values.iter().any(|v| v.starts_with("context-")) {
                 ids.extend(&paints);
@@ -232,7 +244,7 @@ fn elements(root: Node) -> Result<HashMap<NodeId, Element>, PictureError> {
                 linked.retain(|id| node.ancestors().all(|a| a.id() != *id));
                 (linked, Vec::new())
             }
-            "feImage" | "pattern" | "filter" | "linearGradient" | "radialGradient" => {
+            "feImage" | "tref" | "pattern" | "filter" | "linearGradient" | "radialGradient" => {
                 (Vec::new(), linked)
             }
             _ => (Vec::new(), Vec::new()),
@@ -242,8 +254,14 @@ fn elements(root: Node) -> Result<HashMap<NodeId, Element>, PictureError> {
                 .iter()
                 .flat_map(|ids| ids.iter().copied()),
         );
+        let text: usize = node
+            .children()
+            .filter(|c| c.is_text())
+            .filter_map(|c| c.text())
+            .map(str::len)
+            .sum();
         let element = Element {
-            cost: cost(name),
+            cost: cost(name).saturating_add(text as u64),
             points: points(node),
             children: node
                 .children()
@@ -260,7 +278,6 @@ fn elements(root: Node) -> Result<HashMap<NodeId, Element>, PictureError> {
 }
 
 /// What an element says of each of `PROPERTIES`, wherever it says it.
-/// "inherit" says nothing about one it inherits anyway.
 fn values<'a>(
     node: Node<'a, '_>,
     sheet: &'a simplecss::StyleSheet,
@@ -268,12 +285,10 @@ fn values<'a>(
     let mut found: [Vec<&str>; PROPERTIES.len()] = Default::default();
     let mut add = |name: &str, value: &'a str| {
         let value = value.trim();
-        if name == "marker" && value != "inherit" {
+        if name == "marker" {
             found[MARKERS..].iter_mut().for_each(|f| f.push(value));
         } else if let Some(property) = PROPERTIES.iter().position(|p| *p == name) {
-            if property < INHERITED || value != "inherit" {
-                found[property].push(value);
-            }
+            found[property].push(value);
         }
     };
     for attribute in node.attributes() {
