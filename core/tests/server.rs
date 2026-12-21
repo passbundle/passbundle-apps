@@ -5777,3 +5777,51 @@ fn sso_required_hands_a_password_sign_in_its_identifier_or_says_to_link_first() 
     assert_eq!(app.unlock_after_sso(PASSWORD), Ok(Step::Done));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Deleting the account from the apps (app/delete_account.rs; the meta
+/// repo's DESIGN.md, "Deleting an account (R6, decided)", "In our apps"): a
+/// wrong master password is said on the device; while the person is the
+/// only owner of an organization, the server keeps the account and the app
+/// names it; once the organization is deleted, the account goes, its session
+/// ends, and signing in to it is refused as for any email without one.
+#[test]
+fn the_app_deletes_the_account_once_no_organization_needs_it() {
+    use passbundle_core::app::NotDeleted;
+    let Some(server) = server() else { return };
+    let email = new_email("delete");
+    sign_up(&server, &email);
+    let mut session = sign_in(&server, &email);
+    let (org_id, _) = new_organization(&server, &mut session, &email);
+    let url = server.base().to_owned();
+    let mut app = signed_in_app(&url, &email);
+
+    assert_eq!(
+        app.delete_account("not the master password"),
+        Err(NotDeleted::Error(Error::WrongPassword))
+    );
+    assert_eq!(
+        app.delete_account(PASSWORD),
+        Err(NotDeleted::OnlyOwner {
+            owns: vec!["Contoso".into()],
+            web_vault: url.clone(),
+        })
+    );
+    app.sync().unwrap();
+
+    // The organization deleted, as the web vault deletes one: now it goes.
+    server
+        .raw(
+            &mut session,
+            "DELETE",
+            &format!("/api/organizations/{org_id}"),
+            Some(json!({ "masterPasswordHash": master_hash(&email) })),
+        )
+        .unwrap();
+    app.sync().unwrap();
+    app.delete_account(PASSWORD).unwrap();
+    assert_eq!(app.sync(), Err(Error::SignedOut));
+    assert_eq!(
+        server.sign_in(&email, PASSWORD).err(),
+        Some(Error::WrongSignIn)
+    );
+}

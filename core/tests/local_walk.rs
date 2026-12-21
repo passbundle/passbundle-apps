@@ -267,6 +267,8 @@ fn every_call_on(on: &On, walked: &mut Walked) {
             "pb_set_passkey_ask_again",
             pb_set_passkey_ask_again(id, every_site.as_ptr(), none.as_ptr(), not_it.as_ptr()),
         );
+        // The same: an account isn't deleted, and nothing is sent.
+        put("pb_delete_account", pb_delete_account(id, not_it.as_ptr()));
         put("pb_plans", pb_plans(id));
         put("pb_own_health_seen_by", pb_own_health_seen_by(id));
         let viewed = c("viewed");
@@ -1546,6 +1548,7 @@ fn every_call_on_a_local_vault_sends_nothing_and_each_refusal_says_so() {
         ("pb_dismiss_two_step_nudge", ACCOUNT),
         ("pb_passkey_ask_again", ACCOUNT),
         ("pb_set_passkey_ask_again", ACCOUNT),
+        ("pb_delete_account", ACCOUNT),
         ("pb_plans", ACCOUNT),
         ("pb_own_health_seen_by", ACCOUNT),
         ("pb_activity", ACCOUNT),

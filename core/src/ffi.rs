@@ -2840,6 +2840,62 @@ pub unsafe extern "C" fn pb_sign_out(account: *const c_char) -> *mut c_char {
     })
 }
 
+/// Deletes an account on its server, and everything that's its own (every
+/// item, attachment, and Send), with its master password typed for it
+/// (DESIGN.md in the meta repo, "Deleting an account (R6, decided)";
+/// app/delete_account.rs), then signs this device out of it and removes
+/// everything of it kept here (`Accounts::delete_account`). Once it's gone,
+/// answers as `pb_sign_out`. Otherwise nothing changed, and the words to
+/// show come with what the screens need to say more: `onlyOwner` (and
+/// `owns`, the organizations the person owns, by name) while they're an
+/// organization's only owner, `noMasterPassword` for an account without
+/// one, each with `webVault`, the web vault's address; and `offline` and
+/// `signedOut`, as every call's. A local vault is refused: "Delete this
+/// vault" is its own (`pb_local_delete`).
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_delete_account(
+    account: *const c_char,
+    password: *const c_char,
+) -> *mut c_char {
+    let account = text(account);
+    let password = Zeroizing::new(text(password));
+    with_accounts_waiting(|accounts| {
+        if accounts.is_local(&account) {
+            return NotLocal::Account.refused();
+        }
+        match accounts.delete_account(&account, &password) {
+            Ok(()) => opened(accounts),
+            Err(why) => not_deleted(why),
+        }
+    })
+}
+
+/// Why an account wasn't deleted (`pb_delete_account`), for the screens.
+fn not_deleted(why: crate::app::NotDeleted) -> Value {
+    use crate::app::NotDeleted;
+    let mut answer = match &why {
+        NotDeleted::Error(e) => failed(e.clone()),
+        _ => json!({ "ok": false, "offline": false, "signedOut": false }),
+    };
+    answer["error"] = json!(why.to_string());
+    match why {
+        NotDeleted::OnlyOwner { owns, web_vault } => {
+            answer["onlyOwner"] = json!(true);
+            answer["owns"] = json!(owns);
+            answer["webVault"] = json!(web_vault);
+        }
+        NotDeleted::NoMasterPassword { web_vault } => {
+            answer["noMasterPassword"] = json!(true);
+            answer["webVault"] = json!(web_vault);
+        }
+        NotDeleted::Error(_) | NotDeleted::ChangedElsewhere => {}
+    }
+    answer
+}
+
 /// Where items live, as the web vault's menu has it (places.rs): the
 /// person's own folders (Personal's), and each organization with its shared
 /// folders, by name, each nested inside the one its name starts with, with

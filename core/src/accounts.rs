@@ -1654,6 +1654,27 @@ impl Accounts {
         self.remove_at(at);
     }
 
+    /// Deletes an account on its server, with its master password typed
+    /// for it (`App::delete_account`), then signs this device out of it as
+    /// `sign_out` does and removes everything of it kept here: its folder,
+    /// and the server and email the sign-in screen would have filled in.
+    /// While the server keeps it, nothing changes here.
+    pub fn delete_account(
+        &mut self,
+        id: &str,
+        password: &str,
+    ) -> std::result::Result<(), crate::app::NotDeleted> {
+        let Some(at) = self.list.iter().position(|a| a.id() == id) else {
+            return Err(Error::SignedOut.into());
+        };
+        self.list[at].delete_account(password)?;
+        self.list[at].sign_out();
+        self.remove_at(at);
+        self.last = None;
+        self.save();
+        Ok(())
+    }
+
     /// Takes an account that's signed out (by `sign_out`, or a policy's
     /// "sign out" when its time came) off this device.
     fn remove_at(&mut self, at: usize) {
