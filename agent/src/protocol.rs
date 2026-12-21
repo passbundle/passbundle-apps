@@ -18,10 +18,14 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::{channel::SessionKey, reminders::Reminders};
 
 /// Both sides ignore messages more than this far from their own clock.
-const MESSAGE_VALID_MS: i64 = 10_000;
+const MESSAGE_VALID_MS: u64 = 10_000;
 /// After someone cancels a prompt, no new prompt for this long, so a program
 /// can't nag them into approving.
 const AFTER_CANCEL: Duration = Duration::from_secs(10);
+/// How many channels one connection keeps. The extension and the app each
+/// have one, named by an id of 36 characters.
+const MOST_SESSIONS: usize = 8;
+const LONGEST_APP_ID: usize = 128;
 /// The user keys the extension can hand over: 64 bytes for upstream's
 /// AES-CBC-HMAC keys, more for its newer COSE keys.
 const USER_KEY_BYTES: std::ops::RangeInclusive<usize> = 32..=1024;
@@ -161,6 +165,9 @@ impl<'a> Connection<'a> {
             return None;
         }
         let app_id = outer.get("appId")?.as_str()?.to_owned();
+        if app_id.len() > LONGEST_APP_ID {
+            return None;
+        }
         let message = outer.get("message")?;
         if message.get("command").and_then(Value::as_str) == Some("setupEncryption") {
             return self.setup_encryption(app_id, message);
@@ -213,7 +220,7 @@ impl<'a> Connection<'a> {
         message
             .get("timestamp")
             .and_then(Value::as_i64)
-            .is_some_and(|t| ((self.now_ms)() - t).abs() <= MESSAGE_VALID_MS)
+            .is_some_and(|t| (self.now_ms)().abs_diff(t) <= MESSAGE_VALID_MS)
     }
 
     fn setup_encryption(&mut self, app_id: String, message: &Value) -> Option<String> {
@@ -226,6 +233,11 @@ impl<'a> Connection<'a> {
         // Any user may set up a channel: enrolling needs one, and nothing is
         // returned without a prompt. (Upstream answers `wrongUserId` for an
         // account its desktop app doesn't have; the agent has none.)
+        if self.sessions.len() >= MOST_SESSIONS && !self.sessions.contains_key(&app_id) {
+            // Nobody real gets here. Whoever had one of these is told to
+            // start over.
+            self.sessions.clear();
+        }
         self.sessions.insert(app_id.clone(), session);
         Some(
             json!({
@@ -783,6 +795,12 @@ mod tests {
         extension.setup(&mut connection, NOW - 10_000).unwrap();
         let old = json!({ "command": "getBiometricsStatus", "timestamp": NOW - 10_001 });
         assert!(extension.call(&mut connection, old).is_none());
+        // Nor one from as far away as a number goes, either way.
+        for far in [i64::MIN, NOW + i64::MIN, NOW + i64::MIN + 1, i64::MAX] {
+            assert!(extension.setup(&mut connection, far).is_none(), "{far}");
+            let message = json!({ "command": "getBiometricsStatus", "timestamp": far });
+            assert!(extension.call(&mut connection, message).is_none(), "{far}");
+        }
         assert!(extension
             .call(&mut connection, json!({ "command": "lockVault" }))
             .is_none());
@@ -817,6 +835,38 @@ mod tests {
             .call(&mut connection, json!({ "command": "getBiometricsStatus" }))
             .unwrap();
         assert_eq!(reply["command"], "invalidateEncryption");
+    }
+
+    #[test]
+    fn a_connection_keeps_only_a_few_channels() {
+        let fake = Fake::new(&[]);
+        let gate = PromptGate::default();
+        let mut connection = Connection::new(&fake, &gate, context()).with_clock(|| NOW);
+        let public_key = Extension::new()
+            .private_key
+            .to_public_key()
+            .to_public_key_der()
+            .unwrap();
+        let mut set_up = |app_id: &str| {
+            let frame = json!({
+                "appId": app_id,
+                "message": {
+                    "command": "setupEncryption",
+                    "publicKey": STANDARD.encode(public_key.as_bytes()),
+                    "timestamp": NOW,
+                },
+            });
+            let answered = connection.handle(&frame.to_string()).is_some();
+            (answered, connection.sessions.len())
+        };
+        for n in 1..=100 {
+            let (answered, kept) = set_up(&format!("app-{n}"));
+            assert!(answered && kept <= MOST_SESSIONS, "{n}: {kept}");
+        }
+        // Setting one up again takes no more room, and ends no other.
+        let (_, kept) = set_up("app-100");
+        assert_eq!(set_up("app-100"), (true, kept));
+        assert_eq!(set_up(&"x".repeat(LONGEST_APP_ID + 1)), (false, kept));
     }
 
     #[test]
