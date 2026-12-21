@@ -747,6 +747,34 @@ fn stored_passkeys(
         .collect()
 }
 
+/// Stored values (a login's passkeys, its earlier passwords) with every
+/// encrypted string opened with `old` and encrypted again with `new`, and
+/// everything else (their dates) as it is. One that doesn't open fails.
+fn resealed(
+    stored: &serde_json::Value,
+    old: &SymmetricKey,
+    new: &SymmetricKey,
+) -> Result<serde_json::Value> {
+    use serde_json::Value;
+    Ok(match stored {
+        Value::String(text) if text.starts_with("2.") => {
+            let opened = EncString::parse(text)?.decrypt_string(old)?;
+            new.encrypt_str(&opened).to_string().into()
+        }
+        Value::Array(entries) => entries
+            .iter()
+            .map(|entry| resealed(entry, old, new))
+            .collect::<Result<_>>()?,
+        Value::Object(entry) => Value::Object(
+            entry
+                .iter()
+                .map(|(name, value)| Ok((name.clone(), resealed(value, old, new)?)))
+                .collect::<Result<_>>()?,
+        ),
+        plain => plain.clone(),
+    })
+}
+
 /// What an attachment whose name or key doesn't open is called.
 pub const CANT_OPEN_ATTACHMENT: &str = "An attachment that can't be opened";
 
@@ -1704,9 +1732,11 @@ impl Vault {
 
     /// What this account tells the classifier as the work account
     /// (work_or_personal.rs): its organizations' email domains and work
-    /// sites, the websites of the logins in its organizations' folders, its
-    /// email, and its logins' usernames. Items in the trash count for
-    /// nothing.
+    /// sites, the websites of the logins in its organizations' shared
+    /// folders, its email, and its logins' usernames. The person's own
+    /// folder isn't the organization's word on a site: what an import sorted
+    /// there, wrongly perhaps, would make every login for that site Work.
+    /// Items in the trash count for nothing.
     pub fn work_side(&self) -> crate::work_or_personal::WorkSide {
         let logins = self
             .items
@@ -1718,6 +1748,12 @@ impl Vault {
             shared_websites: logins
                 .clone()
                 .filter(|i| i.organization_id.is_some())
+                .filter(|i| {
+                    i.collection_ids.is_empty()
+                        || i.collection_ids
+                            .iter()
+                            .any(|c| !self.own_folders.values().any(|own| own == c))
+                })
                 .flat_map(|i| i.uris.iter().cloned())
                 .collect(),
             email: self.email.clone(),
@@ -1933,6 +1969,49 @@ impl Vault {
                 )
             });
         self.encrypt_item_from(&draft, Some(current), Some(version), passkeys)
+    }
+
+    /// A login of the person's other account on this device (`from`) as a
+    /// new one here (sort_fix.rs): in the organization given, or Personal,
+    /// with everything it has, opened with its old key and encrypted again
+    /// with its new owner's. That's what the editor shows, and what it
+    /// doesn't: its passkeys, earlier passwords, how each website matches,
+    /// its icon, expiration, template and fill rules, whether it asks for
+    /// the master password, and whether it's archived or a favorite. Its
+    /// folder stays behind (folders are each account's own), and so do its
+    /// files, which the caller checks for. Refused if any of it doesn't
+    /// open, so nothing goes missing unsaid.
+    pub fn encrypt_moved(
+        &self,
+        from: &Vault,
+        item: &Item,
+        organization_id: Option<&str>,
+    ) -> Result<serde_json::Value> {
+        let old = from.item_value_key(item)?;
+        let new = self.owner_key(organization_id)?;
+        let mut draft = ItemDraft::of(item);
+        draft.folder_id = None;
+        draft.organization_id = organization_id.map(str::to_owned);
+        let passkeys = item
+            .kept
+            .fido2_credentials
+            .as_ref()
+            .map(|stored| resealed(stored, old, new))
+            .transpose()?;
+        let mut body = self.encrypt_item_from(&draft, None, Some(item), passkeys)?;
+        if !item.kept.password_history.is_empty() {
+            let history = serde_json::Value::Array(item.kept.password_history.clone());
+            body["passwordHistory"] = resealed(&history, old, new)?;
+        }
+        body["archivedDate"] = item.kept.archived_date.clone().into();
+        if let Some(login) = body.get_mut("login") {
+            login["passwordRevisionDate"] = item.kept.password_revision_date.clone().into();
+            // By place: the same address twice may match two ways.
+            for (at, matched) in item.uri_matches.iter().enumerate() {
+                login["uris"][at]["match"] = (*matched).into();
+            }
+        }
+        Ok(body)
     }
 
     /// The passkeys restoring `version` would take from the item, which it

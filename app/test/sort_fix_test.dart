@@ -5,8 +5,9 @@
 // accounts unlocked, for 7 days after the import; its question names the
 // organization and its event log, and Cancel changes nothing. Not after
 // the 7 days, not outside All accounts, and not with the personal account
-// locked. (The move itself, against stand-ins for both servers, is the
-// core's test, core/tests/sort_fix.rs.)
+// locked. One that can't move whole says why instead. (The move itself,
+// against stand-ins for both servers, is the core's test,
+// core/tests/sort_fix.rs.)
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -50,6 +51,7 @@ Future<List<String>> sortedAgo(
   WidgetTester tester, {
   required int daysAgo,
   bool personal = true,
+  Map<String, dynamic> has = const {},
 }) async {
   final sorted = DateTime.now()
       .toUtc()
@@ -61,7 +63,7 @@ Future<List<String>> sortedAgo(
       it: {'type': 1, 'defaultUserCollectionEmail': null},
     },
     workItems: {
-      officeWifi: {'keykeeperSortedAt': sorted},
+      officeWifi: {'keykeeperSortedAt': sorted, ...has},
     },
   );
   await tester.pumpWidget(const PassBundleApp());
@@ -115,6 +117,32 @@ void main() {
       expect(move, findsOneWidget);
     },
   );
+
+  testWidgets('one with attachments says why it stays, with nothing to tap', (
+    tester,
+  ) async {
+    wideWindow(tester);
+    await sortedAgo(
+      tester,
+      daysAgo: 1,
+      has: {
+        'attachments': [
+          {'id': 'a1', 'fileName': '2.x|y|z', 'key': null, 'size': 1},
+        ],
+      },
+    );
+    await tester.tap(find.text('All accounts').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Office Wi-Fi').first);
+    await tester.pumpAndSettle();
+    expect(move, findsNothing);
+    expect(
+      find.text(
+        'This login has attachments, which can\'t move with it, so it stays in this account.',
+      ),
+      findsOneWidget,
+    );
+  });
 
   testWidgets('after 7 days, nothing is offered', (tester) async {
     wideWindow(tester);

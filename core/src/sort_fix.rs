@@ -4,19 +4,30 @@
 //! shows both. Moving one out of Work is never silent: the work account's
 //! server moves it to the organization's trash, where an owner or admin can
 //! restore it, and logs it in the organization's event log. Moving one
-//! into Work saves a copy in the person's own folder and deletes the
-//! personal one. Either way the login keeps its import's date, so the 7
-//! days don't start again, and after them neither move is offered.
+//! into Work saves a copy in the person's own folder and moves the personal
+//! one to their trash. The copy has everything the login has
+//! (`Vault::encrypt_moved`); one with something a copy can't have, or whose
+//! password the organization hides, isn't offered the move, and says why.
+//! Either way the login keeps its import's date, so the 7 days don't start
+//! again, and after them neither move is offered.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::accounts::Accounts;
 use crate::app::App;
 use crate::error::{Error, Result};
-use crate::vault::{ItemDraft, ItemKind, Vault};
+use crate::vault::{Item, ItemKind, Vault};
 
 /// How long a sorted login may be moved: 7 days.
 pub const WINDOW_SECS: u64 = 7 * 86_400;
+
+/// Why a login can't move, in place of the move.
+const HAS_FILES: &str =
+    "This login has attachments, which can't move with it, so it stays in this account.";
+const NOT_ALLOWED: &str =
+    "Your organization doesn't let you see this login's password and share it, so it stays in Work.";
+const NOT_ALL_OPENS: &str =
+    "Part of this login can't be opened here, so it can't move without losing it. Update PassBundle and try again.";
 
 /// A move "All accounts" offers for an item, with its words.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,6 +42,8 @@ pub struct SortFix {
     pub question: String,
     /// What's said once it moved.
     pub done: String,
+    /// Why it can't move, when it can't: said in place of the move.
+    pub why_not: Option<&'static str>,
 }
 
 /// Seconds since 1970 of an RFC 3339 time as the server writes it
@@ -118,6 +131,22 @@ fn own_folder_of<'a>(vault: &'a Vault, item_collections: &[String]) -> Option<(&
         .map(|(org, folder)| (org.as_str(), folder.as_str()))
 }
 
+/// Why this login can't move out of `here`, into the organization given in
+/// `theirs` or its Personal; None when it can, with everything it has.
+fn why_not(here: &Vault, item: &Item, theirs: &Vault, into: Option<&str>) -> Option<&'static str> {
+    let grid = here.grid(item);
+    if !(grid.see_passwords && grid.share && grid.delete) {
+        return Some(NOT_ALLOWED);
+    }
+    if !item.attachments.is_empty() {
+        return Some(HAS_FILES);
+    }
+    theirs
+        .encrypt_moved(here, item, into)
+        .is_err()
+        .then_some(NOT_ALL_OPENS)
+}
+
 impl Accounts {
     /// The move "All accounts" offers for an item, now (`sort_fix_at`).
     pub fn sort_fix(&self, account: &str, item_id: &str) -> Option<SortFix> {
@@ -128,12 +157,13 @@ impl Accounts {
     /// login an import sorted, within 7 days of that import, with the other
     /// kind of account signed in and unlocked here. Out of Work only from
     /// the person's own folder; into Work only where the work account has
-    /// one. Never for an item in the trash, or one with attachments, which
-    /// would be left behind.
+    /// one. Never for an item in the trash. One that can't move whole, or
+    /// that the organization doesn't let them take, says why instead
+    /// (`why_not`).
     pub fn sort_fix_at(&self, account: &str, item_id: &str, now: u64) -> Option<SortFix> {
         let here = self.get(account)?.vault()?;
         let item = here.item(item_id)?;
-        if item.kind != ItemKind::Login || item.deleted || !item.attachments.is_empty() {
+        if item.kind != ItemKind::Login || item.deleted {
             return None;
         }
         if !within_window(here.sorted_at.get(item_id)?, now) {
@@ -144,6 +174,7 @@ impl Accounts {
             let vault = self.get(&s.id)?.vault()?;
             (vault.work_account != here.work_account).then_some((s, vault))
         })?;
+        let mut into = None;
         let organization = if here.work_account {
             // Out of Work: from the person's own folder only.
             let (org, _) = own_folder_of(here, &item.collection_ids)?;
@@ -154,6 +185,7 @@ impl Accounts {
                 return None;
             }
             let (org, _) = theirs.own_folders.iter().next()?;
+            into = Some(org.as_str());
             theirs.organizations.get(org)?.clone()
         };
         let to_work = !here.work_account;
@@ -161,7 +193,7 @@ impl Accounts {
         let (menu, question, done) = if to_work {
             (
                 "Move to Work".to_owned(),
-                format!("Move {named} to Work? {organization}'s owners and admins will be able to see it."),
+                format!("Move {named} to Work? {organization}'s owners and admins will be able to see it. The one in Personal goes to your trash."),
                 "Moved to Work.".to_owned(),
             )
         } else {
@@ -179,83 +211,83 @@ impl Accounts {
             menu,
             question,
             done,
+            why_not: why_not(here, item, theirs, into),
         })
     }
 
-    /// Moves a login an import sorted to the other account
-    /// (`sort_fix`), keeping its import's date. Out of Work: its copy is
-    /// saved in the personal account first, then the work account's server
-    /// takes it out of the organization, which logs it; if the server
-    /// refuses, the copy is deleted again and nothing has changed. Into
-    /// Work: its copy is saved in the person's own folder, then the personal
-    /// one is deleted for good. Answers the new item's id, in the other
-    /// account.
+    /// Moves a login an import sorted to the other account (`sort_fix`),
+    /// with everything it has, keeping its import's date. Its copy is saved
+    /// in the other account first, then it's taken out of this one: out of
+    /// Work by the work account's server, which moves it to the
+    /// organization's trash and logs it; out of Personal to the person's own
+    /// trash. If that's refused, the copy is deleted again and nothing has
+    /// changed. One that asks for the master password needs it first.
+    /// Answers the new item's id, in the other account.
     pub fn move_sorted(&mut self, account: &str, item_id: &str) -> Result<String> {
         let fix = self.sort_fix(account, item_id).ok_or(Error::Refused(
             "it can only move in the 7 days after an import sorted it",
         ))?;
-        let (mut draft, sorted_at, place) = {
-            let here = self
-                .get(account)
-                .and_then(App::vault)
-                .ok_or(Error::SignedOut)?;
+        if let Some(why) = fix.why_not {
+            return Err(Error::Server(why.into()));
+        }
+        let (body, folders, sorted_at) = {
+            let app = self.get(account).ok_or(Error::SignedOut)?;
+            let here = app.vault().ok_or(Error::SignedOut)?;
             let item = here.item(item_id).ok_or(Error::Damaged("no such item"))?;
+            if !app.may_use(item) {
+                return Err(Error::MasterPasswordFirst);
+            }
             let sorted_at = here
                 .sorted_at
                 .get(item_id)
                 .cloned()
                 .ok_or(Error::Damaged("no such item"))?;
-            let place = if fix.to_work {
-                let theirs = self
-                    .get(&fix.other)
-                    .and_then(App::vault)
-                    .ok_or(Error::SignedOut)?;
-                let (org, folder) = theirs.own_folders.iter().next().ok_or(Error::Refused(
+            let theirs = self
+                .get(&fix.other)
+                .and_then(App::vault)
+                .ok_or(Error::SignedOut)?;
+            let place = match fix.to_work {
+                true => Some(theirs.own_folders.iter().next().ok_or(Error::Refused(
                     "your folder in the organization isn't ready yet",
-                ))?;
-                Some((org.clone(), folder.clone()))
-            } else {
-                None
+                ))?),
+                false => None,
             };
-            (ItemDraft::of(item), sorted_at, place)
+            let body = theirs.encrypt_moved(here, item, place.map(|(org, _)| org.as_str()))?;
+            let folders: Vec<String> = place
+                .map(|(_, folder)| folder.clone())
+                .into_iter()
+                .collect();
+            (body, folders, sorted_at)
         };
-        draft.folder_id = None;
-        draft.favorite = false;
-        if let Some((org, folder)) = place {
-            // Into Work: a copy in the person's own folder, marked with the
-            // same date, then the personal one deleted for good.
-            draft.organization_id = Some(org);
-            let work = self.app(&fix.other).ok_or(Error::SignedOut)?;
-            let saved = work.save(None, &draft, &[folder])?;
-            mark_sorted_for_move(work, &saved.id, &sorted_at);
-            let personal = self.app(account).ok_or(Error::SignedOut)?;
-            delete_for_good(personal, item_id)?;
-            let _ = personal.sync();
-            return Ok(saved.id);
-        }
-        // Out of Work: the copy first, in the personal account.
-        draft.organization_id = None;
-        let personal = self.app(&fix.other).ok_or(Error::SignedOut)?;
-        let saved = personal.save(None, &draft, &[])?;
-        mark_sorted_for_move(personal, &saved.id, &sorted_at);
-        let moved = {
-            let work = self.app(account).ok_or(Error::SignedOut)?;
-            let moved = match work.connection() {
-                Some((server, session)) => server.move_to_personal(session, item_id),
-                None => Err(Error::SignedOut),
-            };
-            if moved.is_ok() {
-                let _ = work.sync();
+        let other = self.app(&fix.other).ok_or(Error::SignedOut)?;
+        let saved = other.save_moved(body, &folders)?;
+        mark_sorted_for_move(other, &saved.id, &sorted_at);
+        let app = self.app(account).ok_or(Error::SignedOut)?;
+        let taken = match app.connection() {
+            Some((server, session)) if fix.to_work => server.trash_item(session, item_id),
+            Some((server, session)) => server.move_to_personal(session, item_id),
+            None => Err(Error::SignedOut),
+        };
+        let synced = app.sync();
+        if let Err(why) = taken {
+            // No answer, or a server's own failure, isn't a refusal: it may
+            // have been taken out all the same, and then the copy is the
+            // only one left to the person. A sync tells; without one, both
+            // stay.
+            if why.offline() || matches!(why, Error::Status(500..)) {
+                let here = |v: &Vault| v.item(item_id).is_some_and(|i| !i.deleted);
+                match synced {
+                    Ok(()) if !app.vault().is_some_and(here) => return Ok(saved.id),
+                    Ok(()) => {}
+                    Err(_) => return Err(why),
+                }
             }
-            moved
-        };
-        if let Err(refused) = moved {
             // Nothing changes: the copy goes again.
-            if let Some(personal) = self.app(&fix.other) {
-                let _ = delete_for_good(personal, &saved.id);
-                let _ = personal.sync();
+            if let Some(other) = self.app(&fix.other) {
+                let _ = delete_for_good(other, &saved.id);
+                let _ = other.sync();
             }
-            return Err(refused);
+            return Err(why);
         }
         Ok(saved.id)
     }
@@ -272,7 +304,8 @@ fn mark_sorted_for_move(app: &mut App, id: &str, sorted_at: &str) {
     let _ = app.sync();
 }
 
-/// Deletes an item for good (upstream's bulk delete), not to the trash.
+/// Deletes the copy a refused move made, for good (upstream's bulk delete):
+/// never the login itself.
 fn delete_for_good(app: &mut App, id: &str) -> Result<()> {
     let (server, session) = app.connection().ok_or(Error::SignedOut)?;
     server.delete_items(session, &[id.to_owned()])

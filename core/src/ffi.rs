@@ -1001,6 +1001,7 @@ pub unsafe extern "C" fn pb_sort_fix(account: *const c_char, id: *const c_char) 
             "menu": fix.menu,
             "question": fix.question,
             "done": fix.done,
+            "whyNot": fix.why_not,
         }),
         None => Value::Null,
     })

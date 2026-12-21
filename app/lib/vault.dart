@@ -1394,7 +1394,17 @@ class VaultScreenState extends State<VaultScreen> {
   /// own page (a phone's) closes after.
   Future<void> moveSorted(String id, {bool pop = false}) async {
     final fix = sortFixOf(id);
-    if (fix == null) return;
+    if (fix == null || fix['whyNot'] != null) return;
+    // One that asks for the master password gets it before it's copied (the
+    // core refuses it otherwise).
+    final item = widget.core.item(id);
+    if (item != null &&
+        item['reprompt'] == true &&
+        item['mayUse'] != true &&
+        !await askForMasterPassword(context, id, item['name'] as String)) {
+      return;
+    }
+    if (!mounted) return;
     final sure = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -4248,6 +4258,9 @@ class ItemPane extends StatefulWidget {
   final Map<String, dynamic>? sortFix;
   final VoidCallback? onMoveSorted;
 
+  /// Why a login an import sorted can't move, when it can't.
+  String? get whyNotMoved => sortFix?['whyNot'] as String?;
+
   /// Health has something to fix with its password (a weak or reused one,
   /// or a website without https): "Change password" opens the site's page.
   final bool atRisk;
@@ -4787,11 +4800,12 @@ class _ItemPaneState extends State<ItemPane> {
         child: webVaultButton(),
       ),
     // "Move to Personal" or "Move to Work": a login an import sorted, for 7
-    // days after it (DESIGN.md, "Work and personal", "Fixing a sort").
+    // days after it (DESIGN.md, "Work and personal", "Fixing a sort"). One
+    // that can't move says why instead, under the item ([whyNotMoved]).
     if ((widget.sortFix, widget.onMoveSorted) case (
       final fix?,
       final move?,
-    ))
+    ) when fix['whyNot'] == null)
       Padding(
         padding: const EdgeInsets.symmetric(horizontal: 4),
         child: TextButton(
@@ -5396,6 +5410,15 @@ class _ItemPaneState extends State<ItemPane> {
       if (madeOn(item['created'] as String?) case final d?) 'created $d',
     ].join(' · ');
     final extras = <Widget>[
+      if (widget.whyNotMoved case final why? when item['deleted'] != true)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(4, 14, 4, 0),
+          child: Text(
+            why,
+            key: const ValueKey('move-sorted-why-not'),
+            style: TextStyle(color: c.muted, fontSize: 13),
+          ),
+        ),
       if (healthLine != null)
         Padding(
           padding: const EdgeInsets.fromLTRB(4, 14, 4, 0),

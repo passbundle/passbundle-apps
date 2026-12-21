@@ -168,9 +168,11 @@ pub fn email_domain(username: &str) -> Option<String> {
 }
 
 /// A website's host, or none for anything that isn't a website: with "://",
-/// only http and https; without, the whole text is the address. The host is
-/// what comes before the first "/", "?", or "#", without anything up to an
-/// "@" and without a ":port". No URL parser, so every app reads it the same.
+/// only http and https; without, the whole text is the address, unless what
+/// follows its first ":" isn't a port ("mailto:"). The host is what comes
+/// before the first "/", "\", "?", or "#" (browsers read a backslash there as
+/// a slash), without anything up to an "@" and without a ":port"; an IPv6
+/// address keeps its brackets. No URL parser, so every app reads it the same.
 pub fn website_host(uri: &str) -> Option<String> {
     let mut rest = uri.trim();
     if let Some(marker) = rest.find("://") {
@@ -179,16 +181,28 @@ pub fn website_host(uri: &str) -> Option<String> {
             return None;
         }
         rest = &rest[marker + 3..];
+    } else if !rest.starts_with('[') {
+        let before = rest.split(['/', '\\', '?', '#']).next().unwrap_or("");
+        if let Some((_, port)) = before.split_once(':') {
+            if !port.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+        }
     }
-    let mut host = match rest.find(['/', '?', '#']) {
+    let mut host = match rest.find(['/', '\\', '?', '#']) {
         Some(end) => &rest[..end],
         None => rest,
     };
     if let Some(at) = host.rfind('@') {
         host = &host[at + 1..];
     }
-    if let Some(colon) = host.find(':') {
-        host = &host[..colon];
+    // An IPv6 address has colons of its own, inside its brackets.
+    let port = match host.strip_prefix('[').and_then(|h| h.find(']')) {
+        Some(end) => Some(end + 2),
+        None => host.find(':'),
+    };
+    if let Some(end) = port {
+        host = &host[..end];
     }
     let host = normalize_domain(host);
     (!host.is_empty()).then_some(host)
@@ -362,7 +376,7 @@ mod tests {
     fn answers_every_vector() {
         let vectors = vectors();
         let cases = vectors["cases"].as_array().unwrap();
-        assert!(cases.len() >= 50, "{} cases", cases.len());
+        assert!(cases.len() >= 55, "{} cases", cases.len());
         for case in cases {
             let name = case["name"].as_str().unwrap();
             let uris = strings(&case["login"]["uris"]);

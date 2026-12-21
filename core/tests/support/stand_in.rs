@@ -153,7 +153,7 @@ impl StandIn {
     }
 
     /// `start`, asking `answer` first, as `stand_in_answering` says.
-    fn start_answering(
+    pub fn start_answering(
         refuse: Vec<(&'static str, &'static str)>,
         archived: &[&str],
         answer: impl Fn(&str, &str) -> Option<(u16, Value)> + Send + 'static,
@@ -318,6 +318,12 @@ fn serve(
                         sync["ciphers"].as_array_mut().unwrap().push(c);
                     }
                     Value::Null
+                }
+                ("PUT", "delete") => {
+                    let ciphers = sync["ciphers"].as_array_mut().unwrap();
+                    let c = ciphers.iter_mut().find(|c| c["id"] == id).unwrap();
+                    c["deletedDate"] = "2026-11-16T09:00:00.000000Z".into();
+                    json!({})
                 }
                 ("PUT", "archive" | "unarchive") => {
                     let ciphers = sync["ciphers"].as_array_mut().unwrap();

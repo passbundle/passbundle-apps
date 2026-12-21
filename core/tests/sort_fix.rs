@@ -4,10 +4,13 @@
 //! an import sorted into the person's own folder in Work moves to the
 //! personal account (its copy saved there first, marked with the import's
 //! date, then the work server takes it out, which logs it), and one sorted
-//! into Personal moves into the own folder in Work. A refusal from the work
-//! server deletes the copy again. Nothing is offered after 7 days, without
-//! the date, with the other account locked, from a shared folder that isn't
-//! the person's own, or for an item with attachments.
+//! into Personal moves into the own folder in Work, and the personal one to
+//! the person's trash. The copy has everything the login has. A refusal from
+//! the work server deletes the copy again; no answer keeps it unless a sync
+//! says the login is still there. Nothing is offered after 7 days, without
+//! the date, with the other account locked, or from a shared folder that
+//! isn't the person's own, and one that can't move whole, or that the
+//! organization doesn't let them see or share, says why instead.
 
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -21,7 +24,8 @@ use serde_json::{json, Value};
 
 #[path = "support/stand_in.rs"]
 mod stand_in;
-use stand_in::{core_vectors, sent, StandIn, IT, MAIL, OFFICE_WIFI, ORG};
+use passbundle_core::crypto::{EncString, SymmetricKey};
+use stand_in::{core_vectors, sent, user_key, StandIn, BACKUP, IT, MAIL, OFFICE_WIFI, ORG};
 
 const WORK_ID: &str = "0000000000000000000000000000000a";
 const HOME_ID: &str = "0000000000000000000000000000000b";
@@ -69,6 +73,7 @@ fn work_sync(sync: &mut Value, sorted: &str) {
     for c in sync["ciphers"].as_array_mut().unwrap() {
         c["edit"] = true.into();
         c["viewPassword"] = true.into();
+        c["permissions"] = json!({ "delete": true, "restore": true });
         if c["id"] == OFFICE_WIFI {
             c["keykeeperSortedAt"] = sorted.into();
         }
@@ -105,14 +110,26 @@ impl Drop for Both {
 }
 
 fn both(sorted: &str, refuse_work: Vec<(&'static str, &'static str)>) -> Both {
+    both_with(sorted, StandIn::start(refuse_work, &[]), |_| {}, |_| {})
+}
+
+/// `both`, with the work account's stand-in, and each account's sync
+/// changed once it's set up.
+fn both_with(
+    sorted: &str,
+    work: StandIn,
+    edit_work: impl FnOnce(&mut Value),
+    edit_home: impl FnOnce(&mut Value),
+) -> Both {
     let v = core_vectors();
     let pre = &v["account"]["pbkdf2"]["prelogin"];
     let email = v["account"]["salt"].as_str().unwrap().to_owned();
     let password = v["account"]["password"].as_str().unwrap().to_owned();
-    let work = StandIn::start(refuse_work, &[]);
     let home = StandIn::start(vec![], &[]);
     work_sync(&mut work.sync.lock().unwrap(), sorted);
+    edit_work(&mut work.sync.lock().unwrap());
     home_sync(&mut home.sync.lock().unwrap(), sorted);
+    edit_home(&mut home.sync.lock().unwrap());
     let dir = std::env::temp_dir().join(format!(
         "pb-core-sort-fix-{}",
         uuid::Uuid::new_v4().simple()
@@ -220,7 +237,7 @@ fn a_login_sorted_into_personal_moves_into_the_persons_own_folder_in_work() {
     assert_eq!(fix.menu, "Move to Work");
     assert_eq!(
         fix.question,
-        "Move Example Mail to Work? Contoso's owners and admins will be able to see it."
+        "Move Example Mail to Work? Contoso's owners and admins will be able to see it. The one in Personal goes to your trash."
     );
     let copy = b.accounts.move_sorted(HOME_ID, MAIL).unwrap();
     // A copy in their own folder in Contoso, under Contoso's key.
@@ -230,11 +247,14 @@ fn a_login_sorted_into_personal_moves_into_the_persons_own_folder_in_work() {
     assert_eq!(made[0]["cipher"]["organizationId"], ORG);
     let marked = sent(&b.work.asked, "POST /api/keykeeper/ciphers/sorted");
     assert_eq!(marked, vec![json!({ "ids": [copy], "sortedAt": sorted })]);
-    // Then the personal one, deleted for good.
+    // Then the personal one to the person's own trash, never for good.
     assert_eq!(
-        sent(&b.home.asked, "DELETE /api/ciphers"),
-        vec![json!({ "ids": [MAIL] })]
+        sent(&b.home.asked, &format!("PUT /api/ciphers/{MAIL}/delete")).len(),
+        1
     );
+    assert!(sent(&b.home.asked, "DELETE /api/ciphers").is_empty());
+    let home = b.accounts.app(HOME_ID).unwrap().vault().unwrap();
+    assert!(home.item(MAIL).unwrap().deleted);
     // Nothing went to the work server about the personal account but the item.
     assert!(sent(&b.work.asked, "POST /api/keykeeper/ciphers/sorted")
         .iter()
@@ -270,7 +290,7 @@ fn nothing_is_offered_after_seven_days_or_where_it_cant_move() {
 }
 
 #[test]
-fn only_from_the_persons_own_folder_and_never_with_attachments() {
+fn only_from_the_persons_own_folder_and_with_attachments_it_says_why_not() {
     let sorted = iso(now() - 86_400);
     let mut b = both(&sorted, vec![]);
     // IT someone else's own folder, as an admin sees it: no move out.
@@ -288,6 +308,7 @@ fn only_from_the_persons_own_folder_and_never_with_attachments() {
     b.accounts.app(WORK_ID).unwrap().unlock(&password).unwrap();
     assert_eq!(b.accounts.sort_fix(WORK_ID, OFFICE_WIFI), None);
     // Example Mail with its attachments, which a move would leave behind.
+    let mut b = both(&sorted, vec![]);
     {
         let mut sync = b.home.sync.lock().unwrap();
         for c in sync["ciphers"].as_array_mut().unwrap() {
@@ -301,5 +322,273 @@ fn only_from_the_persons_own_folder_and_never_with_attachments() {
     }
     b.accounts.lock(HOME_ID);
     b.accounts.app(HOME_ID).unwrap().unlock(&password).unwrap();
-    assert_eq!(b.accounts.sort_fix(HOME_ID, MAIL), None);
+    let why = "This login has attachments, which can't move with it, so it stays in this account.";
+    let fix = b.accounts.sort_fix(HOME_ID, MAIL).unwrap();
+    assert_eq!(fix.why_not, Some(why));
+    assert_eq!(
+        b.accounts.move_sorted(HOME_ID, MAIL).unwrap_err(),
+        Error::Server(why.into())
+    );
+    assert!(sent(&b.work.asked, "POST /api/ciphers").is_empty());
+}
+
+fn org_key() -> SymmetricKey {
+    use base64::Engine;
+    let key = core_vectors()["keys"]["organizationKey"].clone();
+    let key = base64::engine::general_purpose::STANDARD
+        .decode(key.as_str().unwrap())
+        .unwrap();
+    SymmetricKey::from_bytes(&key).unwrap()
+}
+
+/// The item with this id in a sync.
+fn cipher<'a>(sync: &'a mut Value, id: &str) -> &'a mut Value {
+    let ciphers = sync["ciphers"].as_array_mut().unwrap();
+    ciphers.iter_mut().find(|c| c["id"] == id).unwrap()
+}
+
+/// Gives a login everything one can have, encrypted with `key`, besides
+/// files: earlier passwords, a passkey, websites matched in their own ways
+/// (one of them twice), and every kind of field, ours too.
+fn everything(c: &mut Value, key: &SymmetricKey) {
+    let enc = |text: &str| Value::from(key.encrypt_str(text).to_string());
+    c["notes"] = enc("A note");
+    c["favorite"] = true.into();
+    c["archivedDate"] = "2026-11-01T10:00:00.123456Z".into();
+    c["passwordHistory"] = json!([
+        { "password": enc("the one before"), "lastUsedDate": "2026-03-01T10:00:00.000Z" },
+        { "password": enc("the first one"), "lastUsedDate": "2025-03-01T10:00:00.000Z" },
+    ]);
+    let uri = |at: &str, how: Value| json!({ "uri": enc(at), "uriChecksum": null, "match": how });
+    c["login"] = json!({
+        "username": enc("ana"),
+        "password": enc("the one now"),
+        "totp": enc("JBSWY3DPEHPK3PXP"),
+        "passwordRevisionDate": "2026-03-01T10:00:00.000Z",
+        "autofillOnPageLoad": true,
+        "uris": [
+            uri("https://shop.example.org/", 1.into()),
+            uri("https://shop.example.org/", 3.into()),
+            uri("https://other.example.org/", Value::Null),
+        ],
+        "fido2Credentials": [{
+            "credentialId": enc("0b3e5a1c-1111-4222-8333-444455556666"),
+            "keyType": enc("public-key"),
+            "keyAlgorithm": enc("ECDSA"),
+            "keyCurve": enc("P-256"),
+            "keyValue": enc("the passkey's private key"),
+            "rpId": enc("shop.example.org"),
+            "rpName": enc("Shop"),
+            "userHandle": enc("dXNlcg"),
+            "userName": enc("ana"),
+            "userDisplayName": enc("Ana"),
+            "counter": enc("7"),
+            "discoverable": enc("true"),
+            "creationDate": "2026-01-01T10:00:00.000Z",
+        }],
+    });
+    let field = |name: &str, value: &str, kind: u8, linked: Value| json!({ "name": enc(name), "value": enc(value), "type": kind, "linkedId": linked });
+    c["fields"] = json!([
+        field("Branch", "Spokane", 0, Value::Null),
+        field("Recovery code", "1111-2222", 1, Value::Null),
+        field("Shared", "true", 2, Value::Null),
+        { "name": enc("User"), "value": null, "type": 3, "linkedId": 100 },
+        field("keykeeper.expires", "2027-01-31", 0, Value::Null),
+        field("keykeeper.somethingNew", "{\"kept\":true}", 0, Value::Null),
+    ]);
+}
+
+/// A login as saved, every encrypted string opened with `key`, without what
+/// isn't its contents: whose it is, where it is, and when it was saved.
+fn opened(c: &Value, key: &SymmetricKey) -> Value {
+    fn open(value: &Value, key: &SymmetricKey) -> Value {
+        match value {
+            Value::String(s) if s.starts_with("2.") => EncString::parse(s)
+                .unwrap()
+                .decrypt_string(key)
+                .unwrap()
+                .as_str()
+                .into(),
+            Value::Array(all) => all.iter().map(|v| open(v, key)).collect(),
+            Value::Object(all) => Value::Object(
+                all.iter()
+                    .map(|(name, v)| (name.clone(), open(v, key)))
+                    .collect(),
+            ),
+            other => other.clone(),
+        }
+    }
+    let mut contents = json!({});
+    for name in [
+        "type",
+        "name",
+        "notes",
+        "favorite",
+        "reprompt",
+        "archivedDate",
+        "passwordHistory",
+        "fields",
+        "login",
+    ] {
+        contents[name] = open(&c[name], key);
+    }
+    // Written again with every save, from the address beside it.
+    for uri in contents["login"]["uris"].as_array_mut().unwrap() {
+        uri["uriChecksum"] = Value::Null;
+    }
+    contents
+}
+
+#[test]
+fn a_moved_login_has_everything_it_had_both_ways() {
+    let sorted = iso(now() - 86_400);
+    let work = StandIn::start(vec![], &[]);
+    // Into Work: one with its own item key, so nothing of it opens with the
+    // account's.
+    let mut item_key = None;
+    let mut b = both_with(
+        &sorted,
+        work,
+        |work| everything(cipher(work, OFFICE_WIFI), &org_key()),
+        |home| {
+            let c = cipher(home, BACKUP);
+            let key = EncString::parse(c["key"].as_str().unwrap())
+                .unwrap()
+                .decrypt_key(&user_key())
+                .unwrap();
+            everything(c, &key);
+            c["attachments"] = Value::Null;
+            c["keykeeperSortedAt"] = sorted.as_str().into();
+            item_key = Some(key);
+        },
+    );
+    let had = opened(
+        cipher(&mut b.home.sync.lock().unwrap(), BACKUP),
+        &item_key.unwrap(),
+    );
+    assert_eq!(b.accounts.sort_fix(HOME_ID, BACKUP).unwrap().why_not, None);
+    let copy = b.accounts.move_sorted(HOME_ID, BACKUP).unwrap();
+    let saved = cipher(&mut b.work.sync.lock().unwrap(), &copy).clone();
+    assert_eq!(opened(&saved, &org_key()), had);
+    assert!(saved["key"].is_null() && saved["folderId"].is_null());
+    // And it signs in there: the passkey opens in the work account.
+    let work = b.accounts.app(WORK_ID).unwrap().vault().unwrap();
+    let passkey = work.item(&copy).unwrap().passkey.as_ref().unwrap();
+    assert_eq!(
+        (passkey.rp_id.as_str(), passkey.counter),
+        ("shop.example.org", 7)
+    );
+
+    // Out of Work.
+    let had = opened(
+        cipher(&mut b.work.sync.lock().unwrap(), OFFICE_WIFI),
+        &org_key(),
+    );
+    let copy = b.accounts.move_sorted(WORK_ID, OFFICE_WIFI).unwrap();
+    let saved = cipher(&mut b.home.sync.lock().unwrap(), &copy).clone();
+    assert_eq!(opened(&saved, &user_key()), had);
+}
+
+#[test]
+fn one_whose_password_is_hidden_or_that_cant_be_shared_or_opened_whole_says_why_and_copies_nothing()
+{
+    let sorted = iso(now() - 86_400);
+    let not_allowed = "Your organization doesn't let you see this login's password and share it, so it stays in Work.";
+    let not_all = "Part of this login can't be opened here, so it can't move without losing it. Update PassBundle and try again.";
+    let grid = |change: (&str, bool)| {
+        let mut grid = json!({
+            "seePasswords": true, "create": true, "edit": true, "delete": true, "export": true,
+            "share": true, "print": true, "viewHistory": true, "manage": false,
+        });
+        grid[change.0] = change.1.into();
+        grid
+    };
+    type Edit = Box<dyn Fn(&mut Value)>;
+    let cases: Vec<(&str, &str, Edit)> = vec![
+        ("hidden", not_allowed, {
+            let grid = grid(("seePasswords", false));
+            Box::new(move |s| s["collections"][0]["keykeeper"] = grid.clone())
+        }),
+        ("viewPassword", not_allowed, {
+            Box::new(|s| cipher(s, OFFICE_WIFI)["viewPassword"] = false.into())
+        }),
+        ("no delete", not_allowed, {
+            Box::new(|s| cipher(s, OFFICE_WIFI)["permissions"]["delete"] = false.into())
+        }),
+        ("no share", not_allowed, {
+            let grid = grid(("share", false));
+            Box::new(move |s| s["collections"][0]["keykeeper"] = grid.clone())
+        }),
+        ("a passkey under another key", not_all, {
+            Box::new(|s| {
+                let other = SymmetricKey::generate().encrypt_str("7").to_string();
+                let c = cipher(s, OFFICE_WIFI);
+                everything(c, &org_key());
+                c["login"]["fido2Credentials"][0]["counter"] = other.into();
+            })
+        }),
+    ];
+    for (what, why, edit) in cases {
+        let mut b = both_with(&sorted, StandIn::start(vec![], &[]), |s| edit(s), |_| {});
+        let fix = b.accounts.sort_fix(WORK_ID, OFFICE_WIFI).unwrap();
+        assert_eq!(fix.why_not, Some(why), "{what}");
+        let refused = b.accounts.move_sorted(WORK_ID, OFFICE_WIFI).unwrap_err();
+        assert_eq!(refused, Error::Server(why.into()), "{what}");
+        assert!(
+            sent(&b.home.asked, "POST /api/ciphers").is_empty(),
+            "{what}"
+        );
+        assert!(
+            sent(&b.work.asked, "POST /api/keykeeper").is_empty(),
+            "{what}"
+        );
+    }
+}
+
+#[test]
+fn one_that_asks_for_the_master_password_moves_only_once_its_given_and_still_asks() {
+    let sorted = iso(now() - 86_400);
+    let mut b = both_with(
+        &sorted,
+        StandIn::start(vec![], &[]),
+        |work| cipher(work, OFFICE_WIFI)["reprompt"] = 1.into(),
+        |_| {},
+    );
+    assert_eq!(
+        b.accounts.move_sorted(WORK_ID, OFFICE_WIFI).unwrap_err(),
+        Error::MasterPasswordFirst
+    );
+    assert!(sent(&b.home.asked, "POST /api/ciphers").is_empty());
+    let password = core_vectors()["account"]["password"].clone();
+    let work = b.accounts.app(WORK_ID).unwrap();
+    work.confirm_master_password(OFFICE_WIFI, password.as_str().unwrap())
+        .unwrap();
+    b.accounts.move_sorted(WORK_ID, OFFICE_WIFI).unwrap();
+    assert_eq!(sent(&b.home.asked, "POST /api/ciphers")[0]["reprompt"], 1);
+}
+
+#[test]
+fn a_move_with_no_clear_answer_never_deletes_the_only_copy() {
+    let sorted = iso(now() - 86_400);
+    let unclear = || {
+        StandIn::start_answering(vec![], &[], |_, path| {
+            path.ends_with("/move-to-personal")
+                .then_some((503, json!(null)))
+        })
+    };
+    // The server took it out, and its answer was lost: it moved.
+    let mut b = both_with(&sorted, unclear(), |_| {}, |_| {});
+    cipher(&mut b.work.sync.lock().unwrap(), OFFICE_WIFI)["deletedDate"] = sorted.as_str().into();
+    assert!(b.accounts.move_sorted(WORK_ID, OFFICE_WIFI).is_ok());
+    assert!(sent(&b.home.asked, "DELETE /api/ciphers").is_empty());
+    // It didn't: the copy goes again, and it's still in Work.
+    let mut b = both_with(&sorted, unclear(), |_| {}, |_| {});
+    assert!(b.accounts.move_sorted(WORK_ID, OFFICE_WIFI).is_err());
+    assert_eq!(sent(&b.home.asked, "DELETE /api/ciphers").len(), 1);
+    // Nobody can say: both stay.
+    let mut b = both_with(&sorted, unclear(), |_| {}, |_| {});
+    *b.work.signed_out.lock().unwrap() = true;
+    assert!(b.accounts.move_sorted(WORK_ID, OFFICE_WIFI).is_err());
+    assert_eq!(sent(&b.home.asked, "POST /api/ciphers").len(), 1);
+    assert!(sent(&b.home.asked, "DELETE /api/ciphers").is_empty());
 }

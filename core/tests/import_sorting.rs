@@ -253,6 +253,88 @@ fn a_personal_part_that_fails_goes_on_from_whats_left_and_work_isnt_sent_twice()
 }
 
 #[test]
+fn sorting_again_after_a_personal_part_failed_keeps_whats_left_of_it() {
+    let work = StandIn::start(vec![], &[]);
+    as_member(&mut work.sync.lock().unwrap(), true);
+    let personal = StandIn::start(vec![], &[]);
+    as_personal(&mut personal.sync.lock().unwrap());
+    personal.refuse_after.lock().unwrap().push(Some(0));
+    let work_sample = Sample::new(&work.url, &[], |s| as_member(s, true));
+    let personal_sample = Sample::new(&personal.url, &[], as_personal);
+    let mut app = work_sample.unlocked();
+    let mut mine = personal_sample.unlocked();
+    // Only what sorts by itself: no review, so the screen's Import sorts
+    // and saves in one go, and again when it's tried again.
+    let sure: String = MIXED
+        .lines()
+        .filter(|l| !l.starts_with("forum") && !l.starts_with("shop"))
+        .map(|l| format!("{l}\r\n"))
+        .collect();
+    let path = work_sample.path("Chrome Passwords.csv");
+    std::fs::write(&path, sure).unwrap();
+    app.read_import(Format::Chromium("Google Chrome"), &path, None)
+        .unwrap();
+    let side = mine.import_personal_side().unwrap();
+    assert!(app.sort_pending_import(Some(&side)).unwrap().is_empty());
+    assert!(app.save_sorted_import(&[], Some(&mut mine)).is_err());
+
+    assert!(app.sort_pending_import(Some(&side)).unwrap().is_empty());
+    let done = app.save_sorted_import(&[], Some(&mut mine)).unwrap();
+    assert_eq!((done.to_work, done.to_personal), (1, 1));
+    assert_eq!(org_imports(&work).len(), 1);
+    let sites: Vec<String> = sent(&personal.asked, "POST /api/ciphers/import")[1]["ciphers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| open(&user_key(), &c["login"]["uris"][0]["uri"]))
+        .collect();
+    assert_eq!(sites, ["https://www.netflix.example/"]);
+}
+
+#[test]
+fn a_login_in_the_own_folder_doesnt_make_its_site_work() {
+    use base64::Engine;
+    let key = base64::engine::general_purpose::STANDARD
+        .decode(
+            stand_in::core_vectors()["keys"]["organizationKey"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+    let key = passbundle_core::crypto::SymmetricKey::from_bytes(&key).unwrap();
+    // A forum login, sorted into the person's own folder before.
+    let with_forum = |sync: &mut Value| {
+        as_member(sync, true);
+        for c in sync["ciphers"].as_array_mut().unwrap() {
+            if c["id"] == stand_in::OFFICE_WIFI {
+                let uri = key.encrypt_str("https://forum.example.org/").to_string();
+                c["login"]["uris"] = json!([{ "uri": uri, "match": null }]);
+            }
+        }
+    };
+    let asked_about_the_forum = |edit: &dyn Fn(&mut Value)| {
+        let sample = Sample::new("https://vault.example.test", &[], edit);
+        let mut app = sample.unlocked();
+        let path = sample.path("Chrome Passwords.csv");
+        std::fs::write(&path, MIXED).unwrap();
+        app.read_import(Format::Chromium("Google Chrome"), &path, None)
+            .unwrap();
+        let rows = app.sort_pending_import(None).unwrap();
+        rows.iter().any(|r| r.site == "forum.example.org")
+    };
+    assert!(asked_about_the_forum(&with_forum));
+    // In one of the organization's own shared folders too, it's Work.
+    assert!(!asked_about_the_forum(&|sync| {
+        with_forum(sync);
+        for c in sync["ciphers"].as_array_mut().unwrap() {
+            if c["id"] == stand_in::OFFICE_WIFI {
+                c["collectionIds"] = json!([IT, "9c3d4e5f-6071-4829-9ab0-c1d2e3f40516"]);
+            }
+        }
+    }));
+}
+
+#[test]
 fn without_the_own_folder_nothing_is_sorted_or_sent() {
     let it = StandIn::start(vec![], &[]);
     as_member(&mut it.sync.lock().unwrap(), false);

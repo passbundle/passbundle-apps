@@ -261,6 +261,16 @@ impl App {
         &mut self,
         personal: Option<&crate::work_or_personal::PersonalSide>,
     ) -> Result<Vec<ReviewRow>> {
+        // Sorted and answered already, and saved in part: what's left waits
+        // to be saved, the personal account's part too, which sorting again
+        // would lose. There's nothing more to ask.
+        if self
+            .pending_file_sort
+            .as_ref()
+            .is_some_and(|sort| sort.sorted.is_none())
+        {
+            return Ok(Vec::new());
+        }
         self.pending_file_sort = None;
         let pending = self.pending_import.as_ref().ok_or(FILE_NOT_SORTED)?;
         if pending.sending.requests > 0 {
@@ -533,10 +543,18 @@ impl App {
         answers: &[Option<Place>],
         personal: Option<&mut App>,
     ) -> Result<SortedImported> {
-        let pending = self.pending_sort.take().ok_or(NOTHING_SORTED)?;
-        let personal = personal.filter(|p| p.can_save_import());
-        let starts: Vec<Place> = pending.review.iter().map(|(_, _, start)| *start).collect();
+        let mut personal = personal.filter(|p| p.can_save_import());
+        let waiting = self.pending_sort.as_ref().ok_or(NOTHING_SORTED)?;
+        let starts: Vec<Place> = waiting.review.iter().map(|(_, _, start)| *start).collect();
         let places = crate::import_sort::answered(&starts, answers, personal.is_some());
+        // What the personal account has now, so "already there" is, before
+        // anything is saved: if it can't say, nothing has changed and the
+        // import still waits.
+        let any_personal = !waiting.personal.is_empty() || places.contains(&Place::Personal);
+        if let Some(personal) = personal.as_mut().filter(|_| any_personal) {
+            personal.sync()?;
+        }
+        let pending = self.pending_sort.take().ok_or(NOTHING_SORTED)?;
         let mut work = pending.work;
         let mut to_personal = pending.personal;
         let mut skipped = 0;

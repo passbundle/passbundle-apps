@@ -2513,6 +2513,28 @@ impl App {
         })
     }
 
+    /// Saves a login moved here from the person's other account as a new
+    /// one, already encrypted for this account (`Vault::encrypt_moved`), in
+    /// these shared folders or Personal, then syncs, as `save` does.
+    pub(crate) fn save_moved(
+        &mut self,
+        body: serde_json::Value,
+        collection_ids: &[String],
+    ) -> Result<Saved> {
+        let (Some(server), Some(session)) = (&self.server, self.session.as_mut()) else {
+            return Err(Error::SignedOut);
+        };
+        let saved = server.save_item(session, None, body, collection_ids)?;
+        let synced = self.sync();
+        if synced.is_err() {
+            let _ = self.keep_saved("ciphers", &saved);
+        }
+        Ok(Saved {
+            id: saved["id"].as_str().unwrap_or_default().to_owned(),
+            synced: synced.is_ok(),
+        })
+    }
+
     /// Puts an item or a folder as the server saved it (its answer to the
     /// save, which is as a sync has it) in the vault kept here (`list`:
     /// "ciphers" or "folders"), in place of the one it was or as a new one,

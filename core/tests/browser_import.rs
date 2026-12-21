@@ -1250,6 +1250,50 @@ fn personal_logins_go_to_the_personal_account_here_and_never_to_the_work_server(
 }
 
 #[test]
+fn what_the_personal_account_got_elsewhere_since_isnt_imported_twice() {
+    let (work_url, _) = stand_in_with(work_sync(true));
+    let work = Sample::kept(&work_url, &work_sync(true));
+    // Netflix saved on another device: on the server, and not here yet.
+    let key = user_key();
+    let enc = |text: &str| key.encrypt_str(text).to_string();
+    let mut there = personal_sync();
+    there["ciphers"].as_array_mut().unwrap().push(json!({
+        "id": "a0000000-0000-4000-9000-000000000001",
+        "type": 1,
+        "name": enc("Netflix"),
+        "login": {
+            "username": enc(PERSONAL_EMAIL),
+            "password": enc("netflix1"),
+            "uris": [{ "uri": enc("https://www.netflix.example/"), "match": null }],
+        },
+    }));
+    let (personal_url, personal_sent) = stand_in_numbered(there, 1);
+    let personal = Sample::kept(&personal_url, &personal_sync());
+    let mut app = work.unlocked();
+    let mut personal_app = personal.unlocked();
+    let side = personal_app.import_personal_side().unwrap();
+    let fixture = mixed_computer();
+    let chosen = chosen_by_rules(&app, &fixture);
+    app.sort_browser_import(
+        &fixture.home,
+        &TestKeys::default(),
+        &chosen,
+        &no_passwords(),
+        Some(&side),
+    )
+    .unwrap();
+    let done = app
+        .finish_browser_import(
+            &[Some(Place::Skip), Some(Place::Skip)],
+            Some(&mut personal_app),
+        )
+        .unwrap();
+    // The sample's Example Mail in Work, and Netflix in Personal.
+    assert_eq!((done.to_personal, done.already_there), (0, 2));
+    assert!(bodies(&personal_sent, "/api/ciphers/import").is_empty());
+}
+
+#[test]
 fn without_the_own_folder_the_import_reads_nothing_and_sends_nothing() {
     let (url, sent) = stand_in_with(work_sync(false));
     let sample = Sample::kept(&url, &work_sync(false));
