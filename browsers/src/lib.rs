@@ -24,6 +24,7 @@ mod firefox;
 mod home;
 mod keys;
 mod nss;
+mod policy;
 mod running;
 mod sqlite;
 
@@ -36,7 +37,7 @@ use std::path::PathBuf;
 
 use zeroize::Zeroizing;
 
-pub use choose::{choose, Choice, Rule};
+pub use choose::{choose, choose_all, Choice, Rule};
 pub use home::Home;
 pub use keys::{KeyError, Keys, SystemKeys};
 
@@ -143,6 +144,9 @@ pub struct Profile {
     /// The browser's own default profile: Chromium's "Default" folder, or the
     /// one Firefox starts with.
     pub default: bool,
+    /// Whether a company's policy for the browser on this computer turns
+    /// password saving off, or keeps it on; None with no such policy.
+    pub(crate) saving_policy: Option<bool>,
     pub(crate) platform: Platform,
     /// The profile's own folder.
     pub(crate) dir: PathBuf,
@@ -228,6 +232,15 @@ pub enum TurnOff {
     /// The browser is open, and would put it back when it closes: close it
     /// and try again.
     CloseFirst,
+    /// Nothing was changed: the account the profile is signed in to decides
+    /// it, or a change here could reach the person's other computers.
+    Shared,
+    /// A company's policy on this computer already turned it off. Nothing
+    /// was changed.
+    CompanyOff,
+    /// A company's policy on this computer keeps it on, over anything the
+    /// person sets.
+    CompanyOn,
     /// It couldn't be changed (a file that couldn't be written).
     Failed,
 }
@@ -275,8 +288,16 @@ pub fn read_logins(profile: &Profile, keys: &dyn Keys, primary_password: Option<
 /// Turns off the profile's own offer to save passwords (and Chromium's
 /// automatic sign-in, Firefox's filling on page load), leaving what it saved
 /// where it is. Only while the browser is closed: it writes its settings back
-/// when it closes, over a change made while it's open.
+/// when it closes, over a change made while it's open. And only where the
+/// change stays on this computer: never the copy a signed-in account keeps,
+/// or one the browser's sync could carry to the person's other computers. A
+/// company's policy comes before all of it: the browser follows that.
 pub fn turn_off_saving(profile: &Profile) -> TurnOff {
+    match profile.saving_policy {
+        Some(false) => return TurnOff::CompanyOff,
+        Some(true) => return TurnOff::CompanyOn,
+        None => {}
+    }
     match profile.browser {
         Browser::Firefox => firefox::turn_off(profile),
         Browser::Safari => TurnOff::Failed,
@@ -284,9 +305,13 @@ pub fn turn_off_saving(profile: &Profile) -> TurnOff {
     }
 }
 
-/// Whether the profile's own password saving is on, as its settings say
-/// (None where they can't be read).
+/// Whether the profile's own password saving is on, as the browser reads its
+/// settings (None where they can't be read, or don't say), or as a company's
+/// policy has it.
 pub fn saving_on(profile: &Profile) -> Option<bool> {
+    if profile.saving_policy.is_some() {
+        return profile.saving_policy;
+    }
     match profile.browser {
         Browser::Firefox => firefox::saving_on(profile),
         Browser::Safari => None,
