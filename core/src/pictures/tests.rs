@@ -282,6 +282,238 @@ fn an_svg_too_large_to_draw_is_refused_first() {
     );
 }
 
+/// An SVG with one element shown, the last of `levels`, each of which is
+/// written from the id of the one before it.
+fn chained(levels: usize, level: impl Fn(&str, &str) -> String, shown: &str) -> String {
+    let mut svg = String::from(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 10 10"><g id="none"/><rect id="l0" width="1" height="1"/>"##,
+    );
+    for n in 1..=levels {
+        svg.push_str(&level(&format!("l{n}"), &format!("l{}", n - 1)));
+    }
+    svg + &shown.replace("LAST", &format!("l{levels}")) + "</svg>"
+}
+
+#[test]
+fn everything_an_svg_repeats_is_counted() {
+    let ten = |what: String| what.repeat(10);
+    let shown_by_use = r##"<use href="#LAST"/>"##;
+    let small = r##"width="9" height="9""##;
+    // Ten of the one before, a million of the first: each way to name it.
+    let bombs: Vec<(&str, String)> = vec![
+        (
+            "xlink:href",
+            chained(
+                6,
+                |id, of| {
+                    format!(
+                        r##"<g id="{id}">{}</g>"##,
+                        ten(format!(r##"<use xlink:href="#{of}"/>"##))
+                    )
+                },
+                shown_by_use,
+            ),
+        ),
+        (
+            "an xlink:href, written before the href that counts",
+            chained(
+                6,
+                |id, of| {
+                    format!(
+                        r##"<g id="{id}">{}</g>"##,
+                        ten(format!(r##"<use xlink:href="#none" href="#{of}"/>"##))
+                    )
+                },
+                shown_by_use,
+            ),
+        ),
+        (
+            "a space before the name",
+            chained(
+                6,
+                |id, of| {
+                    format!(
+                        r##"<g id="{id}">{}</g>"##,
+                        ten(format!(r##"<use href=" #{of}"/>"##))
+                    )
+                },
+                shown_by_use,
+            ),
+        ),
+        (
+            "a second element by the same name",
+            chained(
+                6,
+                |id, of| {
+                    format!(
+                        r##"<g id="{id}">{}</g><g id="{id}"/>"##,
+                        ten(format!(r##"<use href="#{of}"/>"##))
+                    )
+                },
+                shown_by_use,
+            ),
+        ),
+        (
+            "masks",
+            chained(
+                6,
+                |id, of| {
+                    format!(
+                        r##"<mask id="{id}">{}</mask>"##,
+                        ten(format!(r##"<rect {small} mask="url(#{of})"/>"##))
+                    )
+                },
+                &format!(r##"<rect {small} mask="url(#LAST)"/>"##),
+            ),
+        ),
+        (
+            "clip paths",
+            chained(
+                6,
+                |id, of| {
+                    format!(
+                        r##"<clipPath id="{id}">{}</clipPath>"##,
+                        ten(format!(r##"<rect {small} clip-path='url("#{of}")'/>"##))
+                    )
+                },
+                &format!(r##"<rect {small} style="clip-path: url(#LAST)"/>"##),
+            ),
+        ),
+        (
+            "patterns, by a style sheet",
+            chained(
+                6,
+                |id, of| {
+                    format!(
+                        r##"<style>.{id} {{ fill: url(#{of}) }}</style><pattern id="{id}" width="1" height="1">{}</pattern>"##,
+                        ten(format!(r##"<rect class="{id}" {small}/>"##))
+                    )
+                },
+                &format!(r##"<rect {small} fill="url(#LAST) red"/>"##),
+            ),
+        ),
+        (
+            "patterns, inherited from outside",
+            chained(
+                6,
+                |id, of| {
+                    format!(
+                        r##"<g stroke="url(#{of})"><pattern id="{id}" width="1" height="1">{}</pattern></g>"##,
+                        ten(format!(r##"<rect {small}/>"##))
+                    )
+                },
+                &format!(r##"<g fill="url(#LAST)"><rect {small}/></g>"##),
+            ),
+        ),
+        (
+            "patterns that take another's content",
+            chained(
+                6,
+                |id, of| {
+                    format!(
+                        r##"<pattern id="{id}" href="#c{id}"/><pattern id="c{id}" width="1" height="1">{}</pattern>"##,
+                        ten(format!(r##"<rect {small} fill="url(#{of})"/>"##))
+                    )
+                },
+                &format!(r##"<rect {small} fill="url(#LAST)"/>"##),
+            ),
+        ),
+        (
+            "markers",
+            chained(
+                6,
+                |id, of| {
+                    format!(
+                        r##"<marker id="{id}"><path style="marker: url(#{of})" d="M0 0{}"/></marker>"##,
+                        "h1".repeat(10)
+                    )
+                },
+                r##"<path marker-start="url(#LAST)" d="M0 0h1"/>"##,
+            ),
+        ),
+        (
+            "filters",
+            chained(
+                6,
+                |id, of| {
+                    format!(
+                        r##"<filter id="f{id}"><feImage href="#{of}"/></filter><g id="{id}">{}</g>"##,
+                        ten(format!(r##"<rect {small} filter="url(#f{id})"/>"##))
+                    )
+                },
+                shown_by_use,
+            ),
+        ),
+        // Each inside the next, and none repeated: too deep to follow.
+        (
+            "a long chain of masks",
+            chained(
+                1000,
+                |id, of| format!(r##"<mask id="{id}"><rect {small} mask="url(#{of})"/></mask>"##),
+                &format!(r##"<rect {small} mask="url(#LAST)"/>"##),
+            ),
+        ),
+        (
+            "two that repeat each other",
+            chained(
+                1,
+                |_, _| {
+                    let of = |id: &str| ten(format!(r##"<use href="#{id}"/>"##));
+                    format!(r##"<g id="a">{}</g><g id="b">{}</g>"##, of("b"), of("a"))
+                },
+                r##"<use href="#a"/>"##,
+            ),
+        ),
+        // One pattern, drawn on 40,000 pixels a side.
+        (
+            "a huge pattern",
+            chained(
+                0,
+                |_, _| String::new(),
+                r##"<pattern id="p" width="6250" height="6250" patternUnits="userSpaceOnUse"><rect width="1" height="1"/></pattern><mask id="m"><rect width="9" height="9" fill="url(#p)"/></mask><rect width="9" height="9" mask="url(#m)"/>"##,
+            ),
+        ),
+    ];
+    for (what, svg) in &bombs {
+        assert!(svg.len() < FETCHED.svg, "{what}");
+        assert_eq!(
+            icon_png(svg.as_bytes(), &FETCHED),
+            Err(PictureError::TooLarge),
+            "{what}"
+        );
+    }
+}
+
+#[test]
+fn an_svg_as_drawing_programs_write_them_is_drawn() {
+    let inner = STANDARD.encode(png_of(4, 4, |_, _| BLUE));
+    // A clip path and a gradient by a style sheet, a filter's shadow, a mask,
+    // and a picture in a pattern, each used as it's meant to be, among 2,000
+    // shapes with a gradient of their own.
+    let svg = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 100 100">
+<defs>
+  <style>.a {{ clip-path: url(#clip); }} .b {{ fill: url(#warm); marker: none }}</style>
+  <clipPath id="clip"><rect width="100" height="100"/></clipPath>
+  <linearGradient id="colors"><stop offset="0" stop-color="#ff0000"/><stop offset="1" stop-color="#ff0000"/></linearGradient>
+  <linearGradient id="warm" xlink:href="#colors"/>
+  <filter id="shadow"><feGaussianBlur stdDeviation="1"/><feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+  <mask id="half"><rect width="50" height="100" fill="white"/></mask>
+  <pattern id="picture" width="1" height="1" patternContentUnits="objectBoundingBox"><use xlink:href="#image" transform="scale(.25)"/></pattern>
+  <image id="image" width="4" height="4" xlink:href="data:image/png;base64,{inner}"/>
+</defs>
+<g class="a"><g filter="url(#shadow)" mask="url(#half)"><rect class="b" width="100" height="100"/></g>{}</g>
+<rect x="60" width="40" height="40" fill="url(#picture)"/>
+</svg>"##,
+        r##"<path fill="url(#warm)" d="M0 90h1v1z"/>"##.repeat(2000)
+    );
+    let drawn = read(&icon_png(svg.as_bytes(), &FETCHED).unwrap());
+    let at = |x: u32, y: u32| drawn.pixel(x * drawn.width() / 100, y * drawn.height() / 100);
+    assert!(near(at(25, 50), RED));
+    assert!(near(at(80, 20), BLUE));
+    assert_eq!(rgba(at(80, 70)), CLEAR);
+}
+
 #[test]
 fn a_picture_over_its_limits_is_refused_by_its_header() {
     // A header that asks for a huge picture: never decoded.
