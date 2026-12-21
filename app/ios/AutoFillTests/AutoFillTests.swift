@@ -120,6 +120,23 @@ final class AutoFillTests: XCTestCase {
     }
   }
 
+  func testTheVaultsFolderIsInNoBackup() throws {
+    var kept = URL(fileURLWithPath: folder)
+    var values = URLResourceValues()
+    values.isExcludedFromBackup = false
+    try kept.setResourceValues(values)
+    // As the app and the extension each ask for it, every time they start.
+    XCTAssertEqual(Shared.filesDir(), folder)
+    let now = try URL(fileURLWithPath: folder).resourceValues(forKeys: [.isExcludedFromBackupKey])
+    XCTAssertEqual(now.isExcludedFromBackup, true)
+    // The simulator has no file protection to read back.
+    #if !targetEnvironment(simulator)
+      let attributes = try FileManager.default.attributesOfItem(atPath: folder)
+      XCTAssertEqual(
+        attributes[.protectionKey] as? FileProtectionType, .completeUntilFirstUserAuthentication)
+    #endif
+  }
+
   func testUnlocksEachAccountOnItsOwnLabelsItsLoginsAndFillsFromItsOwnAccount() throws {
     let provider = Provider()
     var filled: ASPasswordCredential?

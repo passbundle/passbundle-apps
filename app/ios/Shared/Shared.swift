@@ -20,7 +20,28 @@ enum Shared {
       ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
     guard let dir = base?.appendingPathComponent("PassBundle", isDirectory: true) else { return nil }
     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    keepOnThisPhone(dir)
     return dir.path
+  }
+
+  /// Keeps the vaults' folder out of iCloud's and a computer's backups, as
+  /// Android's is kept out of its own (DESIGN.md in the meta repo, "On this
+  /// device only", choice 11): a new phone signs in again.
+  ///
+  /// Its files open from the first unlock after the phone starts. That's
+  /// what iOS gives an app's files anyway, said here so it can't be less.
+  /// The classes that also close them each time the phone locks aren't for
+  /// this folder: AutoFill doesn't need them open then, but the app may be
+  /// saving as the phone locks, and the core takes an account whose files it
+  /// can't read for one that's signed out, and removes it (accounts.rs,
+  /// `open`). The vaults in them are encrypted either way.
+  private static func keepOnThisPhone(_ dir: URL) {
+    var dir = dir
+    var values = URLResourceValues()
+    values.isExcludedFromBackup = true
+    try? dir.setResourceValues(values)
+    try? FileManager.default.setAttributes(
+      [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: dir.path)
   }
 
   static let biometricService = "com.passbundle.app.biometric"
