@@ -313,7 +313,7 @@ fn a_fill_this_sync_cant_read_comes_in_at_the_next() {
     let sample = Sample::new(&server.url, &[], |_| {});
     let mut app = sample.unlocked();
     let today = Date::today();
-    passbundle_core::store::Store::new(&sample.path(""))
+    passbundle_core::store::Store::new(sample.path(""))
         .note_beside(MAIL, today)
         .unwrap();
     let file = std::fs::read_dir(sample.path("last-used-beside"))
