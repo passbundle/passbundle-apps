@@ -90,6 +90,33 @@ class RolesTest {
         }
     }
 
+    // A box masked like a password that the page calls only a code, or
+    // "Verification" in a short box, is a code too: picking a login there
+    // fills its one-time code, never its password (DESIGN.md, "One-time codes
+    // never become passwords"). Before, each was the screen's password field.
+    @Test fun `a masked box called only a code, or Verification in a short box, is a code, never the password`() {
+        for (field in listOf(
+            page("c1", type = "password", label = "Enter the code we sent you"),
+            page("verification", type = "password", label = "Verification", maxLength = 6),
+        )) {
+            val screen = screen(field)
+            assertEquals(field.toString(), field.id, screen.code)
+            assertNull(field.toString(), screen.password)
+        }
+        // Beside the password, only the password field is the password.
+        val beside =
+            screen(
+                page("user", "username"),
+                page("pass", type = "password", label = "Password"),
+                page("verification", type = "password", label = "Verification", maxLength = 6),
+            )
+        assertEquals("pass", beside.password)
+        assertEquals("verification", beside.code)
+        // A long box called Verification, and a card's masked security code, aren't one-time codes.
+        assertEquals("v", screen(page("v", type = "password", label = "Verification")).password)
+        assertNull(screen(page("cvc", type = "password", label = "Security code")).code)
+    }
+
     @Test fun `a PIN, a recovery code, and other codes aren't one-time codes`() {
         assertEquals("pin", screen(page("pin", type = "password", label = "PIN")).password)
         for (field in listOf(
