@@ -140,6 +140,9 @@ pub struct StandIn {
     pub refuse_after: Arc<Mutex<Vec<Option<usize>>>>,
     /// The session has ended: every sync is refused.
     pub signed_out: Arc<Mutex<bool>>,
+    /// The account's last-used days, encrypted, as the server keeps them
+    /// (`/api/keykeeper/last-used`): none until an app saves them.
+    pub last_used: Arc<Mutex<Option<String>>>,
 }
 
 /// What `StandIn::refuse_after` says.
@@ -163,11 +166,22 @@ impl StandIn {
             sync: Arc::new(Mutex::new(sample_sync(archived))),
             refuse_after: Arc::default(),
             signed_out: Arc::default(),
+            last_used: Arc::default(),
         };
         let (log, kept) = (it.asked.clone(), it.sync.clone());
         let (refuse_after, signed_out) = (it.refuse_after.clone(), it.signed_out.clone());
+        let last_used = it.last_used.clone();
         std::thread::spawn(move || {
-            serve(server, refuse, log, kept, refuse_after, signed_out, answer)
+            serve(
+                server,
+                refuse,
+                log,
+                kept,
+                refuse_after,
+                signed_out,
+                last_used,
+                answer,
+            )
         });
         it
     }
@@ -190,6 +204,7 @@ fn sample_sync(archived: &[&str]) -> Value {
     sync
 }
 
+#[allow(clippy::too_many_arguments)]
 fn serve(
     server: tiny_http::Server,
     refuse: Vec<(&'static str, &'static str)>,
@@ -197,6 +212,7 @@ fn serve(
     kept: Arc<Mutex<Value>>,
     refuse_after: Arc<Mutex<Vec<Option<usize>>>>,
     signed_out: Arc<Mutex<bool>>,
+    last_used: Arc<Mutex<Option<String>>>,
     first: impl Fn(&str, &str) -> Option<(u16, Value)>,
 ) {
     let mut made = 0;
@@ -348,6 +364,14 @@ fn serve(
                 .unwrap()
                 .push(json!({ "id": id, "name": body["name"] }));
             json!({ "id": id, "name": body["name"], "object": "folder" })
+        } else if path == "/api/keykeeper/last-used" {
+            // The account's last-used days: a blob it can't read, replaced
+            // whole by each save.
+            let mut days = last_used.lock().unwrap();
+            if method == "PUT" {
+                *days = body["data"].as_str().map(str::to_owned);
+            }
+            json!({ "object": "keykeeperLastUsed", "data": days.clone(), "revisionDate": null })
         } else {
             json!({})
         };

@@ -15,6 +15,7 @@ use std::sync::Arc;
 use passbundle_core::accounts::Accounts;
 use passbundle_core::activity::{Action, BATCH};
 use passbundle_core::app::App;
+use passbundle_core::crypto::SymmetricKey;
 use passbundle_core::export;
 use passbundle_core::secrets::{MemorySecretStore, SecretStore};
 use passbundle_core::store::{Settings, Store};
@@ -23,7 +24,8 @@ use serde_json::{json, Value};
 #[path = "support/stand_in.rs"]
 mod stand_in;
 use stand_in::{
-    core_vectors, sent, stand_in, stand_in_answering, Asked, Sample, MAIL, OFFICE_WIFI, ORG,
+    core_vectors, open, sent, stand_in, stand_in_answering, Asked, Sample, BACKUP, MAIL,
+    OFFICE_WIFI, ORG,
 };
 
 const COLLECT: &str = "POST /events/collect";
@@ -116,6 +118,69 @@ fn what_the_person_does_with_an_organizations_login_is_noted_and_sent_as_upstrea
     assert_eq!(app.activity_seen_by(), [] as [String; 0]);
     assert!(!app.note(OFFICE_WIFI, Action::Viewed));
     assert_eq!(app.activity_waiting(), 0);
+}
+
+/// The sample's key named `name` in the vectors.
+fn vectors_key(name: &str) -> SymmetricKey {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(core_vectors()["keys"][name].as_str().unwrap())
+        .unwrap();
+    SymmetricKey::from_bytes(&bytes).unwrap()
+}
+
+/// The sample's organization login, Office Wi-Fi, given Backup service's
+/// passkey (for backup.example.test), encrypted with the organization's key.
+fn office_wifi_with_a_passkey(sync: &mut Value) {
+    let (item_key, organization_key) = (vectors_key("itemKey"), vectors_key("organizationKey"));
+    let ciphers = sync["ciphers"].as_array_mut().unwrap();
+    let theirs =
+        ciphers.iter().find(|c| c["id"] == BACKUP).unwrap()["login"]["fido2Credentials"][0].clone();
+    let mut passkey = serde_json::Map::new();
+    for (field, value) in theirs.as_object().unwrap() {
+        let moved = match value.as_str() {
+            Some(sealed) if sealed.starts_with("2.") => json!(organization_key
+                .encrypt_str(open(&item_key, value).as_str())
+                .to_string()),
+            _ => value.clone(),
+        };
+        passkey.insert(field.clone(), moved);
+    }
+    let wifi = ciphers.iter_mut().find(|c| c["id"] == OFFICE_WIFI).unwrap();
+    wifi["login"]["fido2Credentials"] = json!([passkey]);
+}
+
+/// A passkey sign-in is a use of its login, as a fill is (meta DESIGN.md,
+/// "When a login was last used"): with an organization's login, a fill in
+/// its log where it keeps one; with the person's own, or a refused one,
+/// nothing.
+#[test]
+fn a_passkey_sign_in_with_an_organizations_login_is_a_fill_in_its_log() {
+    for events in [true, false] {
+        let (url, asked) = stand_in(vec![]);
+        let sample = Sample::new(&url, &[], |sync| {
+            sync["profile"]["organizations"][0]["useEvents"] = events.into();
+            office_wifi_with_a_passkey(sync);
+        });
+        let mut app = sample.unlocked();
+        let hash = [7u8; 32];
+        assert!(app
+            .passkey_assert(OFFICE_WIFI, "another.example.test", &hash, true)
+            .is_err());
+        app.passkey_assert(BACKUP, "backup.example.test", &hash, true)
+            .unwrap();
+        assert_eq!(app.activity_waiting(), 0);
+        app.passkey_assert(OFFICE_WIFI, "backup.example.test", &hash, true)
+            .unwrap();
+        if events {
+            assert_eq!(app.activity_waiting(), 1);
+            assert_eq!(app.send_activity().unwrap(), 1);
+            assert_eq!(collected(&asked), [vec![(1114, json!(OFFICE_WIFI))]]);
+        } else {
+            assert_eq!(app.activity_waiting(), 0);
+            assert_eq!(sent(&asked, COLLECT), [] as [Value; 0]);
+        }
+    }
 }
 
 #[test]

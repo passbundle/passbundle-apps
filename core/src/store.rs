@@ -13,9 +13,12 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::autolock::Preferences;
+use crate::crypto::{EncString, SymmetricKey};
 use crate::error::{Error, Result};
+use crate::expiration::Date;
 use crate::generator;
 use crate::kdf::Prelogin;
+use crate::last_used;
 use crate::synced_settings;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -102,6 +105,13 @@ const SEALED_REFRESH_TOKEN: &str = "session.sealed";
 
 /// The expiration reminders a phone has waiting for the account (expiration.rs).
 const REMINDER_SCHEDULE: &str = "schedule.json";
+
+/// The account's last-used days on this device (last_used.rs).
+const LAST_USED: &str = "last-used.json";
+
+/// Uses iOS's AutoFill noted beside the app, a file each, for the app to
+/// take in (last_used.rs).
+const LAST_USED_BESIDE: &str = "last-used-beside";
 
 impl Store {
     /// The app's own folder: the OS's local app data folder (AppData\Local on
@@ -260,8 +270,110 @@ impl Store {
             REMINDER_SCHEDULE,
             SEALED_REFRESH_TOKEN,
             crate::pin::FILE,
+            LAST_USED,
         ] {
             self.remove(name);
+        }
+        if let Some(dir) = &self.dir {
+            let _ = fs::remove_dir_all(dir.join(LAST_USED_BESIDE));
+        }
+    }
+
+    /// The account's last-used days kept here (last_used.rs), for the
+    /// account named (its server and email), opened with its key: another
+    /// account's, one the key doesn't open, or none, starts over.
+    pub fn last_used(&self, account: &str, key: &SymmetricKey, today: Date) -> last_used::Days {
+        self.read(LAST_USED)
+            .and_then(|text| last_used::Kept::parse(&text))
+            .filter(|kept| kept.account == account)
+            .and_then(|kept| last_used::open(&kept.sealed, key, today))
+            .unwrap_or_default()
+    }
+
+    /// Keeps the account's days, sealed (`last_used::seal`): never more than
+    /// the server takes, so what's kept can always be sent.
+    pub fn save_last_used(&self, account: &str, sealed: &str) -> Result<()> {
+        if sealed.len() > last_used::MOST_ENCRYPTED {
+            return Err(Error::Damaged("last-used days past what the server keeps"));
+        }
+        let kept = last_used::Kept {
+            account: account.to_owned(),
+            sealed: sealed.to_owned(),
+        };
+        self.write(LAST_USED, &kept.text())
+    }
+
+    /// A use noted by iOS's AutoFill, beside the app, which never writes the
+    /// app's own files: a file in `last-used-beside/`, for the app to take in
+    /// at its next sync (`beside_uses`). Encrypted with the account's key,
+    /// and named at random, never by the item or the day, so nothing on disk
+    /// says which login was used.
+    pub fn note_beside(&self, id: &str, day: Date, key: &SymmetricKey) -> Result<()> {
+        let Some(dir) = &self.dir else {
+            return Err(Error::SignedOut);
+        };
+        private_dir(&dir.join(LAST_USED_BESIDE)).map_err(disk)?;
+        let name = uuid::Uuid::new_v4().simple();
+        self.write(
+            &format!("{LAST_USED_BESIDE}/{name}.json"),
+            &key.encrypt_str(&last_used::beside_text(id, day))
+                .to_string(),
+        )
+    }
+
+    /// The uses noted beside the app (`note_beside`), opened with the
+    /// account's key, and their files, to remove once the uses are kept
+    /// (`remove_beside`). A file that couldn't be read stays for the next
+    /// sync, so a passing error never loses a fill; one that was read and
+    /// isn't a use this key opens is removed with them; one still being
+    /// written isn't read yet.
+    pub fn beside_uses(
+        &self,
+        today: Date,
+        key: &SymmetricKey,
+    ) -> (Vec<(String, Date)>, Vec<PathBuf>) {
+        self.beside_uses_read(today, key, read_file)
+    }
+
+    /// `beside_uses`, reading each file with `read`.
+    fn beside_uses_read(
+        &self,
+        today: Date,
+        key: &SymmetricKey,
+        read: impl Fn(&Path) -> std::io::Result<String>,
+    ) -> (Vec<(String, Date)>, Vec<PathBuf>) {
+        let mut uses = Vec::new();
+        let mut files = Vec::new();
+        let Some(entries) = self
+            .dir
+            .as_ref()
+            .and_then(|dir| fs::read_dir(dir.join(LAST_USED_BESIDE)).ok())
+        else {
+            return (uses, files);
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            let Ok(text) = read(&path) else {
+                continue;
+            };
+            let opened = EncString::parse(text.trim())
+                .ok()
+                .and_then(|sealed| sealed.decrypt_string(key).ok());
+            if let Some(noted) = opened.and_then(|text| last_used::parse_beside(&text, today)) {
+                uses.push(noted);
+            }
+            files.push(path);
+        }
+        (uses, files)
+    }
+
+    /// Removes the files of uses taken in (`beside_uses`).
+    pub fn remove_beside(&self, files: &[PathBuf]) {
+        for file in files {
+            let _ = fs::remove_file(file);
         }
     }
 
@@ -411,6 +523,11 @@ pub(crate) fn private_dir(dir: &Path) -> std::io::Result<()> {
     fs::create_dir_all(dir)
 }
 
+/// A file's text, for `Store::beside_uses`.
+fn read_file(path: &Path) -> std::io::Result<String> {
+    fs::read_to_string(path)
+}
+
 /// A file or folder this device didn't let PassBundle write: out of space,
 /// or something else (its words are the OS's, which nobody needs to read).
 fn disk(e: std::io::Error) -> Error {
@@ -458,6 +575,103 @@ fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A use iOS's AutoFill wrote that can't be read this time (a passing
+    /// I/O error) isn't removed: the next sync takes its day in, and only
+    /// then removes its file. A file that was read and isn't a use goes at
+    /// once.
+    #[test]
+    fn a_use_noted_beside_the_app_that_cant_be_read_waits_for_the_next_sync() {
+        let dir = std::env::temp_dir().join(format!("pb-store-{}", uuid::Uuid::new_v4()));
+        let store = Store::new(&dir);
+        let key = SymmetricKey::generate();
+        let today = Date::parse_iso("2026-12-17").unwrap();
+        store.note_beside("login-1", today, &key).unwrap();
+        let beside = dir.join(LAST_USED_BESIDE);
+        fs::write(beside.join("not-a-use.json"), "{}").unwrap();
+        let failed = std::cell::Cell::new(false);
+        let (uses, files) = store.beside_uses_read(today, &key, |path| {
+            if path.file_name() != Some(std::ffi::OsStr::new("not-a-use.json")) && !failed.get() {
+                failed.set(true);
+                return Err(std::io::Error::other("busy for a moment"));
+            }
+            read_file(path)
+        });
+        assert!(failed.get());
+        assert_eq!(uses, []);
+        assert_eq!(files, [beside.join("not-a-use.json")]);
+        store.remove_beside(&files);
+
+        // The next sync.
+        let (uses, files) = store.beside_uses(today, &key);
+        assert_eq!(uses, [("login-1".to_owned(), today)]);
+        assert_eq!(files.len(), 1);
+        store.remove_beside(&files);
+        assert_eq!(store.beside_uses(today, &key), (Vec::new(), Vec::new()));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// What iOS's AutoFill notes beside the app, and the days the app keeps,
+    /// are on disk only encrypted with the account's key: no file says which
+    /// login was used, or when, by its text or its name. Another key opens
+    /// neither, and a use it can't open is removed with the rest.
+    #[test]
+    fn the_days_and_the_uses_beside_the_app_are_kept_only_encrypted() {
+        let dir = std::env::temp_dir().join(format!("pb-store-{}", uuid::Uuid::new_v4()));
+        let store = Store::new(&dir);
+        let (key, other) = (SymmetricKey::generate(), SymmetricKey::generate());
+        let today = Date::parse_iso("2026-12-17").unwrap();
+        let id = "4e5f6071-8293-4a41-bcd2-e3f405162738";
+        store.note_beside(id, today, &key).unwrap();
+        store.note_beside(id, today, &key).unwrap();
+        let mut days = last_used::Days::default();
+        days.note(id, today);
+        let sealed = last_used::seal(&days, &key).unwrap();
+        store.save_last_used("ana@example.test", &sealed).unwrap();
+
+        let mut written = Vec::new();
+        for entry in fs::read_dir(dir.join(LAST_USED_BESIDE)).unwrap().flatten() {
+            written.push((
+                entry.file_name().to_string_lossy().into_owned(),
+                read_file(&entry.path()).unwrap(),
+            ));
+        }
+        written.push((
+            LAST_USED.to_owned(),
+            read_file(&dir.join(LAST_USED)).unwrap(),
+        ));
+        assert_eq!(written.len(), 3);
+        for (name, text) in &written {
+            for told in [id, "2026-12-17", "4e5f6071"] {
+                assert!(
+                    !name.contains(told) && !text.contains(told),
+                    "{name}: {text}"
+                );
+            }
+        }
+
+        assert_eq!(store.last_used("ana@example.test", &key, today), days);
+        assert_eq!(
+            store.last_used("ana@example.test", &other, today),
+            last_used::Days::default()
+        );
+        assert_eq!(
+            store.last_used("ben@example.test", &key, today),
+            last_used::Days::default()
+        );
+        let (uses, files) = store.beside_uses(today, &other);
+        assert_eq!((uses, files.len()), (Vec::new(), 2));
+        assert_eq!(
+            store.beside_uses(today, &key).0,
+            [(id.to_owned(), today), (id.to_owned(), today)]
+        );
+
+        // Never more than the server takes.
+        let past = format!("2.YQ==|{}|YQ==", "A".repeat(last_used::MOST_ENCRYPTED));
+        assert!(store.save_last_used("ana@example.test", &past).is_err());
+        assert_eq!(store.last_used("ana@example.test", &key, today), days);
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn keeps_settings_choices_and_the_sync_and_forgets_the_vault_on_sign_out() {

@@ -40,6 +40,7 @@ pub(crate) mod bulk;
 mod delete_account;
 pub use delete_account::NotDeleted;
 mod fill_plan;
+pub(crate) mod last_used;
 mod pin;
 mod recovery;
 pub use activity::{ActivityCall, SEND_EVERY as ACTIVITY_SEND_EVERY};
@@ -286,6 +287,9 @@ pub struct App {
     own_health_seen_by: Vec<String>,
     /// Each own login's weak-or-not, by id and revision (health::own_counts).
     own_weak: std::collections::HashMap<String, bool>,
+    /// The server doesn't keep last-used days (an older or other server):
+    /// not asked again until the vault locks (app/last_used.rs).
+    last_used_unheard: bool,
     /// The desktop agent's tray was told of items to be reminded about, so
     /// signing out tells it there are none.
     told_agent: bool,
@@ -451,6 +455,7 @@ impl App {
             own_health_unheard: false,
             own_health_seen_by: Vec::new(),
             own_weak: Default::default(),
+            last_used_unheard: false,
             told_agent: false,
             opened_with_pin: false,
             export_confirmed: None,
@@ -1405,6 +1410,9 @@ impl App {
         // A server without them, or one that's gone for a moment, leaves the
         // generator's settings as they are here.
         let _ = self.sync_settings();
+        // The same for the last-used days (app/last_used.rs): kept here,
+        // and sent at the next sync.
+        let _ = self.sync_last_used();
         self.report_own_health();
         // What waits for the organizations' event logs goes too, and never
         // fails a sync: what isn't taken waits (app/activity.rs).
@@ -1890,6 +1898,7 @@ impl App {
     pub fn lock(&mut self) {
         self.own_health = None;
         self.own_health_unheard = false;
+        self.last_used_unheard = false;
         self.own_health_seen_by.clear();
         self.own_weak.clear();
         self.pick_by = None;
@@ -2844,6 +2853,12 @@ impl App {
         }
         let authenticator_data = authenticator_data(rp_id, set, counter, None);
         let signature = key.sign(&authenticator_data, client_data_hash);
+        // Signed in with it: a use of its login, as a fill is
+        // (app/last_used.rs), and a fill in its organization's event log
+        // where it keeps one (app/activity.rs), so its "Not used" report
+        // counts it. Never for one refused above.
+        self.note_use(id);
+        self.note(id, crate::activity::Action::Filled);
         Ok(PasskeyAssertion {
             authenticator_data,
             signature,
@@ -3294,6 +3309,10 @@ impl App {
         }
         let value = self.value(id, what)?;
         self.note(id, crate::activity::Action::Copied(what));
+        // A login's password or code copied is using it (app/last_used.rs).
+        if matches!(what, "password" | "totp") {
+            self.note_use(id);
+        }
         Ok(value)
     }
 
