@@ -19,7 +19,6 @@ use std::time::Duration;
 use passbundle_core::activity::Event;
 use passbundle_core::app::{App, Step as SignInStep};
 use passbundle_core::asset_links;
-use passbundle_core::crypto::EncString;
 use passbundle_core::error::Error;
 use passbundle_core::health::OwnCounts;
 use passbundle_core::kdf::Prelogin;
@@ -186,8 +185,7 @@ fn call_everything(server: &Server, session: &mut Session, password: &str) {
     let _ = server.delete_account(session, "hash");
     let _ = server.organization_keys(session, ORG);
     let wrapped = core_vectors()["keys"]["encryptedOrganizationKey"].clone();
-    let wrapped = EncString::parse(wrapped.as_str().unwrap()).unwrap();
-    let _ = server.enroll_in_recovery(session, ORG, "user-1", &wrapped);
+    let _ = server.enroll_in_recovery(session, ORG, "user-1", wrapped.as_str().unwrap());
 
     let _ = server.save_item(session, None, json!({}), &[]);
     let _ = server.save_item(session, None, json!({ "organizationId": ORG }), &[]);
@@ -546,11 +544,10 @@ fn no_request_an_account_makes_follows_a_redirect() {
         server.organization_keys(&mut session, ORG).map(|_| ()),
     );
     let wrapped = v["keys"]["encryptedOrganizationKey"].clone();
-    let wrapped = EncString::parse(wrapped.as_str().unwrap()).unwrap();
     redirected(
         "enroll",
         server
-            .enroll_in_recovery(&mut session, ORG, "user-1", &wrapped)
+            .enroll_in_recovery(&mut session, ORG, "user-1", wrapped.as_str().unwrap())
             .map(|_| ()),
     );
     redirected(

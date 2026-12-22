@@ -11,14 +11,19 @@
 //! vouches for: the install command's fingerprint of it (`-OrgKey`), where an
 //! administrator put it on the device (managed.rs on computers; the MDM's
 //! managed configuration on phones). Without one nothing is sent, not even a
-//! request for the key. The key the server serves is taken only if the
-//! SHA-256 of its SPKI, base64url without padding, is that pin, and the user
-//! key is then wrapped to those same bytes exactly as upstream's enrollment
-//! wraps it (RSA-OAEP with SHA-1, a type 4 string): no new crypto. A hacked
-//! server can only keep someone from being enrolled.
+//! request for the key. The organization's quantum-safe key the server serves
+//! (`keykeeperKemPublicKey`, never its RSA key) is taken only if it's a hybrid
+//! key in the form the core knows and its SHA-256, base64url without padding,
+//! is that pin, and the user key is then wrapped to those same bytes as every
+//! enrollment wraps it since piece 2 of "Quantum-safe encryption": the hybrid
+//! wrap with purpose 2 (`account recovery`), bound to the organization's id
+//! and the person's user id (DESIGN.md in the meta repo, "Account recovery
+//! (piece 2)"). An install command from before pins the organization's RSA
+//! key, and matches nothing. A hacked server can only keep someone from
+//! being enrolled.
 //!
 //! Which memberships are due, the pin, the check, and the wrap are here,
-//! checked against the meta repo's `docs/vectors/recovery-at-unlock-v1.json`;
+//! checked against the meta repo's `docs/vectors/recovery-at-unlock-v2.json`;
 //! `App::recovery_at_unlock` asks the server and sends the enrollment.
 
 use base64::{
@@ -28,8 +33,9 @@ use base64::{
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::crypto::{encrypt_for, EncString, SymmetricKey};
+use crate::crypto::SymmetricKey;
 use crate::error::Result;
+use crate::hybrid::{self, Purpose};
 
 /// Upstream's number for the Account recovery administration policy
 /// (`PolicyType.ResetPassword`).
@@ -135,10 +141,10 @@ pub fn due(sync: &Value) -> Vec<Due> {
         .collect()
 }
 
-/// The install command's fingerprint of an organization's public key (SPKI,
-/// DER): its SHA-256, base64url without padding, as an owner's or admin's
-/// browser makes it from the organization's private key (DESIGN.md in the
-/// meta repo, "Joins a hacked server can't forge").
+/// The install command's fingerprint of an organization's quantum-safe public
+/// key (all 1,668 bytes): its SHA-256, base64url without padding, as an
+/// owner's or admin's browser makes it from the organization's private form
+/// (DESIGN.md in the meta repo, "Joins a hacked server can't forge").
 pub fn fingerprint(public_key: &[u8]) -> String {
     URL_SAFE_NO_PAD.encode(Sha256::digest(public_key))
 }
@@ -155,65 +161,101 @@ pub fn pin(value: Option<&str>) -> Option<String> {
     .then(|| value.to_owned())
 }
 
-/// The organization's public key (SPKI, DER) from the server's answer to
-/// `GET /api/organizations/<id>/keys` (`publicKey`, in base64), only if it's
-/// the pinned one: the bytes it hashes to the pin are the bytes to wrap to.
+/// The organization's quantum-safe public key from the server's answer to
+/// `GET /api/organizations/<id>/keys` (`keykeeperKemPublicKey`, standard
+/// base64; never `publicKey`, the RSA key), only if it's a hybrid public key
+/// in the form the core knows (both halves keys) and it's the pinned one:
+/// the bytes it hashes to the pin are the bytes to wrap to.
 pub fn pinned_key(answer: &Value, pin: &str) -> Option<Vec<u8>> {
     let key = STANDARD
-        .decode(answer.get("publicKey")?.as_str()?)
-        .ok()
-        .filter(|key| !key.is_empty())?;
+        .decode(answer.get("keykeeperKemPublicKey")?.as_str()?)
+        .ok()?;
+    hybrid::check_public_key(&key).ok()?;
     (fingerprint(&key) == pin).then_some(key)
 }
 
-/// The user key wrapped to the pinned organization key exactly as upstream's
-/// enrollment wraps it (`encapsulateKeyUnsigned`): RSA-OAEP with SHA-1 of
-/// the 64-byte key, a type 4 string, with a new seed each time. Only ever
-/// given the bytes `pinned_key` checked.
-pub fn wrap(public_key: &[u8], user_key: &SymmetricKey) -> Result<EncString> {
-    encrypt_for(public_key, &user_key.to_bytes())
+/// The user key wrapped to the pinned organization key: the hybrid wrap with
+/// purpose 2 (`account recovery`), its context the organization's id and the
+/// person's user id, with new randomness each time. Only ever given the bytes
+/// `pinned_key` checked.
+pub fn wrap(
+    public_key: &[u8],
+    user_key: &SymmetricKey,
+    organization_id: &str,
+    user_id: &str,
+) -> Result<String> {
+    hybrid::wrap_key(
+        public_key,
+        Purpose::AccountRecovery,
+        &[organization_id, user_id],
+        user_key,
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::crypto::PrivateKey;
+    use crate::hybrid::HybridKey;
     use serde_json::json;
 
     fn vectors() -> Value {
-        serde_json::from_str(include_str!("../tests/vectors/recovery-at-unlock-v1.json")).unwrap()
+        serde_json::from_str(include_str!("../tests/vectors/recovery-at-unlock-v2.json")).unwrap()
     }
 
     fn b64(v: &Value) -> Vec<u8> {
         STANDARD.decode(v.as_str().unwrap()).unwrap()
     }
 
-    /// docs/vectors/recovery-at-unlock-v1.json in the meta repo, which plain
-    /// Node made and upstream's own crypto checks.
+    /// The vectors' organization, from its seed (hex).
+    fn organization(v: &Value) -> HybridKey {
+        let hex = v["organization"]["seed"].as_str().unwrap();
+        let seed: Vec<u8> = (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect();
+        HybridKey::from_seed(&seed.try_into().unwrap()).unwrap()
+    }
+
+    fn strs(v: &Value) -> Vec<&str> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s.as_str().unwrap())
+            .collect()
+    }
+
+    /// docs/vectors/recovery-at-unlock-v2.json in the meta repo, which plain
+    /// Node made and Go's own crypto checks.
     #[test]
     fn fingerprints_are_the_vectors() {
         let v = vectors();
-        let organization = &v["organization"];
+        let organization_key = organization(&v);
         assert_eq!(
-            fingerprint(&b64(&organization["publicKey"])),
-            organization["fingerprint"].as_str().unwrap()
+            STANDARD.encode(organization_key.public_key()),
+            v["organization"]["publicKey"].as_str().unwrap()
+        );
+        assert_eq!(
+            fingerprint(organization_key.public_key()),
+            v["organization"]["fingerprint"].as_str().unwrap()
         );
         assert_eq!(
             fingerprint(&b64(&v["other"]["publicKey"])),
             v["other"]["fingerprint"].as_str().unwrap()
         );
-        assert_ne!(organization["fingerprint"], v["other"]["fingerprint"]);
-        // The public key is the private key's.
-        let private = PrivateKey::from_pkcs8_der(&b64(&organization["privateKey"])).unwrap();
-        assert_eq!(private.public_key_der(), b64(&organization["publicKey"]));
+        // Version 1's pin, of the RSA key's SPKI, made the same way.
+        assert_eq!(
+            fingerprint(&b64(&v["old"]["publicKey"])),
+            v["old"]["fingerprint"].as_str().unwrap()
+        );
+        assert_ne!(v["organization"]["fingerprint"], v["other"]["fingerprint"]);
+        assert_ne!(v["organization"]["fingerprint"], v["old"]["fingerprint"]);
     }
 
     #[test]
-    fn only_the_organizations_own_key_is_taken_for_its_pin() {
+    fn only_the_organizations_own_quantum_safe_key_is_taken_for_its_pin() {
         let v = vectors();
         for c in v["checks"].as_array().unwrap() {
-            let answer = json!({ "object": "organizationPublicKey", "publicKey": c["publicKey"] });
-            let taken = pinned_key(&answer, c["pin"].as_str().unwrap());
+            let taken = pinned_key(&c["answer"], c["pin"].as_str().unwrap());
             assert_eq!(
                 taken.is_some(),
                 c["takes"].as_bool().unwrap(),
@@ -221,14 +263,20 @@ mod tests {
                 c["why"]
             );
             if let Some(key) = taken {
-                assert_eq!(key, b64(&c["publicKey"]), "{}", c["why"]);
+                assert_eq!(key, b64(&v["organization"]["publicKey"]), "{}", c["why"]);
             }
         }
         let pin = v["organization"]["fingerprint"].as_str().unwrap();
         // No key at all, or not a string.
         assert_eq!(pinned_key(&json!({}), pin), None);
-        assert_eq!(pinned_key(&json!({ "publicKey": null }), pin), None);
-        assert_eq!(pinned_key(&json!({ "publicKey": 7 }), pin), None);
+        assert_eq!(
+            pinned_key(&json!({ "keykeeperKemPublicKey": null }), pin),
+            None
+        );
+        assert_eq!(
+            pinned_key(&json!({ "keykeeperKemPublicKey": 7 }), pin),
+            None
+        );
     }
 
     #[test]
@@ -246,25 +294,93 @@ mod tests {
     }
 
     #[test]
-    fn the_vectors_wrap_and_ours_open_to_the_user_key_with_the_organizations_private_key() {
+    fn the_vectors_wrap_opens_for_its_organization_and_member_only() {
         let v = vectors();
-        let private = PrivateKey::from_pkcs8_der(&b64(&v["organization"]["privateKey"])).unwrap();
+        let organization_key = organization(&v);
+        let enrollment = &v["enrollment"];
+        let context = strs(&enrollment["context"]);
+        assert_eq!(
+            context,
+            [
+                v["organization"]["id"].as_str().unwrap(),
+                enrollment["userId"].as_str().unwrap()
+            ]
+        );
+        let user_key = organization_key
+            .open_key(
+                enrollment["resetPasswordKey"].as_str().unwrap(),
+                Purpose::AccountRecovery,
+                &context,
+            )
+            .unwrap();
+        assert_eq!(&*user_key.to_bytes(), &b64(&enrollment["userKey"])[..]);
+        // What Recover account must refuse, each where the vectors say.
+        for o in v["opening"].as_array().unwrap() {
+            let refused = organization_key
+                .open_checked(
+                    o["wrap"].as_str().unwrap(),
+                    Purpose::AccountRecovery,
+                    &strs(&o["context"]),
+                )
+                .unwrap_err();
+            assert_eq!(
+                refused.name(),
+                o["refusedAt"].as_str().unwrap(),
+                "{}",
+                o["name"]
+            );
+        }
+    }
+
+    #[test]
+    fn ours_is_a_purpose_2_wrap_to_the_pinned_key_for_this_organization_and_member() {
+        let v = vectors();
+        let organization_key = organization(&v);
+        let organization_id = v["organization"]["id"].as_str().unwrap();
+        let user_id = v["enrollment"]["userId"].as_str().unwrap();
         let user_key = SymmetricKey::from_bytes(&b64(&v["enrollment"]["userKey"])).unwrap();
-        let theirs =
-            EncString::parse(v["enrollment"]["resetPasswordKey"].as_str().unwrap()).unwrap();
-        assert_eq!(&*private.decrypt(&theirs).unwrap(), &*user_key.to_bytes());
-
-        // Ours: type 4 (RSA-OAEP with SHA-1), a new seed each time, and it
-        // opens the same way.
         let public = b64(&v["organization"]["publicKey"]);
-        let ours = wrap(&public, &user_key).unwrap();
-        assert!(ours.to_string().starts_with("4."));
-        assert_ne!(ours, wrap(&public, &user_key).unwrap());
-        assert_eq!(&*private.decrypt(&ours).unwrap(), &*user_key.to_bytes());
 
-        // Not to the other key's private key: that isn't the key it went to.
-        let other = PrivateKey::generate().unwrap();
-        assert!(other.decrypt(&ours).is_err());
+        let ours = wrap(&public, &user_key, organization_id, user_id).unwrap();
+        assert!(ours.starts_with("pq1."));
+        // New randomness each time.
+        assert_ne!(
+            ours,
+            wrap(&public, &user_key, organization_id, user_id).unwrap()
+        );
+        let opened = organization_key
+            .open_key(&ours, Purpose::AccountRecovery, &[organization_id, user_id])
+            .unwrap();
+        assert_eq!(&*opened.to_bytes(), &*user_key.to_bytes());
+
+        // Not for another member, another organization, another purpose, or
+        // another key.
+        let other_id = v["other"]["id"].as_str().unwrap();
+        assert!(organization_key
+            .open_key(
+                &ours,
+                Purpose::AccountRecovery,
+                &[organization_id, other_id]
+            )
+            .is_err());
+        assert!(organization_key
+            .open_key(&ours, Purpose::AccountRecovery, &[other_id, user_id])
+            .is_err());
+        assert!(organization_key
+            .open_key(&ours, Purpose::OrganizationKey, &[organization_id, user_id])
+            .is_err());
+        assert!(HybridKey::generate()
+            .open_key(&ours, Purpose::AccountRecovery, &[organization_id, user_id])
+            .is_err());
+
+        // Never to the RSA key: it isn't a hybrid key.
+        assert!(wrap(
+            &b64(&v["old"]["publicKey"]),
+            &user_key,
+            organization_id,
+            user_id
+        )
+        .is_err());
     }
 
     /// A sync with one membership and its policy, everything that makes it

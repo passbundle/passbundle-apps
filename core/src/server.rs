@@ -1740,10 +1740,11 @@ impl Server {
         .map(|_| ())
     }
 
-    /// An organization's public key as the server serves it to its members
+    /// An organization's public keys as the server serves them to its members
     /// (`GET /api/organizations/<id>/keys`, which upstream's enrollment
-    /// asks): `{publicKey}`, SPKI in base64. Account recovery at unlock takes
-    /// it only if it's the pinned one (recovery.rs).
+    /// asks): `{publicKey, keykeeperKemPublicKey}`, base64. Account recovery
+    /// at unlock takes only the quantum-safe one, and only if it's the pinned
+    /// one (recovery.rs).
     pub fn organization_keys(&self, session: &mut Session, organization_id: &str) -> Result<Value> {
         self.call(
             session,
@@ -1754,7 +1755,8 @@ impl Server {
     }
 
     /// Enrolls the person in an organization's account recovery with their
-    /// user key wrapped to its pinned public key (recovery.rs): upstream's
+    /// user key wrapped to its pinned quantum-safe key (recovery.rs, a `pq1.`
+    /// string): upstream's
     /// `PUT /api/organizations/<id>/users/<user id>/reset-password-enrollment`
     /// with `resetPasswordKey` alone, which passbundle-server takes without
     /// the master password from a confirmed member who isn't enrolled yet
@@ -1765,7 +1767,7 @@ impl Server {
         session: &mut Session,
         organization_id: &str,
         user_id: &str,
-        wrapped_user_key: &EncString,
+        wrapped_user_key: &str,
     ) -> Result<()> {
         self.call(
             session,
@@ -1775,7 +1777,7 @@ impl Server {
                 path_id(organization_id)?,
                 path_id(user_id)?
             ),
-            Some(json!({ "resetPasswordKey": wrapped_user_key.to_string() })),
+            Some(json!({ "resetPasswordKey": wrapped_user_key })),
         )
         .map(|_| ())
     }
