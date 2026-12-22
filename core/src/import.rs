@@ -219,6 +219,38 @@ impl Parsed {
         }
     }
 
+    /// Moves the items at these places into an import of their own, with
+    /// the file's folders, in their order, and keeps the rest here in
+    /// theirs: an import into a work account sorts its items between the
+    /// person's own folder and their personal account first (meta repo
+    /// DESIGN.md, "Work and personal"; app/sorted_import.rs). Only before
+    /// anything is sent, since what was sent is kept by place.
+    pub(crate) fn take_items(&mut self, which: &[usize]) -> Parsed {
+        let mut taken = Parsed::new(self.format);
+        taken.protected = self.protected;
+        taken.folders = self.folders.clone();
+        taken.check_folder = self.check_folder.clone();
+        let mut kept = Vec::new();
+        let mut kept_to_check = Vec::new();
+        for (at, item) in std::mem::take(&mut self.items).into_iter().enumerate() {
+            let to_check = self.to_check.contains(&at);
+            if which.contains(&at) {
+                if to_check {
+                    taken.to_check.push(taken.items.len());
+                }
+                taken.items.push(item);
+            } else {
+                if to_check {
+                    kept_to_check.push(kept.len());
+                }
+                kept.push(item);
+            }
+        }
+        self.items = kept;
+        self.to_check = kept_to_check;
+        taken
+    }
+
     fn leave_out(&mut self, why: LeftOut) {
         self.leave_out_some(why, 1);
     }

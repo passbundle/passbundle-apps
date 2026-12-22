@@ -271,6 +271,12 @@ fn site_of(url: &str) -> String {
     host.to_owned()
 }
 
+/// An imported login's site as the screens show it: its address's host
+/// without "www.", or an Android app's package.
+pub fn site_name(url: &str) -> String {
+    name_of(url)
+}
+
 /// An imported login's name: its site, without "www.".
 fn name_of(url: &str) -> String {
     let site = site_of(url);
@@ -517,11 +523,16 @@ pub mod test_hooks {
     pub fn make_sample(root: &Path, platform: Platform, email: &str) {
         let fixture = Fixture::kept(platform, root);
         fixture.chromium(ChromiumProfile {
-            logins: vec![Fake::new(
-                "https://intranet.example.test/",
-                "ana",
-                "person-one-password-1",
-            )],
+            logins: vec![
+                Fake::new(
+                    "https://intranet.example.test/",
+                    "ana",
+                    "person-one-password-1",
+                ),
+                // Nothing says whether it's work or personal: an import
+                // into a work account asks (DESIGN.md, "Work and personal").
+                Fake::new("https://forum.example.org/", "someone", "forum-password-7"),
+            ],
             ..ChromiumProfile::new(Browser::Chrome, "Default", "Person 1")
         });
         // Its account has its own copy of the password saving setting.

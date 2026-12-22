@@ -177,6 +177,7 @@ impl App {
         file_password: Option<&str>,
     ) -> Result<ImportRead> {
         self.pending_import = None;
+        self.pending_file_sort = None;
         let vault = self.vault.as_ref().ok_or(Error::SignedOut)?;
         let size = std::fs::metadata(path).map_err(|_| UNREADABLE)?.len();
         if size > MAX_IMPORT_BYTES {
@@ -202,6 +203,7 @@ impl App {
     /// Gives up the file read last, wiping what it held.
     pub fn cancel_import(&mut self) {
         self.pending_import = None;
+        self.pending_file_sort = None;
     }
 
     /// The organization that keeps this person's items out of Personal, by

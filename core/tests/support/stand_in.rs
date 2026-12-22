@@ -42,19 +42,7 @@ impl Sample {
             "pb-core-transfer-{}",
             uuid::Uuid::new_v4().simple()
         ));
-        let email = v["account"]["salt"].as_str().unwrap().to_owned();
         let store = Store::new(&dir);
-        store
-            .save_settings(&Settings {
-                server: server.into(),
-                email: email.clone(),
-                kdf: 0,
-                kdf_iterations: pre["kdfIterations"].as_u64().unwrap() as u32,
-                kdf_memory: None,
-                kdf_parallelism: None,
-                device_identifier: "d".into(),
-            })
-            .unwrap();
         let mut sync = v["sync"].clone();
         for c in sync["ciphers"].as_array_mut().unwrap() {
             if archived.contains(&c["id"].as_str().unwrap()) {
@@ -68,6 +56,20 @@ impl Sample {
             "share": true, "print": true, "viewHistory": true, "manage": false,
         });
         edit_sync(&mut sync);
+        // Signed in with the account's own email, the sample's unless
+        // `edit_sync` made it another's (support/personal.rs).
+        let email = sync["profile"]["email"].as_str().unwrap().to_owned();
+        store
+            .save_settings(&Settings {
+                server: server.into(),
+                email: email.clone(),
+                kdf: 0,
+                kdf_iterations: pre["kdfIterations"].as_u64().unwrap() as u32,
+                kdf_memory: None,
+                kdf_parallelism: None,
+                device_identifier: "d".into(),
+            })
+            .unwrap();
         store.save_sync(&sync.to_string()).unwrap();
         let secrets = Arc::new(MemorySecretStore::default());
         assert!(secrets.keep(server, &email, "kept-refresh-token"));
@@ -151,7 +153,7 @@ impl StandIn {
     }
 
     /// `start`, asking `answer` first, as `stand_in_answering` says.
-    fn start_answering(
+    pub fn start_answering(
         refuse: Vec<(&'static str, &'static str)>,
         archived: &[&str],
         answer: impl Fn(&str, &str) -> Option<(u16, Value)> + Send + 'static,
@@ -252,6 +254,19 @@ fn serve(
                 .unwrap()
                 .clone();
             json!({ "hidePasswords": false, "data": [{ "id": "version-1", "revisionDate": "2026-11-01T09:00:00.000000Z", "savedBy": null, "cipher": cipher }] })
+        } else if let Some((id, step)) = path
+            .strip_prefix("/api/keykeeper/ciphers/")
+            .and_then(|r| r.split_once('/'))
+            .filter(|(_, step)| step.starts_with("move"))
+        {
+            // A move out of this account (sort_fix.rs): into the trash, with
+            // its receipt; asked about, whether it went.
+            let ciphers = sync["ciphers"].as_array_mut().unwrap();
+            let c = ciphers.iter_mut().find(|c| c["id"] == id).unwrap();
+            if step != "move-check" {
+                c["deletedDate"] = "2026-11-16T09:00:00.000000Z".into();
+            }
+            json!({ "moved": step != "move-check" || !c["deletedDate"].is_null() })
         } else if method == "POST" && (path == "/api/ciphers" || path == "/api/ciphers/create") {
             // A new item, given an id: the person's own, or an
             // organization's in the shared folders named with it.
@@ -316,6 +331,12 @@ fn serve(
                         sync["ciphers"].as_array_mut().unwrap().push(c);
                     }
                     Value::Null
+                }
+                ("PUT", "delete") => {
+                    let ciphers = sync["ciphers"].as_array_mut().unwrap();
+                    let c = ciphers.iter_mut().find(|c| c["id"] == id).unwrap();
+                    c["deletedDate"] = "2026-11-16T09:00:00.000000Z".into();
+                    json!({})
                 }
                 ("PUT", "archive" | "unarchive") => {
                     let ciphers = sync["ciphers"].as_array_mut().unwrap();

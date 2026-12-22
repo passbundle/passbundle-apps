@@ -403,6 +403,23 @@ fn every_call_on(on: &On, walked: &mut Walked) {
             "pb_browser_turn_off",
             pb_browser_turn_off(id, empty.as_ptr()),
         );
+        // Imports that sort work and personal logins first (app/sorted_import.rs):
+        // a local vault isn't a work account, so nothing sorts there.
+        put("pb_import_sorting", pb_import_sorting(id));
+        put("pb_import_sort", pb_import_sort(id));
+        put(
+            "pb_import_save_sorted",
+            pb_import_save_sorted(id, empty.as_ptr()),
+        );
+        put(
+            "pb_browser_import_sort",
+            pb_browser_import_sort(id, profiles.as_ptr()),
+        );
+        put(
+            "pb_browser_import_finish",
+            pb_browser_import_finish(id, empty.as_ptr()),
+        );
+        put("pb_browser_import_cancel", pb_browser_import_cancel(id));
         let attachment = c("file-1");
         put(
             "pb_save_attachment",
@@ -444,6 +461,21 @@ fn every_call_on(on: &On, walked: &mut Walked) {
         put("pb_accounts", pb_accounts());
         put("pb_list beside pb_list_all", pb_list(id, none.as_ptr()));
         put("pb_list_all", pb_list_all(none.as_ptr()));
+        // Work and personal (save_nudge.rs, sort_fix.rs): with one account
+        // or vault, no nudge and no move, and nothing sent.
+        let login = c(r#"{"username": "ana@example.test", "uris": ["https://mail.example.test"]}"#);
+        put("pb_save_nudge", pb_save_nudge(id, login.as_ptr()));
+        put("pb_sort_fix", pb_sort_fix(id, item.as_ptr()));
+        put("pb_move_sorted", pb_move_sorted(id, item.as_ptr()));
+        // What a work account's contents are (company_notice.rs): nothing to
+        // say for a vault without an organization that keeps items out of
+        // Personal, and "OK" only remembered on this device.
+        put("pb_company_notice", pb_company_notice(id));
+        let organization = c("no-such-organization");
+        put(
+            "pb_company_notice_shown",
+            pb_company_notice_shown(id, organization.as_ptr()),
+        );
         let passkey = c(&json!({
             "rpId": "walk.example.test",
             "userHandle": "dXNlcg",
@@ -459,7 +491,7 @@ fn every_call_on(on: &On, walked: &mut Walked) {
 
 /// The calls that aren't about a vault, and why: the walk doesn't make
 /// them.
-const NOT_ABOUT_A_VAULT: [(&str, &str); 64] = [
+const NOT_ABOUT_A_VAULT: [(&str, &str); 65] = [
     ("pb_sign_in", "signing in to an account"),
     ("pb_sign_up", "making an account"),
     ("pb_finish_sign_in", "signing in: two-step login"),
@@ -519,6 +551,7 @@ const NOT_ABOUT_A_VAULT: [(&str, &str); 64] = [
     ),
     ("pb_screenshots", "the device's own choice"),
     ("pb_set_screenshots", "the device's own choice"),
+    ("pb_save_nudge_no", "the device's own choice"),
     (
         "pb_password_strength",
         "what's typed, before there's a vault",
@@ -1537,6 +1570,14 @@ fn every_call_on_a_local_vault_sends_nothing_and_each_refusal_says_so() {
     assert!(all.iter().all(|i| i["account"] == json!(id)), "{all:?}");
     // Passkeys are accounts' until piece 9.
     assert_eq!(get("pb_passkeys")["signedOut"], true);
+    // Work and personal: nothing to offer with one vault, and nothing an
+    // import sorts.
+    assert_eq!(get("pb_import_sorting")["sorts"], false);
+    assert_eq!(get("pb_save_nudge"), &Value::Null);
+    assert_eq!(get("pb_sort_fix"), &Value::Null);
+    assert_eq!(get("pb_move_sorted")["ok"], false);
+    assert_eq!(get("pb_company_notice"), &Value::Null);
+    assert_eq!(get("pb_company_notice_shown")["ok"], true);
 
     // What refuses a local vault, with its reason.
     for (name, words) in [
@@ -1587,6 +1628,11 @@ fn every_call_on_a_local_vault_sends_nothing_and_each_refusal_says_so() {
         ("pb_browser_import_offer", NOT_YET),
         ("pb_browser_import", NOT_YET),
         ("pb_browser_turn_off", NOT_YET),
+        ("pb_import_sort", NOT_YET),
+        ("pb_import_save_sorted", NOT_YET),
+        ("pb_browser_import_sort", NOT_YET),
+        ("pb_browser_import_finish", NOT_YET),
+        ("pb_browser_import_cancel", NOT_YET),
         ("pb_save_attachment", NOT_YET),
         ("pb_save_attachment_in", NOT_YET),
         ("pb_attach_file", NOT_YET),

@@ -78,10 +78,54 @@ pub struct OrganizationData {
     /// apps read `createNewCollections`.
     #[serde(default)]
     pub permissions: Option<serde_json::Value>,
+    /// The organization's email domains (its install command's and those
+    /// verified for single sign-on), and the work sites its owners and
+    /// admins listed: only the classifier on this device reads them
+    /// (work_or_personal.rs; the meta repo's DESIGN.md, "Work and personal").
+    #[serde(default, deserialize_with = "strings")]
+    pub keykeeper_email_domains: Vec<String>,
+    #[serde(default, deserialize_with = "strings")]
+    pub keykeeper_work_sites: Vec<String>,
+    /// The organization's MSP, by name, where it's an MSP's client; none
+    /// otherwise (the meta repo's DESIGN.md, "Work and personal", "Saying
+    /// plainly what's the company's").
+    #[serde(default, deserialize_with = "text")]
+    pub keykeeper_msp_name: Option<String>,
     /// Whether its event log takes what the apps report (upstream's
     /// `useEvents`; activity.rs). An organization that doesn't say doesn't.
     #[serde(default)]
     pub use_events: bool,
+}
+
+/// A string the server sent, or none for anything else: never an error
+/// that would stop the sync opening.
+fn text<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<String>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned))
+}
+
+/// A list of strings the server sent; anything else in it, or anything but
+/// a list, is left out, never an error that would stop the sync opening.
+fn strings<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Vec<String>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str())
+                .filter(|v| !v.trim().is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default())
 }
 
 impl OrganizationData {
@@ -129,6 +173,15 @@ pub struct CollectionData {
     /// its name is (docs/core.md, "Folder icons"); none for the plain folder.
     #[serde(default)]
     pub keykeeper_look: Option<String>,
+    /// Upstream's collection type: 1 is a member's own folder ("default user
+    /// collection"; the meta repo's DESIGN.md, "Work and personal", "Each
+    /// member's own folder"), 0 any other shared folder.
+    #[serde(rename = "type", default)]
+    pub kind: Option<i64>,
+    /// Whose own folder it is, by email, to everyone but its member, who
+    /// gets none.
+    #[serde(default)]
+    pub default_user_collection_email: Option<String>,
 }
 
 /// What someone can do in a shared folder, or with an item: PassBundle's
@@ -203,6 +256,13 @@ impl Grid {
 }
 
 impl CollectionData {
+    /// The person's own folder in its organization: one of upstream's
+    /// "default user collections" whose member is the person (the server
+    /// leaves the email out for them alone).
+    pub fn is_own_folder(&self) -> bool {
+        self.kind == Some(1) && self.default_user_collection_email.is_none()
+    }
+
     /// The person's grid here: the server's, or the preset of upstream's
     /// fields. A field the server leaves out counts as the least access
     /// (read only, passwords hidden, no managing): the server decides, and
@@ -271,6 +331,11 @@ pub struct CipherData {
     /// Whether the item's organization gives two-step codes (codes.rs).
     #[serde(default)]
     pub organization_use_totp: Option<bool>,
+    /// When an import sorted it into this account, sent to its person only
+    /// (`keykeeperSortedAt`; the meta repo's DESIGN.md, "Work and personal",
+    /// "Fixing a sort").
+    #[serde(default)]
+    pub keykeeper_sorted_at: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -680,6 +745,65 @@ fn stored_passkeys(
             Some((id, counter, entry.clone()))
         })
         .collect()
+}
+
+/// A passkey's values as stored, each encrypted, but for its date.
+const PASSKEY_VALUES: &[&str] = &[
+    "credentialId",
+    "keyType",
+    "keyAlgorithm",
+    "keyCurve",
+    "keyValue",
+    "rpId",
+    "rpName",
+    "userHandle",
+    "userName",
+    "userDisplayName",
+    "counter",
+    "discoverable",
+];
+
+/// An earlier password's values as stored: the password, encrypted.
+const HISTORY_VALUES: &[&str] = &["password"];
+
+/// What's plain in either: dates.
+const PLAIN_VALUES: &[&str] = &["creationDate", "lastUsedDate"];
+
+/// Stored entries (a login's passkeys, `PASSKEY_VALUES`; its earlier
+/// passwords, `HISTORY_VALUES`), each value opened with `old` and encrypted
+/// again with `new`, by name: an encrypted one that doesn't open, a value of
+/// a kind it doesn't know, or a name it doesn't know fails, so nothing goes
+/// across that wouldn't work there. Dates go as they are.
+fn resealed(
+    stored: &serde_json::Value,
+    encrypted: &[&str],
+    old: &SymmetricKey,
+    new: &SymmetricKey,
+) -> Result<serde_json::Value> {
+    use serde_json::Value;
+    let unknown = || Error::Refused("part of this login can't be opened here");
+    let entries = stored.as_array().ok_or_else(unknown)?;
+    let mut out = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let entry = entry.as_object().ok_or_else(unknown)?;
+        let mut again = serde_json::Map::new();
+        for (name, value) in entry {
+            let value = match value {
+                Value::Null => Value::Null,
+                Value::String(text) if encrypted.contains(&name.as_str()) => {
+                    let opened = EncString::parse(text)
+                        .and_then(|e| e.decrypt_string(old))
+                        .map_err(|_| unknown())?;
+                    new.encrypt_str(&opened).to_string().into()
+                }
+                Value::String(_) if PLAIN_VALUES.contains(&name.as_str()) => value.clone(),
+                _ => return Err(unknown()),
+            };
+            again.insert(name.clone(), value);
+        }
+        out.push(Value::Object(again));
+    }
+    Ok(Value::Array(out))
 }
 
 /// What an attachment whose name or key doesn't open is called.
@@ -1272,6 +1396,25 @@ pub struct Vault {
     pub collection_grids: HashMap<String, Grid>,
     /// Each shared folder's icon and color, opened, for those that have one.
     pub collection_looks: HashMap<String, crate::places::Look>,
+    /// The person's own folder in each organization that made them one, by
+    /// organization (the meta repo's DESIGN.md, "Work and personal").
+    pub own_folders: HashMap<String, String>,
+    /// Each organization's email domains and work sites, for the classifier
+    /// (work_or_personal.rs), together.
+    pub org_domains: Vec<String>,
+    pub work_sites: Vec<String>,
+    /// When an import sorted each item, by id, as the server says it to
+    /// the item's person (sort_fix.rs): only those it marked.
+    pub sorted_at: HashMap<String, String>,
+    /// The organizations with "Remove individual vault" on, in the order
+    /// the profile lists them, each with its MSP's name where it's an MSP's
+    /// client: what a work account's contents belong to (company_notice.rs).
+    pub work_organizations: Vec<(String, Option<String>)>,
+    /// A work account: one of its organizations has "Remove individual
+    /// vault" on, whether or not it binds the person (the meta repo's
+    /// DESIGN.md, "Work and personal", "Nudges both ways"). Any other
+    /// account is a personal one.
+    pub work_account: bool,
     pub organizations: HashMap<String, String>,
     /// The organizations whose key the person has where they may make shared
     /// folders (`OrganizationData::makes_folders`).
@@ -1488,6 +1631,57 @@ impl Vault {
                 Some((c.id.clone(), crate::places::parse_look(&text)?))
             })
             .collect();
+        // The person's own folder in each organization, where the server
+        // made one and its name opens, so it's a folder they can use here.
+        let own_folders = sync
+            .collections
+            .iter()
+            .filter(|c| c.is_own_folder() && keys.organizations.contains_key(&c.organization_id))
+            .map(|c| (c.organization_id.clone(), c.id.clone()))
+            .collect();
+        let mut org_domains: Vec<String> = sync
+            .profile
+            .organizations
+            .iter()
+            .flat_map(|o| o.keykeeper_email_domains.iter().cloned())
+            .collect();
+        org_domains.sort();
+        org_domains.dedup();
+        let mut work_sites: Vec<String> = sync
+            .profile
+            .organizations
+            .iter()
+            .flat_map(|o| o.keykeeper_work_sites.iter().cloned())
+            .collect();
+        work_sites.sort();
+        work_sites.dedup();
+        let sorted_at = sync
+            .ciphers
+            .iter()
+            .filter_map(|c| Some((c.id.clone(), c.keykeeper_sorted_at.clone()?)))
+            .collect();
+        let work_organizations: Vec<(String, Option<String>)> = sync
+            .profile
+            .organizations
+            .iter()
+            .filter(|o| {
+                sync.policies.as_array().into_iter().flatten().any(|p| {
+                    p["type"].as_u64() == Some(5)
+                        && p["enabled"] == true
+                        && p["organizationId"] == o.id.as_str()
+                })
+            })
+            .map(|o| (o.id.clone(), o.keykeeper_msp_name.clone()))
+            .collect();
+        let work_account = sync.policies.as_array().into_iter().flatten().any(|p| {
+            p["type"].as_u64() == Some(5)
+                && p["enabled"] == true
+                && sync
+                    .profile
+                    .organizations
+                    .iter()
+                    .any(|o| p["organizationId"] == o.id.as_str())
+        });
         let restricted = RestrictedTypes::read(
             &sync.policies,
             sync.profile.organizations.iter().map(|o| o.id.as_str()),
@@ -1543,6 +1737,12 @@ impl Vault {
             collection_orgs,
             collection_grids,
             collection_looks,
+            own_folders,
+            org_domains,
+            work_sites,
+            sorted_at,
+            work_organizations,
+            work_account,
             organizations,
             makes_folders,
             uses_events,
@@ -1553,6 +1753,56 @@ impl Vault {
             keeps_items_out,
             hidden,
             keys,
+        }
+    }
+
+    /// The person's own folder in this organization, if it made them one.
+    pub fn own_folder(&self, organization_id: &str) -> Option<&str> {
+        self.own_folders.get(organization_id).map(String::as_str)
+    }
+
+    /// What this account tells the classifier as the work account
+    /// (work_or_personal.rs): its organizations' email domains and work
+    /// sites, the websites of the logins in its organizations' shared
+    /// folders, its email, and its logins' usernames. The person's own
+    /// folder isn't the organization's word on a site: what an import sorted
+    /// there, wrongly perhaps, would make every login for that site Work.
+    /// Items in the trash count for nothing.
+    pub fn work_side(&self) -> crate::work_or_personal::WorkSide {
+        let logins = self
+            .items
+            .iter()
+            .filter(|i| i.kind == ItemKind::Login && !i.deleted);
+        crate::work_or_personal::WorkSide {
+            org_domains: self.org_domains.clone(),
+            work_sites: self.work_sites.clone(),
+            shared_websites: logins
+                .clone()
+                .filter(|i| i.organization_id.is_some())
+                .filter(|i| {
+                    i.collection_ids.is_empty()
+                        || i.collection_ids
+                            .iter()
+                            .any(|c| !self.own_folders.values().any(|own| own == c))
+                })
+                .flat_map(|i| i.uris.iter().cloned())
+                .collect(),
+            email: self.email.clone(),
+            usernames: logins.filter_map(|i| i.username.clone()).collect(),
+        }
+    }
+
+    /// What this account tells the classifier as the personal account: its
+    /// email and its logins' usernames, on this device only.
+    pub fn personal_side(&self) -> crate::work_or_personal::PersonalSide {
+        crate::work_or_personal::PersonalSide {
+            email: self.email.clone(),
+            usernames: self
+                .items
+                .iter()
+                .filter(|i| i.kind == ItemKind::Login && !i.deleted)
+                .filter_map(|i| i.username.clone())
+                .collect(),
         }
     }
 
@@ -1750,6 +2000,50 @@ impl Vault {
                 )
             });
         self.encrypt_item_from(&draft, Some(current), Some(version), passkeys)
+    }
+
+    /// A login of the person's other account on this device (`from`) as a
+    /// new one here (sort_fix.rs): in the organization given, or Personal,
+    /// with everything it has, opened with its old key and encrypted again
+    /// with its new owner's. That's what the editor shows, and what it
+    /// doesn't: its passkeys, earlier passwords, how each website matches,
+    /// its icon, expiration, template and fill rules, whether it asks for
+    /// the master password, and whether it's archived or a favorite. Its
+    /// folder stays behind (folders are each account's own), and so do its
+    /// files, which the caller checks for. Refused if any of it doesn't
+    /// open, so nothing goes missing unsaid.
+    pub fn encrypt_moved(
+        &self,
+        from: &Vault,
+        item: &Item,
+        organization_id: Option<&str>,
+    ) -> Result<serde_json::Value> {
+        let old = from.item_value_key(item)?;
+        let new = self.owner_key(organization_id)?;
+        let mut draft = ItemDraft::of(item);
+        draft.folder_id = None;
+        draft.organization_id = organization_id.map(str::to_owned);
+        let passkeys = item
+            .kept
+            .fido2_credentials
+            .as_ref()
+            .filter(|stored| !stored.is_null())
+            .map(|stored| resealed(stored, PASSKEY_VALUES, old, new))
+            .transpose()?;
+        let mut body = self.encrypt_item_from(&draft, None, Some(item), passkeys)?;
+        if !item.kept.password_history.is_empty() {
+            let history = serde_json::Value::Array(item.kept.password_history.clone());
+            body["passwordHistory"] = resealed(&history, HISTORY_VALUES, old, new)?;
+        }
+        body["archivedDate"] = item.kept.archived_date.clone().into();
+        if let Some(login) = body.get_mut("login") {
+            login["passwordRevisionDate"] = item.kept.password_revision_date.clone().into();
+            // By place: the same address twice may match two ways.
+            for (at, matched) in item.uri_matches.iter().enumerate() {
+                login["uris"][at]["match"] = (*matched).into();
+            }
+        }
+        Ok(body)
     }
 
     /// The passkeys restoring `version` would take from the item, which it
@@ -2590,5 +2884,55 @@ mod tests {
         .makes_folders());
         // A server that doesn't say: no.
         assert!(!org(base).makes_folders());
+    }
+
+    // The meta repo's DESIGN.md, "Work and personal": the server marks a
+    // member's own folder as upstream's type 1, with its member's email to
+    // everyone but them.
+    #[test]
+    fn a_members_own_folder_is_type_1_without_an_email() {
+        let folder = |extra: serde_json::Value| -> CollectionData {
+            let mut json =
+                serde_json::json!({ "id": "c", "organizationId": "o", "name": "2.x|y|z" });
+            for (k, v) in extra.as_object().unwrap() {
+                json[k] = v.clone();
+            }
+            serde_json::from_value(json).unwrap()
+        };
+        assert!(
+            folder(serde_json::json!({ "type": 1, "defaultUserCollectionEmail": null }))
+                .is_own_folder()
+        );
+        assert!(folder(serde_json::json!({ "type": 1 })).is_own_folder());
+        // Someone else's, as an owner or admin sees it.
+        assert!(!folder(
+            serde_json::json!({ "type": 1, "defaultUserCollectionEmail": "ana@example.test" })
+        )
+        .is_own_folder());
+        // Any other shared folder, and a server that doesn't say.
+        assert!(!folder(serde_json::json!({ "type": 0 })).is_own_folder());
+        assert!(!folder(serde_json::json!({})).is_own_folder());
+    }
+
+    #[test]
+    fn an_organizations_email_domains_and_work_sites_are_kept_as_sent() {
+        let org =
+            |json: serde_json::Value| -> OrganizationData { serde_json::from_value(json).unwrap() };
+        let o = org(serde_json::json!({
+            "id": "o",
+            "name": "Harbor Dental",
+            "keykeeperEmailDomains": ["harbor-dental.example"],
+            "keykeeperWorkSites": ["intuit.com", 7, null, " ", "dentalsupply.example"],
+        }));
+        assert_eq!(o.keykeeper_email_domains, vec!["harbor-dental.example"]);
+        assert_eq!(
+            o.keykeeper_work_sites,
+            vec!["intuit.com", "dentalsupply.example"]
+        );
+        // A server that doesn't say, or says something else: none.
+        let none =
+            org(serde_json::json!({ "id": "o", "name": "A", "keykeeperWorkSites": "intuit.com" }));
+        assert!(none.keykeeper_email_domains.is_empty());
+        assert!(none.keykeeper_work_sites.is_empty());
     }
 }

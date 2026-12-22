@@ -84,6 +84,10 @@ icu_normalizer = { version = "2", default-features = false, features = ["compile
 icu_properties = { version = "2", default-features = false, features = ["compiled_data"] }
 # The Public Suffix List, for which logins fill on a website (src/matching.rs).
 psl = "2"
+# WHATWG URL's domain to ASCII, for a website's name with other letters than
+# ASCII, as browsers read it (src/work_or_personal.rs, `ascii_name`). Already
+# in the build through other crates.
+url = "2.5"
 rand = "0.8"
 rsa = { version = "0.9", default-features = false, features = ["std", "u64_digit"] }
 serde = { version = "1", features = ["derive"] }

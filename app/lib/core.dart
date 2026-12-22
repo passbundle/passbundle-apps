@@ -512,6 +512,18 @@ class Core {
   late final _browserTurnOff = _lib.lookupFunction<_Str2, _Str2>(
     'pb_browser_turn_off',
   );
+  late final _importSorting = _lib.lookupFunction<_Str1, _Str1>(
+    'pb_import_sorting',
+  );
+  late final _browserImportSort = _lib.lookupFunction<_Str2, _Str2>(
+    'pb_browser_import_sort',
+  );
+  late final _browserImportFinish = _lib.lookupFunction<_Str2, _Str2>(
+    'pb_browser_import_finish',
+  );
+  late final _browserImportCancel = _lib.lookupFunction<_Str1, _Str1>(
+    'pb_browser_import_cancel',
+  );
   late final _testBrowsers = _lib.lookupFunction<_Str3, _Str3>(
     'pb_test_browsers',
   );
@@ -532,6 +544,10 @@ class Core {
   late final _importRead = _lib.lookupFunction<_Str4, _Str4>('pb_import_read');
   late final _importSave = _lib.lookupFunction<_Str2, _Str2>('pb_import_save');
   late final _importCancel = _lib.lookupFunction<_Str1, _Str1>('pb_import_cancel');
+  late final _importSort = _lib.lookupFunction<_Str1, _Str1>('pb_import_sort');
+  late final _importSaveSorted = _lib.lookupFunction<_Str2, _Str2>(
+    'pb_import_save_sorted',
+  );
   late final _list = _lib.lookupFunction<_Str2, _Str2>('pb_list');
   late final _item = _lib.lookupFunction<_Str2, _Str2>('pb_item');
   late final _reveal = _lib.lookupFunction<_Str3, _Str3>('pb_reveal');
@@ -577,6 +593,20 @@ class Core {
   late final _listAll = _lib.lookupFunction<_Str1, _Str1>('pb_list_all');
   late final _setAccountLabel = _lib.lookupFunction<_Str2, _Str2>(
     'pb_set_account_label',
+  );
+  late final _saveNudge = _lib.lookupFunction<_Str2, _Str2>('pb_save_nudge');
+  late final _sortFix = _lib.lookupFunction<_Str2, _Str2>('pb_sort_fix');
+  late final _companyNotice = _lib.lookupFunction<_Str1, _Str1>(
+    'pb_company_notice',
+  );
+  late final _companyNoticeShown = _lib.lookupFunction<_Str2, _Str2>(
+    'pb_company_notice_shown',
+  );
+  late final _moveSorted = _lib.lookupFunction<_Str2, _Str2>(
+    'pb_move_sorted',
+  );
+  late final _saveNudgeNo = _lib.lookupFunction<_Str1, _Str1>(
+    'pb_save_nudge_no',
   );
   late final _switch = _lib.lookupFunction<_Str1, _Str1>('pb_switch');
   late final _cancelSignIn = _lib.lookupFunction<_Str0, _Str0>(
@@ -752,6 +782,50 @@ class Core {
           as Map<String, dynamic>,
     ),
   );
+
+  /// The save prompt's nudge to the other account, for a new login
+  /// Android's autofill offered to save into the account shown
+  /// (core/src/save_nudge.rs; DESIGN.md, "Work and personal", "Nudges both
+  /// ways"): `{account, toWork, line, button, email, site, unlocked}`, or
+  /// null for none. Nothing is sent anywhere.
+  Map<String, dynamic>? saveNudge(String? username, List<String> uris) =>
+      _with([
+            account,
+            jsonEncode({'username': username, 'uris': uris}),
+          ], (p) => _answer(_saveNudge(p[0], p[1])))
+          as Map<String, dynamic>?;
+
+  /// The notice that this work account's contents are the company's, the
+  /// first time it unlocks after joining (core/src/company_notice.rs):
+  /// `{organizationId, words}`, or null once it's shown on this device.
+  Map<String, dynamic>? companyNotice() =>
+      _with([account], (p) => _answer(_companyNotice(p[0])))
+          as Map<String, dynamic>?;
+
+  /// "OK" on that notice: remembered for this account and organization on
+  /// this device.
+  void companyNoticeShown(String organizationId) => _with([
+    account,
+    organizationId,
+  ], (p) => _answer(_companyNoticeShown(p[0], p[1])));
+
+  /// The move "All accounts" offers for a login an import sorted, in the
+  /// account shown (core/src/sort_fix.rs; DESIGN.md, "Work and personal",
+  /// "Fixing a sort"): `{toWork, other, menu, question, done}`, or null.
+  Map<String, dynamic>? sortFix(String id) =>
+      _with([account, id], (p) => _answer(_sortFix(p[0], p[1])))
+          as Map<String, dynamic>?;
+
+  /// Moves a login an import sorted to the other account: `{ok, id}`, or
+  /// the words to show. Slow: both accounts' servers.
+  static Future<Answer> moveSorted(String id) => _background(
+    (c, a) => c._with([a, id], (p) => c._answer(c._moveSorted(p[0], p[1]))),
+  );
+
+  /// "No" to the nudge for [site]: remembered on this device only, and
+  /// that site never nudges again.
+  void saveNudgeNo(String site) =>
+      _with([site], (p) => _answer(_saveNudgeNo(p[0])));
 
   /// What a search finds in every unlocked account (the "All accounts"
   /// place), by name: each item as [list] has it, with its `account`.
@@ -2229,6 +2303,53 @@ class Core {
     );
   }
 
+  /// Whether an import into the account shown sorts each login first
+  /// (DESIGN.md in the meta repo, "Work and personal", "Imports sort before
+  /// saving"): `sorts`, the `organization`, whether the person's own
+  /// folder there is made (`ownFolder`), and the personal account on this
+  /// device (`personal`: `id`, `email`, `unlocked`), or null.
+  static Future<Answer> importSorting() => _background(
+    (c, a) => c._with([a], (p) => c._answer(c._importSorting(p[0]))),
+  );
+
+  /// Reads the profiles the person chose into a work account and sorts
+  /// what they hold: `review`, the logins nothing said were work or
+  /// personal, each with its `site`, `username`, and `start` ("work" or
+  /// "skip"). Nothing is sent until [browserImportFinish].
+  static Future<Answer> browserImportSort(
+    List<String> ids, [
+    Map<String, String> primaryPasswords = const {},
+  ]) {
+    final request = jsonEncode({
+      'profiles': ids,
+      'primaryPasswords': primaryPasswords,
+    });
+    return _background(
+      (c, a) => c._with([
+        a,
+        request,
+      ], (p) => c._answer(c._browserImportSort(p[0], p[1]))),
+    );
+  }
+
+  /// Saves the import sorted last, with the review's [answers] ("work",
+  /// "personal", "skip", or null for a row left as it started), in its
+  /// order: what went where, for the last screen.
+  static Future<Answer> browserImportFinish(List<String?> answers) {
+    final list = jsonEncode(answers);
+    return _background(
+      (c, a) => c._with([
+        a,
+        list,
+      ], (p) => c._answer(c._browserImportFinish(p[0], p[1]))),
+    );
+  }
+
+  /// Gives up the import sorted last, wiping what it read.
+  static Future<Answer> browserImportCancel() => _background(
+    (c, a) => c._with([a], (p) => c._answer(c._browserImportCancel(p[0]))),
+  );
+
   /// Turns off the chosen profiles' own password saving: `profiles`, each
   /// with its `result`.
   static Future<Answer> browserTurnOff(List<String> ids) {
@@ -2518,6 +2639,27 @@ class Core {
   static Future<Answer> importSave(String to) => _background(
     (c, a) => c._with([a, to], (p) => c._answer(c._importSave(p[0], p[1]))),
   );
+
+  /// Sorts the file read last for a work account (DESIGN.md in the meta
+  /// repo, "Work and personal", "Imports sort before saving"): `review`,
+  /// the items nothing said were work or personal, each with its `site`,
+  /// `username`, and `start`. Nothing is sent.
+  static Future<Answer> importSort() => _background(
+    (c, a) => c._with([a], (p) => c._answer(c._importSort(p[0]))),
+  );
+
+  /// Saves the file sorted last, with the review's [answers] in its order:
+  /// `toWork`, `toPersonal`, `personalEmail`, `notImported`, `skipped`,
+  /// `weak`, `reused`.
+  static Future<Answer> importSaveSorted(List<String?> answers) {
+    final list = jsonEncode(answers);
+    return _background(
+      (c, a) => c._with([
+        a,
+        list,
+      ], (p) => c._answer(c._importSaveSorted(p[0], p[1]))),
+    );
+  }
 
   /// Forgets the file read last, wiping what it held.
   void importCancel() => _with([account], (p) => _answer(_importCancel(p[0])));

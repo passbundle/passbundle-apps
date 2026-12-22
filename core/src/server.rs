@@ -745,6 +745,50 @@ fn send_refusal(error: Error) -> Error {
     }
 }
 
+/// What a server answered about moving a login out of its account
+/// (`Server::move_check`, `Server::take_out`; sort_fix.rs).
+#[derive(Debug, PartialEq)]
+pub enum MoveAnswer {
+    /// It may move now, at the revision the app has.
+    Movable,
+    /// It moved: the server's receipt.
+    Moved,
+    /// The server said no: it hasn't moved.
+    Refused(Error),
+    /// No clear answer (no reply, the server's own failure, or one it can't
+    /// see): it may or may not have moved.
+    Unclear(Error),
+}
+
+impl MoveAnswer {
+    /// Its error, if it has one.
+    pub fn into_result(self) -> Result<()> {
+        match self {
+            MoveAnswer::Movable | MoveAnswer::Moved => Ok(()),
+            MoveAnswer::Refused(e) | MoveAnswer::Unclear(e) => Err(e),
+        }
+    }
+}
+
+/// A move's answer by its status, whatever words come with it: only a 400 or
+/// a session that ended is a refusal; a 5xx with a message is still unclear.
+fn move_answer(answered: Result<(u16, Value)>) -> MoveAnswer {
+    match answered {
+        Ok((200..=299, body)) if body["moved"] == true => MoveAnswer::Moved,
+        Ok((200..=299, _)) => MoveAnswer::Movable,
+        Ok((400, body)) => {
+            MoveAnswer::Refused(message_of(&body).map_or(Error::Status(400), Error::Server))
+        }
+        Ok((401, _)) => MoveAnswer::Refused(Error::SignedOut),
+        Ok((status, body)) => {
+            MoveAnswer::Unclear(message_of(&body).map_or(Error::Status(status), Error::Server))
+        }
+        Err(e) if e.offline() || matches!(e, Error::Status(_)) => MoveAnswer::Unclear(e),
+        // Never sent: a session that couldn't be refreshed, a redirect.
+        Err(e) => MoveAnswer::Refused(e),
+    }
+}
+
 fn message_of(body: &Value) -> Option<String> {
     for key in ["message", "Message", "error_description", "ErrorModel"] {
         match &body[key] {
@@ -1728,6 +1772,76 @@ impl Server {
         )
     }
 
+    /// Marks items as ones an import sorted, with that import's date (the
+    /// meta repo's DESIGN.md, "Work and personal", "Fixing a sort";
+    /// `POST /api/keykeeper/ciphers/sorted`), so their person can move them
+    /// to the other account for 7 days after it. Only the person's own
+    /// Personal items and items in their own folder are marked. False from a
+    /// server without it (an older or other server).
+    pub fn post_sorted_marks(
+        &self,
+        session: &mut Session,
+        ids: &[String],
+        sorted_at: &str,
+    ) -> Result<bool> {
+        let (status, body) = self.call_answered(
+            session,
+            "POST",
+            "/api/keykeeper/ciphers/sorted",
+            Some(json!({ "ids": ids, "sortedAt": sorted_at })),
+        )?;
+        if matches!(status, 404 | 405) {
+            return Ok(false);
+        }
+        Self::checked(status, body).map(|_| true)
+    }
+
+    /// The app's question before it copies a login an import sorted to the
+    /// person's other account (`POST /api/keykeeper/ciphers/<id>/move-check`,
+    /// with the revision it has): this account's server is the judge of
+    /// whether it may leave (the meta repo's DESIGN.md, "Fixing a sort").
+    /// Movable, or Moved when it went already (the answer to a move whose
+    /// reply was lost).
+    pub fn move_check(&self, session: &mut Session, id: &str, revision: &str) -> MoveAnswer {
+        let Ok(id) = path_id(id) else {
+            return MoveAnswer::Refused(Error::Damaged("no such item"));
+        };
+        move_answer(self.call_answered(
+            session,
+            "POST",
+            &format!("/api/keykeeper/ciphers/{id}/move-check"),
+            Some(json!({ "revisionDate": revision })),
+        ))
+    }
+
+    /// Takes a login out of this account once its copy is saved in the
+    /// other (`POST /api/keykeeper/ciphers/<id>/move-to-personal` out of
+    /// Work, `.../move-to-work` out of Personal, with the revision it has):
+    /// into the trash, after the server checks everything again. Moved is
+    /// the server's receipt.
+    pub fn take_out(
+        &self,
+        session: &mut Session,
+        id: &str,
+        to_work: bool,
+        revision: &str,
+    ) -> MoveAnswer {
+        let Ok(id) = path_id(id) else {
+            return MoveAnswer::Refused(Error::Damaged("no such item"));
+        };
+        let path = if to_work {
+            format!("/api/keykeeper/ciphers/{id}/move-to-work")
+        } else {
+            format!("/api/keykeeper/ciphers/{id}/move-to-personal")
+        };
+        move_answer(self.call_answered(
+            session,
+            "POST",
+            &path,
+            Some(json!({ "revisionDate": revision })),
+        ))
+    }
+
     /// "Not now", to either nudge about two-step login: the server hides
     /// both for 90 days, on every device.
     pub fn dismiss_two_step_nudge(&self, session: &mut Session) -> Result<()> {
@@ -1940,6 +2054,41 @@ impl Server {
             })),
         )
         .map(|_| ())
+    }
+
+    /// Marks these of the person's own items as ones an import sorted, so
+    /// they can be moved to their other account for 7 days (meta repo
+    /// DESIGN.md, "Work and personal", "Fixing a sort"; sorted.rs): only
+    /// their own Personal items and items in their own folder. `sorted_at`
+    /// (RFC 3339) carries a moved login's import's date; None is now. The
+    /// ids the server marked, or None when it doesn't take them (an older or
+    /// other server).
+    pub fn mark_sorted(
+        &self,
+        session: &mut Session,
+        ids: &[String],
+        sorted_at: Option<&str>,
+    ) -> Result<Option<Vec<String>>> {
+        let mut body = json!({ "ids": ids });
+        if let Some(at) = sorted_at {
+            body["sortedAt"] = json!(at);
+        }
+        let (status, body) =
+            self.call_answered(session, "POST", "/api/keykeeper/ciphers/sorted", Some(body))?;
+        if matches!(status, 404 | 405) {
+            return Ok(None);
+        }
+        let body = Self::checked(status, body)?;
+        Ok(Some(
+            body["marked"]
+                .as_array()
+                .map(|ids| {
+                    ids.iter()
+                        .filter_map(|i| i.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default(),
+        ))
     }
 
     /// An item's past versions (passbundle-server, keykeeper_cipher_history.rs):

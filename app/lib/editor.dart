@@ -53,6 +53,8 @@ Future<EditorSaved?> openEditor(
   NewItemChoice? choice,
   String? place,
   required bool asDialog,
+  Map<String, dynamic>? nudge,
+  VoidCallback? onElsewhere,
 }) {
   final editor = ItemEditor(
     core: core,
@@ -61,6 +63,8 @@ Future<EditorSaved?> openEditor(
     prefill: prefill,
     choice: choice,
     place: place,
+    nudge: nudge,
+    onElsewhere: onElsewhere,
   );
   if (asDialog) {
     return showDialog<EditorSaved>(
@@ -208,11 +212,22 @@ class ItemEditor extends StatefulWidget {
     this.prefill,
     this.choice,
     this.place,
+    this.nudge,
+    this.onElsewhere,
   });
 
   final Core core;
   final Places places;
   final String? id;
+
+  /// For a new login Android's autofill offered to save: the nudge to the
+  /// other account (core/src/save_nudge.rs, `Core.saveNudge`), shown over
+  /// the fields with its two buttons. Never blocks Save.
+  final Map<String, dynamic>? nudge;
+
+  /// The nudge's "Save in Work" (or Personal): the editor closes without
+  /// saving, and this opens the other account's editor, filled in.
+  final VoidCallback? onElsewhere;
 
   /// For a new item: the kind or template picked.
   final NewItemChoice? choice;
@@ -237,6 +252,9 @@ class ItemEditor extends StatefulWidget {
 }
 
 class _ItemEditorState extends State<ItemEditor> {
+  /// The nudge, until the person says "No" (or saves here).
+  late Map<String, dynamic>? nudge = widget.nudge;
+
   final name = TextEditingController();
   final username = TextEditingController();
   final password = TextEditingController();
@@ -1212,6 +1230,20 @@ class _ItemEditorState extends State<ItemEditor> {
       body: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          // The nudge to the other account (DESIGN.md, "Work and personal",
+          // "Nudges both ways"), over the fields so it shows at once.
+          if (nudge case final n?)
+            _SaveNudge(
+              nudge: n,
+              onElsewhere: () {
+                widget.onElsewhere?.call();
+                Navigator.of(context).maybePop();
+              },
+              onNo: () {
+                widget.core.saveNudgeNo(n['site'] as String? ?? '');
+                setState(() => nudge = null);
+              },
+            ),
           // Why it wasn't saved, over the fields rather than among them: it
           // shows wherever the form is scrolled to.
           if (error != null)
@@ -1590,6 +1622,71 @@ class _AddRow extends StatelessWidget {
 }
 
 /// A line under a field or a section, as Settings' groups have theirs.
+/// The save prompt's nudge to the other account: "This looks like a work
+/// login. Save it in Work instead?", the other account's email under it,
+/// and "Save in Work" and "No".
+class _SaveNudge extends StatelessWidget {
+  const _SaveNudge({
+    required this.nudge,
+    required this.onElsewhere,
+    required this.onNo,
+  });
+
+  final Map<String, dynamic> nudge;
+  final VoidCallback onElsewhere;
+  final VoidCallback onNo;
+
+  @override
+  Widget build(BuildContext context) {
+    final c = context.colors;
+    return Padding(
+      key: const ValueKey('save-nudge'),
+      padding: const EdgeInsets.fromLTRB(_gutter, 4, _gutter, 8),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: c.well,
+          border: Border.all(color: c.wellEdge),
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 12, 8, 6),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Semantics(
+                liveRegion: true,
+                child: Text(
+                  nudge['line'] as String? ?? '',
+                  style: TextStyle(color: c.text, height: 1.35),
+                ),
+              ),
+              if ((nudge['email'] as String? ?? '').isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: Text(
+                    nudge['email'] as String,
+                    style: TextStyle(color: c.muted, fontSize: 13),
+                  ),
+                ),
+              Wrap(
+                alignment: WrapAlignment.end,
+                spacing: 4,
+                children: [
+                  TextButton(onPressed: onNo, child: const Text('No')),
+                  TextButton(
+                    onPressed: onElsewhere,
+                    child: Text(nudge['button'] as String? ?? 'Save'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _Footnote extends StatelessWidget {
   const _Footnote(this.text);
 

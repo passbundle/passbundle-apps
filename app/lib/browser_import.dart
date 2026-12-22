@@ -16,6 +16,12 @@
 // stays), on this computer only: one whose browser could carry that to the
 // person's other computers is left as it was, said with how to do it. An
 // open browser is asked to close first.
+//
+// In a work account that "Remove individual vault" binds, the import sorts
+// each login first (DESIGN.md, "Work and personal", "Imports sort before
+// saving"): work ones to the person's own folder, personal ones to their
+// personal account when it's unlocked on this computer, and the rest on
+// one short review ("Work or personal?") before anything is saved.
 import 'package:flutter/material.dart';
 
 import 'core.dart';
@@ -64,7 +70,11 @@ String profileOf(Map<String, dynamic> p) {
 /// A profile with its browser, one way everywhere: "Chrome: Work".
 String profileName(Map<String, dynamic> p) => '${browserOf(p)}: ${profileOf(p)}';
 
-enum _Stage { finding, choosing, importing, primaryPassword, done }
+enum _Stage { finding, choosing, importing, review, primaryPassword, done }
+
+/// The sentence for an import that waits for the person's own folder.
+String ownFolderNotReady(String organization) =>
+    'Your folder in $organization isn\'t ready yet. It\'s made the next time an owner or admin has PassBundle open. Try again later.';
 
 class BrowserImportDialog extends StatefulWidget {
   const BrowserImportDialog({super.key, this.email, this.server});
@@ -90,11 +100,21 @@ class _BrowserImportDialogState extends State<BrowserImportDialog> {
     find();
   }
 
+  /// Whether this import sorts first, and where to (`Core.importSorting`).
+  Map<String, dynamic> sorting = const {};
+  bool get sorts => sorting['sorts'] == true;
+  String get organization => sorting['organization'] as String? ?? '';
+  Map<String, dynamic>? get personal =>
+      sorting['personal'] as Map<String, dynamic>?;
+  bool get personalHere => personal?['unlocked'] == true;
+
   /// The profiles here, and which the rules chose: nothing secret.
   Future<void> find() async {
     final answer = await Core.browserProfiles();
+    final sorted = await Core.importSorting();
     if (!mounted) return;
     setState(() {
+      sorting = sorted.ok ? sorted.body : const {};
       found = answer.body;
       chosen
         ..clear()
@@ -109,6 +129,17 @@ class _BrowserImportDialogState extends State<BrowserImportDialog> {
   /// What the imports so far came to, added up.
   int added = 0, toCheck = 0, alreadyThere = 0, empty = 0, unreadable = 0;
   final checkFolders = <String>{};
+
+  /// A sorted import's counts besides: to Work and to the personal
+  /// account, and what wasn't imported, and why.
+  int toWork = 0, differ = 0, toPersonal = 0, notImported = 0, skipped = 0;
+  int weak = 0, reused = 0;
+  String? personalEmail;
+
+  /// The review: each row nothing said was work or personal, and where
+  /// it goes now ("work", "personal", or "skip").
+  List<Map<String, dynamic>> review = const [];
+  List<String> answers = const [];
 
   /// Each profile read, with how many it had; each that goes to its
   /// browser's own Export, with why.
@@ -144,6 +175,7 @@ class _BrowserImportDialogState extends State<BrowserImportDialog> {
       stage = _Stage.importing;
       error = null;
     });
+    if (sorts) return sortThenReview(ids, passwords ?? const {});
     final answer = await whileBusy(
       () => Core.browserImport(ids, passwords ?? const {}),
     );
@@ -155,7 +187,72 @@ class _BrowserImportDialogState extends State<BrowserImportDialog> {
       });
       return;
     }
+    await afterImport(answer.body);
+  }
+
+  /// Reads and sorts, then asks about the logins nothing sorted, if any,
+  /// before anything is saved.
+  Future<void> sortThenReview(
+    List<String> ids,
+    Map<String, String> passwords,
+  ) async {
+    final answer = await whileBusy(
+      () => Core.browserImportSort(ids, passwords),
+    );
+    if (!mounted) return;
+    if (!answer.ok) {
+      setState(() {
+        error = answer.error;
+        stage = waiting.isEmpty ? _Stage.choosing : _Stage.primaryPassword;
+      });
+      return;
+    }
+    final rows = ((answer.body['review'] as List?) ?? const [])
+        .cast<Map<String, dynamic>>();
+    if (rows.isEmpty) return finishSorted(const []);
+    setState(() {
+      review = rows;
+      answers = [for (final r in rows) r['start'] as String? ?? 'skip'];
+      stage = _Stage.review;
+    });
+  }
+
+  /// Saves what was sorted, with the review's answers.
+  Future<void> finishSorted(List<String?> chosen) async {
+    setState(() {
+      stage = _Stage.importing;
+      error = null;
+    });
+    final answer = await whileBusy(() => Core.browserImportFinish(chosen));
+    if (!mounted) return;
+    if (!answer.ok) {
+      setState(() {
+        error = answer.error;
+        stage = waiting.isEmpty ? _Stage.choosing : _Stage.primaryPassword;
+      });
+      return;
+    }
     final body = answer.body;
+    int count(String key) => (body[key] as num?)?.toInt() ?? 0;
+    toWork += count('toWork');
+    differ += count('differ');
+    toPersonal += count('toPersonal');
+    notImported += count('notImported');
+    skipped += count('skipped');
+    weak += count('weak');
+    reused += count('reused');
+    personalEmail = body['personalEmail'] as String? ?? personalEmail;
+    // "Check these" in the personal account; the rest as a plain import.
+    await afterImport({
+      ...body,
+      'added': count('toPersonal') + count('toWork'),
+      'toCheck': count('toCheck'),
+    });
+  }
+
+  /// What an import came to, added up, and each profile read has its own
+  /// password saving turned off.
+  Future<void> afterImport(Map<String, dynamic> body) async {
     int count(String key) => (body[key] as num?)?.toInt() ?? 0;
     added += count('added');
     toCheck += count('toCheck');
@@ -223,6 +320,7 @@ class _BrowserImportDialogState extends State<BrowserImportDialog> {
             padding: const EdgeInsets.fromLTRB(24, 22, 24, 0),
             child: Text(switch (stage) {
               _Stage.primaryPassword => 'Firefox\'s Primary Password',
+              _Stage.review => 'Work or personal?',
               // "Imported" only once something was; else the summary says why not.
               _Stage.done when added > 0 => 'Imported from your browsers',
               _ => 'Import from your browsers',
@@ -238,6 +336,7 @@ class _BrowserImportDialogState extends State<BrowserImportDialog> {
                   child: Center(child: CircularProgressIndicator()),
                 ),
                 _Stage.primaryPassword => primaryPassword(context),
+                _Stage.review => reviewRows(context),
                 _Stage.done => summary(context),
               },
             ),
@@ -262,13 +361,18 @@ class _BrowserImportDialogState extends State<BrowserImportDialog> {
     ),
   );
 
+  /// Import is offered: Personal takes it, or it sorts, with the person's
+  /// own folder made.
+  bool get mayImport =>
+      sorts ? sorting['ownFolder'] == true : found['keepsItemsOut'] == null;
+
   List<Widget> actions(BuildContext context) => switch (stage) {
     _Stage.choosing => [
       TextButton(
         onPressed: () => Navigator.pop(context),
-        child: Text(found['keepsItemsOut'] != null ? 'Close' : 'Not now'),
+        child: Text(mayImport ? 'Not now' : 'Close'),
       ),
-      if (found['keepsItemsOut'] == null && profiles.isNotEmpty) ...[
+      if (mayImport && profiles.isNotEmpty) ...[
         const SizedBox(width: 8),
         FilledButton(
           onPressed: chosen.isEmpty ? null : () => import(chosen.toList()),
@@ -277,6 +381,23 @@ class _BrowserImportDialogState extends State<BrowserImportDialog> {
       ],
     ],
     _Stage.finding || _Stage.importing => const [],
+    _Stage.review => [
+      TextButton(
+        onPressed: () {
+          Core.browserImportCancel();
+          setState(() {
+            review = const [];
+            stage = _Stage.choosing;
+          });
+        },
+        child: const Text('Cancel'),
+      ),
+      const SizedBox(width: 8),
+      FilledButton(
+        onPressed: () => finishSorted(List<String?>.of(answers)),
+        child: const Text('Import'),
+      ),
+    ],
     _Stage.primaryPassword => [
       TextButton(
         onPressed: () {
@@ -312,9 +433,12 @@ class _BrowserImportDialogState extends State<BrowserImportDialog> {
     if (found['ok'] == false) {
       return Text(found['error'] as String? ?? 'Something went wrong.');
     }
-    if (found['keepsItemsOut'] case final String org) {
+    if (sorts && sorting['ownFolder'] != true) {
+      return Text(ownFolderNotReady(organization), style: muted);
+    }
+    if (found['keepsItemsOut'] case final String org when !sorts) {
       return Text(
-        '$org keeps items out of Personal, so PassBundle can\'t import your browsers\' passwords there. Ask an admin for a shared folder you can add to, then export from your browser and choose Import to bring that file into the shared folder.',
+        '$org keeps items out of Personal, so PassBundle can\'t import your browsers\' passwords there.',
         style: muted,
       );
     }
@@ -359,6 +483,61 @@ class _BrowserImportDialogState extends State<BrowserImportDialog> {
             child: Text(
               'After importing, PassBundle turns off password saving in the profiles it imported from. Where that could reach your other computers, it leaves saving as it is and tells you what to do. The passwords they saved stay where they are.',
               style: muted.copyWith(fontSize: 13),
+            ),
+          ),
+        if (sorts && personal != null && !personalHere)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(4, 12, 4, 0),
+            child: Text(
+              'Unlock ${personal!['email']} to bring your personal logins in too.',
+              key: const ValueKey('unlock personal'),
+              style: muted.copyWith(fontSize: 13),
+            ),
+          ),
+      ],
+    );
+  }
+
+  /// The review: each login nothing said was work or personal, pre-sorted,
+  /// with Work, Personal (when there's a personal account to put it in),
+  /// and Skip, and one Import for all of them.
+  Widget reviewRows(BuildContext context) {
+    final muted = TextStyle(color: context.colors.muted, height: 1.35);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          'PassBundle couldn\'t tell where these go. Check each one, then choose Import.',
+          style: muted,
+        ),
+        const SizedBox(height: 12),
+        for (var i = 0; i < review.length; i++)
+          Padding(
+            key: ValueKey('review ${review[i]['site']} ${review[i]['username']}'),
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(review[i]['site'] as String? ?? ''),
+                Text(review[i]['username'] as String? ?? '', style: muted),
+                const SizedBox(height: 6),
+                SegmentedButton<String>(
+                  showSelectedIcon: false,
+                  segments: [
+                    const ButtonSegment(value: 'work', label: Text('Work')),
+                    if (personalHere)
+                      const ButtonSegment(
+                        value: 'personal',
+                        label: Text('Personal'),
+                      ),
+                    const ButtonSegment(value: 'skip', label: Text('Skip')),
+                  ],
+                  selected: {answers[i]},
+                  onSelectionChanged: (chosen) =>
+                      setState(() => answers[i] = chosen.first),
+                ),
+              ],
             ),
           ),
       ],
@@ -427,11 +606,47 @@ class _BrowserImportDialogState extends State<BrowserImportDialog> {
     );
   }
 
+  /// The browsers read, by the names people call them: "Chrome", or
+  /// "Chrome and Firefox".
+  String get browsersRead {
+    final names = <String>{for (final r in read) browserOf(r)}.toList();
+    if (names.isEmpty) return 'your browser';
+    if (names.length == 1) return names.first;
+    return '${names.sublist(0, names.length - 1).join(', ')} and ${names.last}';
+  }
+
+  /// A sorted import's last screen, in the design's words.
+  List<String> sortedLines() {
+    String plural(int n, String one, String many) => n == 1 ? one : many;
+    return [
+      if (toWork > 0) '$toWork went to My items in $organization.',
+      if (toPersonal > 0)
+        '$toPersonal went to your personal account${personalEmail == null ? '' : ' ($personalEmail)'}.',
+      if (notImported > 0)
+        '$notImported personal ${plural(notImported, 'login wasn\'t', 'logins weren\'t')} imported. ${plural(notImported, 'It\'s', 'They\'re')} still in $browsersRead, with its password saving off. To bring them in, sign in to your personal account in the PassBundle app or the browser extension and import again.',
+      if (skipped > 0) '$skipped ${plural(skipped, 'was', 'were')} skipped.',
+      if (differ > 0)
+        '$differ ${plural(differ, 'differs', 'differ')} from a login you already have: compare them in My items.',
+      if (toCheck > 0)
+        '$toCheck ${plural(toCheck, 'has', 'have')} a different password from a login in your personal account, so ${plural(toCheck, 'it\'s', 'they\'re')} in ${checkFolders.map((f) => '"$f"').join(' and ')} there for you to compare.',
+      if (alreadyThere > 0)
+        '$alreadyThere ${plural(alreadyThere, 'was', 'were')} already there.',
+      if (weak > 0 || reused > 0)
+        '$weak ${plural(weak, 'has a weak password', 'have weak passwords')} and $reused ${plural(reused, 'is', 'are')} reused. Health lists them.',
+      if (empty > 0)
+        '$empty saved ${plural(empty, 'sign-in had', 'sign-ins had')} no password, so ${plural(empty, 'it was', 'they were')} skipped.',
+      if (unreadable > 0)
+        '$unreadable couldn\'t be read. Export them from the browser to bring them in.',
+      if (toWork + toPersonal + notImported + skipped + alreadyThere == 0)
+        'Nothing was imported.',
+    ];
+  }
+
   Widget summary(BuildContext context) {
     final muted = TextStyle(color: context.colors.muted, height: 1.35);
     String plural(int n, String one, String many) => n == 1 ? one : many;
     final added = this.added - toCheck;
-    final lines = <String>[
+    final lines = sorts ? sortedLines() : <String>[
       if (added > 0)
         '$added new ${plural(added, 'password is', 'passwords are')} in your vault.'
       else if (toCheck == 0 && alreadyThere > 0)
