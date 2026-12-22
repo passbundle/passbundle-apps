@@ -1272,11 +1272,21 @@ impl App {
     }
 
     fn agent(&self) -> Result<Agent> {
+        self.agent_target()?.connect()
+    }
+
+    /// Which agent to ask about this account, and its id: the bridge reads
+    /// it here, then talks to the agent without holding the accounts.
+    pub fn agent_target(&self) -> Result<agent::Target> {
         let (address, program) = match &self.agent {
             Some(found) => found.clone(),
             None => Agent::installed()?,
         };
-        Agent::connect(&address, &program, &self.user_id()?)
+        Ok(agent::Target {
+            address,
+            program,
+            user_id: self.user_id()?,
+        })
     }
 
     /// Whether this account can unlock with Windows Hello or Touch ID here
@@ -1288,11 +1298,22 @@ impl App {
     /// Turns it on, while unlocked: the agent asks, then keeps the user key
     /// sealed (the same enrollment as the extension's). Returns whether the person agreed.
     pub fn enroll_biometric(&self) -> Result<bool> {
+        let (target, key, email) = self.biometric_enrollment()?;
+        target.connect()?.enroll(&key, &email)
+    }
+
+    /// What turning it on gives the agent: where it is, the user key, and
+    /// the email its prompt names. Refused while locked, or opened with a PIN.
+    pub fn biometric_enrollment(&self) -> Result<(agent::Target, SymmetricKey, String)> {
         let vault = self.vault.as_ref().ok_or(Error::SignedOut)?;
         if self.opened_with_pin {
             return Err(BIOMETRICS_AFTER_PIN);
         }
-        self.agent()?.enroll(vault.user_key(), &vault.email)
+        Ok((
+            self.agent_target()?,
+            vault.user_key().clone(),
+            vault.email.clone(),
+        ))
     }
 
     /// Unlocks the kept vault with the user key the agent returns. False if
@@ -1335,21 +1356,31 @@ impl App {
     /// iOS the Keychain item, and in the Mac app the user key sealed to the
     /// Secure Enclave (its Swift): this account's, by its id on this device.
     pub fn remove_biometric(&self) -> Result<()> {
+        match self.biometric_removal()? {
+            Some(target) => target.connect()?.remove(),
+            None => Ok(()),
+        }
+    }
+
+    /// Turns it off where the device itself keeps it (a phone, or the Mac
+    /// app's Swift), or says which agent to tell, for the bridge to tell
+    /// without holding the accounts.
+    pub fn biometric_removal(&self) -> Result<Option<agent::Target>> {
         #[cfg(target_os = "android")]
         {
             crate::android::remove_biometric(&self.id);
-            Ok(())
+            Ok(None)
         }
         #[cfg(all(any(target_os = "ios", target_os = "macos"), feature = "ffi"))]
         {
             crate::ffi::remove_biometric(&self.id);
-            Ok(())
+            Ok(None)
         }
         #[cfg(not(any(
             target_os = "android",
             all(any(target_os = "ios", target_os = "macos"), feature = "ffi")
         )))]
-        self.agent()?.remove()
+        self.agent_target().map(Some)
     }
 
     /// Brings the vault up to date from the server and keeps the new sync.
@@ -2025,8 +2056,7 @@ impl App {
     /// `confirm_approval_with_key`. False if the person cancelled. A key that
     /// no longer opens the vault turns that unlock off, as unlocking does.
     pub fn confirm_approval_with_biometric(&mut self) -> Result<bool> {
-        self.confirmed = None;
-        let mut agent = self.agent()?;
+        let mut agent = self.biometric_approval_target()?.connect()?;
         let Some(key) = agent.unlock_to_approve()? else {
             return Ok(false);
         };
@@ -2037,6 +2067,14 @@ impl App {
             }
             other => other.map(|()| true),
         }
+    }
+
+    /// Forgets any earlier confirmation, and says which agent asks for this
+    /// one (`confirm_approval_with_biometric`, which the bridge does in
+    /// parts, without holding the accounts while the agent asks).
+    pub fn biometric_approval_target(&mut self) -> Result<agent::Target> {
+        self.confirmed = None;
+        self.agent_target()
     }
 
     /// Sign-in requests waiting for this account's answer, newest first,

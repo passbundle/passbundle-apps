@@ -247,6 +247,7 @@ mod unix {
 #[cfg(windows)]
 mod windows {
     use std::{
+        cell::Cell,
         ffi::OsStr,
         fs::File,
         io,
@@ -254,13 +255,14 @@ mod windows {
         path::Path,
         ptr,
         sync::Mutex,
+        time::Duration,
     };
 
     use windows_sys::Win32::{
         Foundation::{
             CloseHandle, DuplicateHandle, GetLastError, LocalFree, DUPLICATE_SAME_ACCESS,
             ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED,
-            GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
+            GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT,
         },
         Security::{
             Authorization::{
@@ -281,7 +283,7 @@ mod windows {
                 PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
             },
             Threading::{CreateEventW, GetCurrentProcess, OpenProcessToken},
-            IO::{GetOverlappedResult, OVERLAPPED},
+            IO::{CancelIoEx, GetOverlappedResult, GetOverlappedResultEx, OVERLAPPED},
         },
     };
 
@@ -396,7 +398,10 @@ mod windows {
                 )
             };
             if handle != INVALID_HANDLE_VALUE {
-                return Ok(ClientStream(handle));
+                return Ok(ClientStream {
+                    handle,
+                    read_timeout: Cell::new(INFINITE),
+                });
             }
             let error = io::Error::last_os_error();
             if error.raw_os_error() != Some(ERROR_PIPE_BUSY as i32) {
@@ -434,7 +439,14 @@ mod windows {
     /// from two threads, and Windows runs blocking I/O on one pipe handle one
     /// operation at a time, so a pending read would hold up every write. With
     /// overlapped I/O each thread has its own operation.
-    pub struct ClientStream(HANDLE);
+    pub struct ClientStream {
+        handle: HANDLE,
+        /// How long a read waits, in milliseconds (`set_read_timeout`).
+        read_timeout: Cell<u32>,
+    }
+
+    /// Windows' "wait forever".
+    const INFINITE: u32 = u32::MAX;
 
     unsafe impl Send for ClientStream {}
 
@@ -443,7 +455,7 @@ mod windows {
         /// to the front.
         pub fn server_process_id(&self) -> Option<u32> {
             let mut pid = 0u32;
-            (unsafe { GetNamedPipeServerProcessId(self.0, &mut pid) } != 0).then_some(pid)
+            (unsafe { GetNamedPipeServerProcessId(self.handle, &mut pid) } != 0).then_some(pid)
         }
 
         pub fn try_clone(&self) -> io::Result<Self> {
@@ -452,7 +464,7 @@ mod windows {
             let ok = unsafe {
                 DuplicateHandle(
                     process,
-                    self.0,
+                    self.handle,
                     process,
                     &mut copy,
                     0,
@@ -463,11 +475,37 @@ mod windows {
             if ok == 0 {
                 return Err(io::Error::last_os_error());
             }
-            Ok(Self(copy))
+            Ok(Self {
+                handle: copy,
+                read_timeout: Cell::new(self.read_timeout.get()),
+            })
         }
 
-        /// Starts one overlapped operation and waits for it on its own event.
-        fn wait(&self, start: impl FnOnce(*mut OVERLAPPED) -> i32) -> io::Result<usize> {
+        /// How long a read waits before it fails with `TimedOut`, as
+        /// `UnixStream::set_read_timeout`; None waits as long as it takes.
+        pub fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+            let ms = match timeout {
+                None => INFINITE,
+                Some(t) if t.is_zero() => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "a zero timeout",
+                    ))
+                }
+                Some(t) => u32::try_from(t.as_millis()).unwrap_or(INFINITE - 1).max(1),
+            };
+            self.read_timeout.set(ms);
+            Ok(())
+        }
+
+        /// Starts one overlapped operation and waits for it on its own event,
+        /// up to `limit` milliseconds. One that takes longer is cancelled,
+        /// and waited for until Windows lets go of its buffer.
+        fn wait(
+            &self,
+            limit: u32,
+            start: impl FnOnce(*mut OVERLAPPED) -> i32,
+        ) -> io::Result<usize> {
             let event = unsafe { CreateEventW(ptr::null(), 1, 0, ptr::null()) };
             if event.is_null() {
                 return Err(io::Error::last_os_error());
@@ -480,10 +518,23 @@ mod windows {
                 Err(io::Error::last_os_error())
             } else {
                 let mut done = 0u32;
-                if unsafe { GetOverlappedResult(self.0, &overlapped, &mut done, 1) } == 0 {
-                    Err(io::Error::last_os_error())
-                } else {
+                if unsafe { GetOverlappedResultEx(self.handle, &overlapped, &mut done, limit, 0) }
+                    != 0
+                {
                     Ok(done as usize)
+                } else if unsafe { GetLastError() } == WAIT_TIMEOUT {
+                    unsafe { CancelIoEx(self.handle, &overlapped) };
+                    // It may have finished just before the cancel: keep what it did.
+                    if unsafe { GetOverlappedResult(self.handle, &overlapped, &mut done, 1) } != 0 {
+                        Ok(done as usize)
+                    } else {
+                        Err(io::Error::new(
+                            io::ErrorKind::TimedOut,
+                            "the other end didn't answer in time",
+                        ))
+                    }
+                } else {
+                    Err(io::Error::last_os_error())
                 }
             };
             unsafe { CloseHandle(event) };
@@ -494,9 +545,9 @@ mod windows {
     impl io::Read for ClientStream {
         fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
             let length = buffer.len().min(u32::MAX as usize) as u32;
-            let result = self.wait(|overlapped| unsafe {
+            let result = self.wait(self.read_timeout.get(), |overlapped| unsafe {
                 ReadFile(
-                    self.0,
+                    self.handle,
                     buffer.as_mut_ptr(),
                     length,
                     ptr::null_mut(),
@@ -514,8 +565,14 @@ mod windows {
     impl io::Write for ClientStream {
         fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
             let length = buffer.len().min(u32::MAX as usize) as u32;
-            self.wait(|overlapped| unsafe {
-                WriteFile(self.0, buffer.as_ptr(), length, ptr::null_mut(), overlapped)
+            self.wait(INFINITE, |overlapped| unsafe {
+                WriteFile(
+                    self.handle,
+                    buffer.as_ptr(),
+                    length,
+                    ptr::null_mut(),
+                    overlapped,
+                )
             })
         }
 
@@ -526,7 +583,7 @@ mod windows {
 
     impl Drop for ClientStream {
         fn drop(&mut self) {
-            unsafe { CloseHandle(self.0) };
+            unsafe { CloseHandle(self.handle) };
         }
     }
 
@@ -709,6 +766,47 @@ mod tests {
         let mut client = connect(&address).unwrap();
         write_frame(&mut client, b"hello").unwrap();
         assert_eq!(read_frame(&mut client).unwrap().unwrap(), b"echo: hello");
+        server.join().unwrap();
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn a_client_stops_waiting_for_an_agent_that_says_nothing() {
+        let base = if cfg!(unix) {
+            PathBuf::from("/tmp")
+        } else {
+            std::env::temp_dir()
+        };
+        let home = base.join(format!("pb-ipc-quiet-{}", std::process::id()));
+        let address = address_for(home.as_os_str(), "PassBundle", "passbundle.com");
+        let listener = Listener::bind(&address).unwrap();
+        let (done, finished) = std::sync::mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            // Reads the frame, answers nothing, and keeps the connection open.
+            let mut stream = listener.accept().unwrap();
+            read_frame(&mut stream).unwrap().unwrap();
+            let _ = finished.recv_timeout(std::time::Duration::from_secs(20));
+            write_frame(&mut stream, b"late").unwrap();
+        });
+        let mut client = connect(&address).unwrap();
+        client
+            .set_read_timeout(Some(std::time::Duration::from_millis(300)))
+            .unwrap();
+        write_frame(&mut client, b"hello").unwrap();
+        let started = std::time::Instant::now();
+        let error = read_frame(&mut client).unwrap_err();
+        assert!(
+            matches!(
+                error.kind(),
+                io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+            ),
+            "{error:?}"
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        // Without a limit it waits, and gets what comes.
+        client.set_read_timeout(None).unwrap();
+        done.send(()).unwrap();
+        assert_eq!(read_frame(&mut client).unwrap().unwrap(), b"late");
         server.join().unwrap();
         let _ = std::fs::remove_dir_all(home);
     }

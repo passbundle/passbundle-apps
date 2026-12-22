@@ -302,12 +302,12 @@ impl HybridKey {
         if enc.len() != ENC_LEN || enc[ML_KEM_CIPHERTEXT_LEN] != 0x04 {
             return Err(DOESNT_OPEN);
         }
-        let ss_pq = secret32(
-            &self
-                .pq
-                .decapsulate_slice(&enc[..ML_KEM_CIPHERTEXT_LEN])
-                .map_err(|_| DOESNT_OPEN)?,
-        );
+        let mut decapsulated = self
+            .pq
+            .decapsulate_slice(&enc[..ML_KEM_CIPHERTEXT_LEN])
+            .map_err(|_| DOESNT_OPEN)?;
+        let ss_pq = secret32(&decapsulated);
+        decapsulated[..].zeroize();
         let ct_t = &enc[ML_KEM_CIPHERTEXT_LEN..];
         let point = p384::PublicKey::from_sec1_bytes(ct_t).map_err(|_| DOESNT_OPEN)?;
         let ss_t = p384::ecdh::diffie_hellman(self.t.to_nonzero_scalar(), point.as_affine());
@@ -450,9 +450,11 @@ fn encapsulation_keys(kem_public: &[u8]) -> Result<(EncapsulationKey, p384::Publ
 /// official vectors'.
 fn encapsulate(kem_public: &[u8], randomness: &[u8; 80]) -> Result<(Vec<u8>, Zeroizing<[u8; 32]>)> {
     let (pq, t) = encapsulation_keys(kem_public)?;
-    let m: ml_kem::B32 = Array::try_from(&randomness[..32]).expect("32 bytes");
-    let (ct_pq, ss_pq) = pq.encapsulate_deterministic(&m);
-    let ss_pq = secret32(&ss_pq);
+    let mut m: ml_kem::B32 = Array::try_from(&randomness[..32]).expect("32 bytes");
+    let (ct_pq, mut encapsulated) = pq.encapsulate_deterministic(&m);
+    m[..].zeroize();
+    let ss_pq = secret32(&encapsulated);
+    encapsulated[..].zeroize();
     let ephemeral = p384::SecretKey::from_bytes(p384::FieldBytes::from_slice(&randomness[32..]))
         .map_err(|_| Error::Refused("the random P-384 scalar was out of range; try again"))?;
     let ct_t = ephemeral.public_key().to_encoded_point(false);

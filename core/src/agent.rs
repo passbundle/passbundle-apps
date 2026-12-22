@@ -5,7 +5,7 @@
 //! until it knows it reached the agent installed next to the app.
 
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use passbundle_ipc::{read_frame, write_frame, ClientStream};
@@ -31,6 +31,13 @@ pub enum Status {
 const CALLER: &str = "the PassBundle app";
 /// Both sides drop a message more than 10 seconds from their clock.
 const VALID_MS: i64 = 10_000;
+/// How long the app waits for the agent to set up the channel, or to answer
+/// anything that shows no prompt: an agent that doesn't answer (one from
+/// before piece 9, say) is given up on, never waited on forever.
+const ANSWER_WAIT: Duration = Duration::from_secs(10);
+/// How long it waits for an answer that a prompt comes before: the person
+/// has up to 60 seconds, as the extension gives them.
+const PROMPT_WAIT: Duration = Duration::from_secs(65);
 
 fn now_ms() -> i64 {
     SystemTime::now()
@@ -54,6 +61,22 @@ fn forget_key(message: &mut Value) {
 
 fn open_session(key: &HybridKey, wrapped: &str, user_id: &str) -> Result<SymmetricKey> {
     key.open_key(wrapped, Purpose::AgentSession, &[user_id])
+}
+
+/// Which agent to ask, and for whom: read from the app, then used without
+/// it, so the bridge never holds the accounts while it waits on the agent
+/// (ffi.rs, `gathered_then`).
+#[derive(Clone, Debug)]
+pub struct Target {
+    pub address: PathBuf,
+    pub program: PathBuf,
+    pub user_id: String,
+}
+
+impl Target {
+    pub fn connect(&self) -> Result<Agent> {
+        Agent::connect(&self.address, &self.program, &self.user_id)
+    }
 }
 
 pub struct Agent {
@@ -94,6 +117,15 @@ impl Agent {
     /// Connects to the agent at `address`, which must be the program at
     /// `expected`, and sets up the encrypted channel for `user_id`.
     pub fn connect(address: &Path, expected: &Path, user_id: &str) -> Result<Agent> {
+        Agent::connect_within(address, expected, user_id, ANSWER_WAIT)
+    }
+
+    fn connect_within(
+        address: &Path,
+        expected: &Path,
+        user_id: &str,
+        wait: Duration,
+    ) -> Result<Agent> {
         if user_id.is_empty() {
             return Err(Error::Refused("the agent needs a user id"));
         }
@@ -103,6 +135,7 @@ impl Agent {
                 "the program there isn't PassBundle's desktop agent",
             ));
         }
+        stream.set_read_timeout(Some(wait)).map_err(lost)?;
         let hello = json!({ "keykeeper.host": { "browser": CALLER } });
         write_frame(&mut stream, hello.to_string().as_bytes()).map_err(lost)?;
 
@@ -115,6 +148,7 @@ impl Agent {
                 "command": "setupEncryption",
                 "publicKey": key.public_key_base64(),
                 "userId": user_id,
+                "messageId": 0,
                 "timestamp": now_ms(),
             },
         });
@@ -128,9 +162,13 @@ impl Agent {
             if reply["appId"] != app_id.as_str() || reply["command"] != "setupEncryption" {
                 continue;
             }
-            let wrapped = reply["sharedSecret"]
-                .as_str()
-                .ok_or(Error::Damaged("the agent's session key"))?;
+            // An agent that turns the setup down says so (its clock is far
+            // from this one, say), and the app stops at once.
+            let Some(wrapped) = reply["sharedSecret"].as_str() else {
+                return Err(Error::Refused(
+                    "the desktop agent turned down the encrypted session; quit PassBundle and open it again",
+                ));
+            };
             break open_session(&key, wrapped, user_id)?;
         };
         Ok(Agent {
@@ -142,8 +180,10 @@ impl Agent {
         })
     }
 
-    /// One command over the channel, and the agent's answer to it.
-    fn call(&mut self, command: &str, extra: Value) -> Result<Value> {
+    /// One command over the channel, and the agent's answer to it, waited
+    /// for up to `wait`.
+    fn call(&mut self, command: &str, extra: Value, wait: Duration) -> Result<Value> {
+        self.stream.set_read_timeout(Some(wait)).map_err(lost)?;
         self.next_message += 1;
         let id = self.next_message;
         let mut message = json!({ "command": command, "messageId": id, "userId": self.user_id, "timestamp": now_ms() });
@@ -172,13 +212,15 @@ impl Agent {
             let enc = outer["message"]["encryptedString"]
                 .as_str()
                 .ok_or(Error::Damaged("an answer from the agent"))?;
-            let text = EncString::parse(enc)?.decrypt_string(&self.session)?;
-            let inner: Value = serde_json::from_str(&text)
+            // An answer can carry the user key: every copy is wiped.
+            let text = Zeroizing::new(EncString::parse(enc)?.decrypt_string(&self.session)?);
+            let mut inner: Value = serde_json::from_str(&text)
                 .map_err(|_| Error::Damaged("an answer from the agent"))?;
             let fresh = inner["timestamp"]
                 .as_i64()
                 .is_some_and(|t| (now_ms() - t).abs() <= VALID_MS);
             if inner["messageId"] != id || !fresh {
+                forget_key(&mut inner);
                 return Err(Error::Refused(
                     "an answer from the agent was stale or for another request",
                 ));
@@ -188,7 +230,7 @@ impl Agent {
     }
 
     pub fn status(&mut self) -> Result<Status> {
-        let reply = self.call("getBiometricsStatusForUser", json!({}))?;
+        let reply = self.call("getBiometricsStatusForUser", json!({}), ANSWER_WAIT)?;
         Ok(match reply["response"].as_i64() {
             Some(0) => Status::SetUp,
             // Not turned on for this account (upstream's "not enabled in the connected desktop app").
@@ -202,7 +244,7 @@ impl Agent {
     pub fn enroll(&mut self, user_key: &SymmetricKey, email: &str) -> Result<bool> {
         let key_b64 = Zeroizing::new(STANDARD.encode(&*user_key.to_bytes()));
         let mut extra = json!({ "userKeyB64": key_b64.as_str(), "email": email });
-        let reply = self.call("keykeeper.biometric.enroll", extra.clone());
+        let reply = self.call("keykeeper.biometric.enroll", extra.clone(), PROMPT_WAIT);
         forget_key(&mut extra);
         Ok(reply?["response"] == true)
     }
@@ -221,20 +263,19 @@ impl Agent {
     }
 
     fn key_after(&mut self, command: &str) -> Result<Option<SymmetricKey>> {
-        let mut reply = self.call(command, json!({}))?;
+        let mut reply = self.call(command, json!({}), PROMPT_WAIT)?;
         let key = match (reply["response"] == true, reply["userKeyB64"].as_str()) {
-            (true, Some(b64)) => {
-                let bytes = Zeroizing::new(
-                    STANDARD
-                        .decode(b64)
-                        .map_err(|_| Error::Damaged("the key from the agent"))?,
-                );
-                Some(SymmetricKey::from_bytes(&bytes)?)
-            }
-            _ => None,
+            (true, Some(b64)) => STANDARD
+                .decode(b64)
+                .map(Zeroizing::new)
+                .map_err(|_| Error::Damaged("the key from the agent"))
+                .and_then(|bytes| SymmetricKey::from_bytes(&bytes))
+                .map(Some),
+            _ => Ok(None),
         };
+        // Wiped whether or not the key was one.
         forget_key(&mut reply);
-        Ok(key)
+        key
     }
 
     /// How many of this account's items expire soon and how many have
@@ -243,21 +284,18 @@ impl Agent {
     /// Answers the words the tray now shows, if any.
     pub fn reminders(&mut self, counts: crate::expiration::Counts) -> Result<Option<String>> {
         // An older agent doesn't know the command and never answers: don't
-        // wait on it for long (where the socket can say so).
-        #[cfg(unix)]
-        let _ = self
-            .stream
-            .set_read_timeout(Some(std::time::Duration::from_secs(10)));
+        // wait on it for long.
         let reply = self.call(
             "keykeeper.reminders",
             json!({ "soon": counts.soon, "expired": counts.expired }),
+            ANSWER_WAIT,
         )?;
         Ok(reply["shown"].as_str().map(str::to_owned))
     }
 
     /// Turns it off for this account (for the extension too: it's one enrollment).
     pub fn remove(&mut self) -> Result<()> {
-        self.call("keykeeper.biometric.remove", json!({}))
+        self.call("keykeeper.biometric.remove", json!({}), ANSWER_WAIT)
             .map(|_| ())
     }
 }
@@ -265,6 +303,72 @@ impl Agent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stand-in agent in this test program on a private socket: it reads
+    /// the hello and the setup, then does what `answer` says with the setup.
+    fn stand_in(
+        name: &str,
+        answer: impl FnOnce(&Value) -> Option<Value> + Send + 'static,
+    ) -> (PathBuf, std::thread::JoinHandle<()>) {
+        let base = if cfg!(unix) {
+            PathBuf::from("/tmp")
+        } else {
+            std::env::temp_dir()
+        };
+        let home = base.join(format!("pb-{name}-{}", uuid::Uuid::new_v4().simple()));
+        let address =
+            passbundle_ipc::address_for(home.as_os_str(), crate::brand::NAME, crate::brand::DOMAIN);
+        let listener = passbundle_ipc::Listener::bind(&address).unwrap();
+        let agent = std::thread::spawn(move || {
+            let mut stream = listener.accept().unwrap();
+            let _hello = read_frame(&mut stream).unwrap().unwrap();
+            let setup: Value =
+                serde_json::from_slice(&read_frame(&mut stream).unwrap().unwrap()).unwrap();
+            match answer(&setup) {
+                Some(reply) => write_frame(&mut stream, reply.to_string().as_bytes()).unwrap(),
+                // An agent from before piece 9: it says nothing, and keeps
+                // the connection open until the app hangs up.
+                None => while let Ok(Some(_)) = read_frame(&mut stream) {},
+            }
+            let _ = std::fs::remove_dir_all(home);
+        });
+        (address, agent)
+    }
+
+    #[test]
+    fn an_agent_that_says_nothing_is_given_up_on() {
+        let (address, agent) = stand_in("quiet-agent", |_| None);
+        let this = std::env::current_exe().unwrap();
+        let started = std::time::Instant::now();
+        let error = Agent::connect_within(&address, &this, "ana", Duration::from_millis(500))
+            .err()
+            .expect("no session from an agent that says nothing");
+        assert_eq!(error, Error::AgentStopped);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        agent.join().unwrap();
+    }
+
+    #[test]
+    fn an_agent_that_turns_the_setup_down_is_heard_at_once() {
+        // As the agent answers a setup whose clock is more than 10 seconds
+        // from its own (a computer waking up, say).
+        let (address, agent) = stand_in("refusing-agent", |setup| {
+            Some(json!({
+                "appId": setup["appId"],
+                "command": "setupEncryption",
+                "messageId": setup["message"]["messageId"],
+                "refused": true,
+            }))
+        });
+        let this = std::env::current_exe().unwrap();
+        let started = std::time::Instant::now();
+        let error = Agent::connect_within(&address, &this, "ana", Duration::from_secs(30))
+            .err()
+            .expect("no session from an agent that turned it down");
+        assert!(matches!(error, Error::Refused(_)), "{error:?}");
+        assert!(started.elapsed() < Duration::from_secs(10));
+        agent.join().unwrap();
+    }
 
     /// The fixed agent reply and type 2 messages also checked by Go.
     #[test]
