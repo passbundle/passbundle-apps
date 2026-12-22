@@ -20,7 +20,47 @@ enum Shared {
       ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
     guard let dir = base?.appendingPathComponent("PassBundle", isDirectory: true) else { return nil }
     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    keepOnThisPhone(dir)
     return dir.path
+  }
+
+  /// Keeps the vaults' folder out of iCloud's and a computer's backups, as
+  /// Android's is kept out of its own (DESIGN.md in the meta repo, "On this
+  /// device only", choice 11): a new phone signs in again.
+  ///
+  /// Its files open from the first unlock after the phone starts. That's
+  /// what iOS gives an app's files anyway, said here so it can't be less.
+  /// The classes that also close them each time the phone locks aren't for
+  /// this folder: AutoFill doesn't need them open then, but the app may be
+  /// saving as the phone locks, and the core takes an account whose files it
+  /// can't read for one that's signed out, and removes it (accounts.rs,
+  /// `open`). The vaults in them are encrypted either way.
+  private static func keepOnThisPhone(_ dir: URL) {
+    var dir = dir
+    var values = URLResourceValues()
+    values.isExcludedFromBackup = true
+    try? dir.setResourceValues(values)
+    try? FileManager.default.setAttributes(
+      [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: dir.path)
+  }
+
+  /// A folder for plaintext the app holds for a moment (an export before
+  /// it's handed on, a file picked to import or attach): out of backups, and
+  /// readable only while the phone is unlocked, since nothing reads it while
+  /// it's locked. What's made in it later takes the same.
+  static func scratchFolder(_ dir: URL) throws {
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    var dir = dir
+    var values = URLResourceValues()
+    values.isExcludedFromBackup = true
+    try dir.setResourceValues(values)
+    protect(dir)
+  }
+
+  /// A file moved into a scratch folder keeps what it had; it's given the
+  /// folder's protection.
+  static func protect(_ item: URL) {
+    try? FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: item.path)
   }
 
   static let biometricService = "com.passbundle.app.biometric"

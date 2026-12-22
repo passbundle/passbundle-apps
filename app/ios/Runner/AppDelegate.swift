@@ -271,7 +271,8 @@ import UserNotifications
 
 /// Picking a file to attach to an item (docs/phones.md, "Attachments"):
 /// iOS's own picker copies the file into the app's tmp folder, which only
-/// this app can read, and it's moved into tmp/picked, for the core to read,
+/// this app can read, and it's moved into tmp/picked (`Shared.scratchFolder`),
+/// for the core to read,
 /// encrypt, and send. iOS copies the whole file before the app can see its
 /// size, so one larger than the app attaches is deleted at once. The copies
 /// are deleted once the upload ends, however it ends (`forget`, which
@@ -311,10 +312,11 @@ final class Picker: NSObject, UIDocumentPickerDelegate {
       return finish(["tooLarge": true])
     }
     do {
-      try FileManager.default.createDirectory(at: Picker.folder, withIntermediateDirectories: true)
+      try Shared.scratchFolder(Picker.folder)
       // A name of the app's own, so the file's name never makes the path.
       let copy = Picker.folder.appendingPathComponent(UUID().uuidString)
       try FileManager.default.moveItem(at: url, to: copy)
+      Shared.protect(copy)
       finish(["path": copy.path, "name": name])
     } catch {
       try? FileManager.default.removeItem(at: url)
@@ -347,7 +349,8 @@ final class Picker: NSObject, UIDocumentPickerDelegate {
 
 /// Exporting a file (app/lib/transfer.dart; DESIGN.md in the meta repo,
 /// "Archive, export, and import in the apps"): the core writes the export in
-/// tmp/export, which only this app can read; iOS's document picker copies it
+/// tmp/export, which only this app can read, out of backups and closed while
+/// the phone is locked (`Shared.scratchFolder`); iOS's document picker copies it
 /// where the person chooses, and it's deleted at once, whatever they chose,
 /// and when the app starts if a run that stopped partway left it.
 final class Exporter: NSObject, UIDocumentPickerDelegate {
@@ -363,7 +366,7 @@ final class Exporter: NSObject, UIDocumentPickerDelegate {
   static func folder() -> String? {
     forget()
     do {
-      try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+      try Shared.scratchFolder(directory)
       return directory.path
     } catch {
       return nil

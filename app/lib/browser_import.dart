@@ -408,6 +408,7 @@ class _BrowserImportDialogState extends State<BrowserImportDialog> {
           key: const ValueKey('primary password'),
           controller: primary,
           obscureText: true,
+          enableIMEPersonalizedLearning: false,
           autofocus: true,
           enableSuggestions: false,
           autocorrect: false,

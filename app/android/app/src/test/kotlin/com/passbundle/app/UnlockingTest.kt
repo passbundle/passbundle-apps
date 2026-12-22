@@ -1,6 +1,8 @@
 package com.passbundle.app
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 // What Android's autofill offers and how a locked account unlocks there
@@ -31,6 +33,17 @@ class UnlockingTest {
         assertEquals("That login doesn't fill here.", Unlocking.doesntFill(Kind.CODE))
         assertEquals("That card can't be filled now.", Unlocking.doesntFill(Kind.CARD))
         assertEquals("That identity can't be filled now.", Unlocking.doesntFill(Kind.IDENTITY))
+    }
+
+    @Test fun `a login saved for HTTPS asks before it fills on a page that came without it`() {
+        assertTrue(Unlocking.asksUnsecured("http", savedForHttps = true))
+        assertTrue(Unlocking.asksUnsecured("HTTP", savedForHttps = true))
+        assertFalse(Unlocking.asksUnsecured("https", savedForHttps = true))
+        assertFalse(Unlocking.asksUnsecured("http", savedForHttps = false))
+        // An app's own screen, or a browser that doesn't say.
+        assertFalse(Unlocking.asksUnsecured(null, savedForHttps = true))
+        assertTrue(Unlocking.unsecured("example.com").startsWith("example.com opened over HTTP"))
+        assertTrue(Unlocking.unsecured(null).startsWith("This page opened over HTTP"))
     }
 
     @Test fun `each kind of fill has the name FillActivity hears`() {

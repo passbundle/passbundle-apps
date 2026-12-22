@@ -24,15 +24,18 @@ open class SignInActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val domain = claimsDomain
-        val username =
-            // Says it's the website on the field itself, which Android always
-            // puts in what autofill sees.
+        // Each field says it's the website itself, as all of a page's fields
+        // are its site's, and Android always puts a field in what autofill
+        // sees (a layout around them may be left out).
+        fun field() =
             object : EditText(this) {
                 override fun onProvideAutofillStructure(structure: ViewStructure, flags: Int) {
                     super.onProvideAutofillStructure(structure, flags)
                     domain?.let { structure.setWebDomain(it) }
                 }
-            }.apply {
+            }
+        val username =
+            field().apply {
                 id = R.id.username
                 hint = "Username"
                 setAutofillHints(View.AUTOFILL_HINT_USERNAME)
@@ -40,7 +43,7 @@ open class SignInActivity : Activity() {
                 isCursorVisible = false
             }
         val password =
-            EditText(this).apply {
+            field().apply {
                 id = R.id.password
                 hint = "Password"
                 inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
@@ -76,9 +79,9 @@ open class SignInActivity : Activity() {
 
 /**
  * The same form, on a screen that tells Android's autofill it's a bank's
- * website, as any app can. PassBundle mustn't offer that website's logins
- * here until the person trusts this app as a browser (it opens web links, so
- * it's offered).
+ * website, as any app can: both fields say so, as a page's do. PassBundle
+ * mustn't offer that website's logins here until the person trusts this app
+ * as a browser (it opens web links, so it's offered).
  */
 class ClaimsWebsiteActivity : SignInActivity() {
     override val claimsDomain = "bank.example.test"

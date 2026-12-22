@@ -211,6 +211,9 @@ fn a_shared_login_that_hides_its_password_puts_it_only_into_a_password_field() {
     // the password field, never the text field its other rule names.
     let plan = app.fill_plan(SHARED, &bank_page()).unwrap();
     assert_eq!(plan.fills, [password_into(1), customer_id()]);
+    // Android asks this of the password where no rule fills it, too.
+    assert!(app.hides(SHARED, "password") && !app.hides(SHARED, "username"));
+    assert!(!app.hides(BANK, "password"));
     // Someone who can see it gets it where the rule says.
     let plan = app.fill_plan(BANK, &bank_page()).unwrap();
     assert_eq!(
