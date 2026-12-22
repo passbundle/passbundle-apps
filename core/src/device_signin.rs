@@ -4,32 +4,34 @@
 //! before, the person picks "Sign in with a device" instead of typing the
 //! master password, and approves it from another of their devices.
 //!
-//! The protocol is upstream's, from its GPL clients, as the approving side
-//! (device_approval.rs) has it: this device makes an RSA-2048 key pair and an
-//! access code and sends the public key to the server; the approving device
-//! wraps the user key to it (RSA-OAEP, SHA-1); this device opens the wrap with
-//! its private key, and signs in with the password grant, the access code as
-//! the password. Both devices show the same fingerprint phrase, so the person
-//! can tell the approving device has this device's key, not one the server
-//! swapped in.
+//! The protocol is upstream's, from its GPL clients, with PassBundle's keys,
+//! as the approving side (device_approval.rs) has it (DESIGN.md in the meta
+//! repo, "Quantum-safe requests"): this device makes a hybrid key pair
+//! (MLKEM1024-P384) for the one request and an access code, and sends the
+//! public key to the server; the approving device wraps the user key to it
+//! with the hybrid wrap, purpose 4, bound to the request's id and the
+//! account's email; this device opens the wrap with its own key, and signs in
+//! with the password grant, the access code as the password. Both devices
+//! show the same fingerprint phrase, so the person can tell the approving
+//! device has this device's key, not one the server swapped in.
 //!
-//! The private key and the access code live here, in memory only, for as
-//! long as the request does: whatever ends it (signing in, a denial, the 15
+//! The key pair and the access code live here, in memory only, for as long
+//! as the request does: whatever ends it (signing in, a denial, the 15
 //! minutes, a key that doesn't work, a new request, giving up, locking) drops
-//! them, and the private key's numbers are zeroed as it's dropped (the `rsa`
-//! crate's key zeroes itself). The screens get the phrase, how long is left,
-//! and how it stands, never the key or the code.
+//! them, and the key is zeroed as it's dropped (its seed is `Zeroizing`, and
+//! `ml-kem`'s and `p384`'s keys zero themselves). The screens get the phrase,
+//! how long is left, and how it stands, never the key or the code.
 
 use std::time::{Duration, Instant, SystemTime};
 
-use base64::{engine::general_purpose::STANDARD, Engine};
 use rand::{rngs::OsRng, Rng};
 use serde_json::Value;
 use zeroize::Zeroizing;
 
 use crate::crypto::{EncString, PrivateKey, SymmetricKey};
-use crate::device_approval::{fingerprint_phrase, LIFETIME_SECONDS};
+use crate::device_approval::{context, fingerprint_phrase, LIFETIME_SECONDS};
 use crate::error::{Error, Result};
+use crate::hybrid::{HybridKey, Purpose};
 use crate::kdf::normalize_email;
 use crate::server::Server;
 
@@ -64,9 +66,10 @@ pub(crate) const NOT_KNOWN_HERE: Error = Error::Refused(
     "sign in with a device works on a device that has signed in to this account before. Use your master password this time",
 );
 
-/// An approval whose key doesn't work here: not a type 4 string, one that
-/// doesn't open with this request's private key, one that isn't 64 bytes,
-/// or a user key that doesn't open the account's private key.
+/// An approval whose key doesn't work here: not the hybrid wrap (a type 4
+/// string included), one that doesn't open with this request's key as a
+/// sign-in approval for this request and email, or a user key that doesn't
+/// open the account's private key.
 pub(crate) const BAD_KEY: Error = Error::Refused(
     "the approval didn't carry a key that opens your vault. Send a new request, or use your master password",
 );
@@ -130,19 +133,25 @@ pub fn access_code() -> Zeroizing<String> {
     code
 }
 
-/// The user key from an approval's key (`key`, as the server sends it): a
-/// type 4 string (RSA-OAEP with SHA-1), opened with this request's private
-/// key, of 64 bytes. Anything else is `BAD_KEY`.
-pub fn open_approval(private_key: &PrivateKey, key: &str) -> Result<SymmetricKey> {
-    let wrapped = EncString::parse(key).map_err(|_| BAD_KEY)?;
-    if !matches!(wrapped, EncString::Rsa { sha256: false, .. }) {
-        return Err(BAD_KEY);
-    }
-    let opened = private_key.decrypt(&wrapped).map_err(|_| BAD_KEY)?;
-    if opened.len() != 64 {
-        return Err(BAD_KEY);
-    }
-    SymmetricKey::from_bytes(&opened).map_err(|_| BAD_KEY)
+/// The user key from an approval's key (`key`, as the server sends it): the
+/// hybrid wrap, opened with this request's key (whose public key it makes
+/// from its own seed, never one it was told) as purpose 4, for this
+/// request's id and the email it asked with (hybrid.rs refuses anything
+/// else before decapsulating, in DESIGN.md's order), of 64 bytes. Anything
+/// else, an RSA wrap included, is `BAD_KEY`.
+pub fn open_approval(
+    key: &HybridKey,
+    request_id: &str,
+    email: &str,
+    wrapped: &str,
+) -> Result<SymmetricKey> {
+    let [id, email] = context(request_id, email);
+    key.open_key(
+        wrapped,
+        Purpose::SignInApproval,
+        &[id.as_str(), email.as_str()],
+    )
+    .map_err(|_| BAD_KEY)
 }
 
 /// Whether a user key is the account's: it opens the account's private key
@@ -195,12 +204,12 @@ pub(crate) enum Next {
     Approved(SymmetricKey),
 }
 
-/// A request this device sent and is waiting on: its private key and access
+/// A request this device sent and is waiting on: its key pair and access
 /// code, in memory only (see the module's notes).
 pub struct Asking {
     email: String,
     id: String,
-    private_key: PrivateKey,
+    key: HybridKey,
     access_code: Zeroizing<String>,
     fingerprint: String,
     /// When it was sent: before the server made it, so the 15 minutes here
@@ -225,21 +234,20 @@ impl std::fmt::Debug for Asking {
 }
 
 impl Asking {
-    /// Makes a key pair and an access code and sends the request (`POST
-    /// /api/auth-requests`), for `email` (in lower case, as the phrase has
-    /// it).
+    /// Makes a hybrid key pair and an access code and sends the request
+    /// (`POST /api/auth-requests`), for `email` (in lower case, as the phrase
+    /// has it).
     pub(crate) fn start(server: &Server, email: &str) -> Result<Asking> {
         let email = normalize_email(email);
-        let private_key = PrivateKey::generate()?;
-        let public_key = private_key.public_key_der();
+        let key = HybridKey::generate();
         let access_code = access_code();
         let (sent, sent_wall) = (Instant::now(), SystemTime::now());
-        let id = server.ask_to_sign_in(&email, &STANDARD.encode(&public_key), &access_code)?;
+        let id = server.ask_to_sign_in(&email, &key.public_key_base64(), &access_code)?;
         Ok(Asking {
-            fingerprint: fingerprint_phrase(&email, &public_key),
+            fingerprint: fingerprint_phrase(&email, key.public_key()),
             email,
             id,
-            private_key,
+            key,
             access_code,
             sent,
             sent_wall,
@@ -324,7 +332,8 @@ impl Asking {
             Reading::Denied => Next::Ended(Status::Denied),
             Reading::Expired => Next::Ended(Status::Expired),
             Reading::Approved(key) => {
-                match open_approval(&self.private_key, key.as_deref().unwrap_or_default()) {
+                let wrapped = key.as_deref().unwrap_or_default();
+                match open_approval(&self.key, &self.id, &self.email, wrapped) {
                     Ok(user_key) => Next::Approved(user_key),
                     Err(_) => Next::Ended(Status::BadKey),
                 }
@@ -338,18 +347,27 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn b64(v: &Value) -> Vec<u8> {
-        STANDARD.decode(v.as_str().unwrap()).unwrap()
+    fn unhex(v: &Value) -> Vec<u8> {
+        let s = v.as_str().expect("a hex string");
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).expect("hex"))
+            .collect()
     }
 
-    /// docs/vectors/device-signin-v1.json in the meta repo, which plain Node
-    /// made and upstream's own crypto checks.
+    /// docs/vectors/device-signin-v2.json in the meta repo, which plain Node
+    /// made and Go's own HPKE checks.
     fn vectors() -> Value {
-        serde_json::from_str(include_str!("../tests/vectors/device-signin-v1.json")).unwrap()
+        serde_json::from_str(include_str!("../tests/vectors/device-signin-v2.json")).unwrap()
     }
 
-    fn request_key(v: &Value) -> PrivateKey {
-        PrivateKey::from_pkcs8_der(&b64(&v["request"]["privateKey"])).unwrap()
+    /// The request's key pair, from the vectors' seed.
+    fn request_key(v: &Value) -> HybridKey {
+        HybridKey::from_seed(&unhex(&v["request"]["seed"]).try_into().unwrap()).unwrap()
+    }
+
+    fn request_id(v: &Value) -> &str {
+        v["request"]["id"].as_str().unwrap()
     }
 
     #[test]
@@ -378,36 +396,63 @@ mod tests {
     }
 
     #[test]
-    fn the_key_pair_is_rsa_2048_with_upstreams_exponent_and_new_each_time() {
-        use rsa::{pkcs8::DecodePublicKey, traits::PublicKeyParts, BigUint, RsaPublicKey};
-        let made = PrivateKey::generate().unwrap();
-        let public = RsaPublicKey::from_public_key_der(&made.public_key_der()).unwrap();
-        assert_eq!(public.size(), 256);
-        assert_eq!(*public.e(), BigUint::from(65_537u32));
-        // The approving side takes it: a user key wraps to it and opens.
+    fn the_key_pair_is_a_new_hybrid_one_each_time_and_the_approving_side_takes_it() {
+        let made = HybridKey::generate();
+        assert_eq!(made.public_key().len(), crate::hybrid::PUBLIC_KEY_LEN);
+        // What goes to the server is the base64 of its 1,668 bytes, which the
+        // approving side takes, and a user key wraps to it and opens here,
+        // for this request and email only.
+        let text = made.public_key_base64();
+        assert_eq!(text.len(), 2224);
+        let public = crate::device_approval::request_public_key(&text).unwrap();
         let user_key = SymmetricKey::generate();
-        let wrapped =
-            crate::device_approval::wrap_user_key(&made.public_key_der(), &user_key).unwrap();
+        let wrapped = crate::device_approval::wrap_user_key(
+            &public,
+            "6f1c2b0e-0000-4000-8000-000000000001",
+            "dana@example.test",
+            &user_key,
+        )
+        .unwrap();
         assert_eq!(
-            open_approval(&made, &wrapped.to_string()).unwrap(),
+            open_approval(
+                &made,
+                "6f1c2b0e-0000-4000-8000-000000000001",
+                "Dana@Example.test",
+                &wrapped
+            )
+            .unwrap(),
             user_key
         );
-        assert_ne!(
-            PrivateKey::generate().unwrap().public_key_der(),
-            made.public_key_der()
+        assert_eq!(
+            open_approval(
+                &made,
+                "6f1c2b0e-0000-4000-8000-000000000002",
+                "dana@example.test",
+                &wrapped
+            ),
+            Err(BAD_KEY)
         );
+        assert_ne!(HybridKey::generate().public_key(), made.public_key());
     }
 
     #[test]
     fn makes_the_vectors_fingerprint_phrase_for_the_requests_key() {
         let v = vectors();
-        let public = request_key(&v).public_key_der();
-        assert_eq!(public, b64(&v["request"]["publicKey"]));
+        let key = request_key(&v);
+        assert_eq!(
+            key.public_key_base64(),
+            v["request"]["publicKey"].as_str().unwrap()
+        );
+        assert_eq!(
+            &key.private_form()[..],
+            &unhex(&v["request"]["privateForm"])[..]
+        );
         for f in v["fingerprints"].as_array().unwrap() {
             let email = f["email"].as_str().unwrap();
-            // As `Asking::start` makes it: the email in lower case.
+            // As `Asking::start` makes it: the email in lower case, from the
+            // key its own seed makes.
             assert_eq!(
-                fingerprint_phrase(&normalize_email(email), &public),
+                fingerprint_phrase(&normalize_email(email), key.public_key()),
                 f["phrase"].as_str().unwrap(),
                 "{}",
                 f["why"]
@@ -418,44 +463,83 @@ mod tests {
     #[test]
     fn the_vectors_approval_opens_to_the_user_key_which_opens_the_account() {
         let v = vectors();
-        let private = request_key(&v);
-        let user_key = open_approval(&private, v["approval"]["key"].as_str().unwrap()).unwrap();
-        assert_eq!(&*user_key.to_bytes(), &*b64(&v["approval"]["userKey"]));
+        let key = request_key(&v);
+        let email = v["email"].as_str().unwrap();
+        assert_eq!(v["approval"]["context"], json!([request_id(&v), email]));
+        let user_key = open_approval(
+            &key,
+            request_id(&v),
+            email,
+            v["approval"]["key"].as_str().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(&*user_key.to_bytes(), &unhex(&v["approval"]["userKey"])[..]);
         opens_account(&user_key, v["account"]["privateKey"].as_str()).unwrap();
         // An answer without the account's keys isn't one to keep.
         assert_eq!(opens_account(&user_key, None), Err(BAD_KEY));
     }
 
     #[test]
-    fn another_accounts_user_key_opens_but_not_the_account() {
+    fn a_sign_in_answer_with_another_accounts_keys_isnt_kept() {
         let v = vectors();
+        let key = request_key(&v);
+        let email = v["email"].as_str().unwrap();
+        let user_key = open_approval(
+            &key,
+            request_id(&v),
+            email,
+            v["approval"]["key"].as_str().unwrap(),
+        )
+        .unwrap();
         let other = &v["notTheAccount"];
-        let user_key = open_approval(&request_key(&v), other["key"].as_str().unwrap()).unwrap();
-        assert_eq!(&*user_key.to_bytes(), &*b64(&other["userKey"]));
         assert_eq!(
-            opens_account(&user_key, v["account"]["privateKey"].as_str()),
+            opens_account(&user_key, other["privateKey"].as_str()),
             Err(BAD_KEY),
             "{}",
             other["why"]
         );
+        // It is a private key, under its own user key.
+        let theirs = SymmetricKey::from_bytes(&unhex(&other["userKey"])).unwrap();
+        opens_account(&theirs, other["privateKey"].as_str()).unwrap();
     }
 
     #[test]
-    fn refuses_approvals_that_arent_a_user_key_for_this_request() {
+    fn refuses_approvals_that_arent_a_user_key_for_this_request_where_they_should_be() {
         let v = vectors();
-        let private = request_key(&v);
-        for r in v["refused"].as_array().unwrap() {
-            assert_eq!(
-                open_approval(&private, r["key"].as_str().unwrap()),
-                Err(BAD_KEY),
-                "{}",
-                r["why"]
-            );
+        let key = request_key(&v);
+        let email = v["email"].as_str().unwrap();
+        let refused = v["refused"].as_array().unwrap();
+        assert!(refused.len() >= 19);
+        for r in refused {
+            let wrapped = r["key"].as_str().unwrap();
+            let context: Vec<&str> = match r["context"].as_array() {
+                Some(c) => c.iter().map(|f| f.as_str().unwrap()).collect(),
+                None => vec![request_id(&v), email],
+            };
+            // Where opening refuses it, in DESIGN.md's order.
+            let at = key
+                .open_checked(wrapped, Purpose::SignInApproval, &context)
+                .expect_err(r["why"].as_str().unwrap());
+            assert_eq!(at.name(), r["refusedAt"].as_str().unwrap(), "{}", r["why"]);
+            // And what the asking side makes of it: a key that doesn't work.
+            // But the email in capitals: `open_approval` puts it in lower
+            // case, as every side does, so it opens; the approving side that
+            // didn't is what the vectors refuse.
+            let opened = open_approval(&key, context[0], context[1], wrapped);
+            if context[1] != email && normalize_email(context[1]) == email {
+                assert!(opened.is_ok(), "{}", r["why"]);
+            } else {
+                assert_eq!(opened, Err(BAD_KEY), "{}", r["why"]);
+            }
         }
+        // The old type 4 is the first of them.
+        assert!(refused[0]["key"].as_str().unwrap().starts_with("4."));
         // And from another request's key, the vectors' own approval.
         assert_eq!(
             open_approval(
-                &PrivateKey::generate().unwrap(),
+                &HybridKey::generate(),
+                request_id(&v),
+                email,
                 v["approval"]["key"].as_str().unwrap()
             ),
             Err(BAD_KEY)
@@ -513,8 +597,8 @@ mod tests {
         let v = vectors();
         let mut asking = Asking {
             email: "dana@example.test".into(),
-            id: "6f1c2b0e-0000-4000-8000-000000000001".into(),
-            private_key: request_key(&v),
+            id: request_id(&v).into(),
+            key: request_key(&v),
             access_code: access_code(),
             fingerprint: v["fingerprints"][0]["phrase"].as_str().unwrap().into(),
             sent: Instant::now(),
@@ -530,7 +614,7 @@ mod tests {
         assert_eq!(request.email, "dana@example.test");
         assert_eq!(
             request.fingerprint,
-            "pacifier-unvisited-amuser-sublime-tropics"
+            "railing-revisable-doorway-spookily-payback"
         );
         assert_eq!(asking.request_as(Status::Denied, at(60)).left, 0);
 
@@ -585,6 +669,7 @@ mod signing_in {
     use std::collections::VecDeque;
     use std::sync::{Arc, Mutex};
 
+    use base64::{engine::general_purpose::STANDARD, Engine};
     use serde_json::json;
 
     use super::*;
@@ -629,8 +714,11 @@ mod signing_in {
         replies: VecDeque<Reply>,
         /// Answers to sign-ins, in order; then a sign-in that goes through.
         sign_ins: VecDeque<(u16, Value)>,
-        /// The public key of the newest request.
+        /// The public key of the newest request, its id, and the email it
+        /// was for.
         public_key: Vec<u8>,
+        request_id: String,
+        email: String,
         requests: u32,
     }
 
@@ -695,16 +783,20 @@ mod signing_in {
                         script.public_key = b64(&sent["publicKey"]);
                         script.requests += 1;
                         let id = format!("6f1c2b0e-0000-4000-8000-00000000000{}", script.requests);
+                        script.request_id = id.clone();
+                        script.email = sent["email"].as_str().unwrap().to_owned();
                         (200, json!({ "id": id, "requestApproved": false }))
                     }
                     ("GET", p) if p.starts_with("/api/auth-requests/") => {
                         let reply = script.replies.pop_front().unwrap_or(Reply::Waiting);
                         let public_key = script.public_key.clone();
+                        let (id, email) = (script.request_id.clone(), script.email.clone());
+                        // As an approving device wraps it: purpose 4, for
+                        // the request's id and the account's email.
                         let wrap = |user_key: &str| {
                             let key = SymmetricKey::from_bytes(&b64(&json!(user_key))).unwrap();
-                            crate::device_approval::wrap_user_key(&public_key, &key)
+                            crate::device_approval::wrap_user_key(&public_key, &id, &email, &key)
                                 .unwrap()
-                                .to_string()
                         };
                         match reply {
                             Reply::Waiting => (200, json!({ "requestApproved": null })),
@@ -866,6 +958,13 @@ mod signing_in {
         // The phrase is the one the approving device makes from that key.
         let public = b64(&sent["publicKey"]);
         assert_eq!(request.fingerprint, fingerprint_phrase(&email(), &public));
+        // A hybrid public key, never an RSA one (DESIGN.md, "Quantum-safe
+        // requests"), which the approving side takes.
+        assert_eq!(public.len(), crate::hybrid::PUBLIC_KEY_LEN);
+        assert_eq!(
+            crate::device_approval::request_public_key(sent["publicKey"].as_str().unwrap()),
+            Ok(public.clone())
+        );
 
         // Waiting, then approved: signed in, and the vault open with the
         // approval's user key.

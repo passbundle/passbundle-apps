@@ -2515,12 +2515,13 @@ impl Server {
     }
 
     /// Answers a sign-in request from this device: approved with the user
-    /// key wrapped to the request's public key, or denied with nothing.
+    /// key wrapped to the request's public key (the hybrid wrap, `pq1.`), or
+    /// denied with nothing.
     pub fn answer_sign_in_request(
         &self,
         session: &mut Session,
         id: &str,
-        wrapped_user_key: Option<&EncString>,
+        wrapped_user_key: Option<&str>,
     ) -> Result<Value> {
         self.call(
             session,
@@ -2528,7 +2529,7 @@ impl Server {
             &format!("/api/auth-requests/{}", path_id(id)?),
             Some(json!({
                 "deviceIdentifier": self.device.identifier,
-                "key": wrapped_user_key.map(ToString::to_string),
+                "key": wrapped_user_key,
                 "masterPasswordHash": null,
                 "requestApproved": wrapped_user_key.is_some(),
             })),

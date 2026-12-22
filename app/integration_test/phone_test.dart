@@ -142,14 +142,40 @@ const password = String.fromEnvironment('PB_TEST_PASSWORD');
 const knownDevice = String.fromEnvironment('PB_TEST_KNOWN_DEVICE');
 const knownDeviceType = String.fromEnvironment('PB_TEST_KNOWN_DEVICE_TYPE');
 
-/// A request's public key as upstream's clients make one (the core's
-/// vectors, docs/vectors/device-approval-v1.json in the meta repo).
+/// A request's public key, a quantum-safe one (the core's vectors,
+/// docs/vectors/device-approval-v2.json in the meta repo): the server takes
+/// no other.
 const requestPublicKey =
-    'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA4ZKYM/3HYqM+n+qSaEURa176dZ8bh+TlEwjUf3'
-    'jUDCrrFhPeSF7fFeGJoX4YDvsAr8fCXfueqVR86OanMP/tYGOpLkaA9KJG2TVejlyr5rfhHdeYmmm0SxtuhE'
-    'WXFWmlO2wQ1ktmQNBMKN+vb+LP9EemBiIg9RHUWA0p/OXyphrftggRbF+9+1ot/KACLgdziXH+sYP9IlJP47'
-    'WgPpk0QZUn4UycnUgyp0HlzAKSwYuRmKeQiCX1bPN5vOdebzzAvPDnzOLGAXvbF80SIWhpBCG7Cj2mcFTzdBLK'
-    '91hKHzivFmC1vCjnyQ8+S+OTvFJZ9x5OM3yoN8gs9Uu6wzjLVwIDAQAB';
+    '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'
+    'nZPRbHe1ob6emwVqiUSq';
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();

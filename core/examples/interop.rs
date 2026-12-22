@@ -17,6 +17,14 @@
 //! with that phrase, after confirming with the master password as the app
 //! asks (`{"confirm": false}` skips confirming, to see it refused).
 //!
+//! And asking for one, as the app's sign-in screen does (the same spec):
+//! `{"action": "askWithDevice"}` signs in once on a device of its own with
+//! the master password, so the account knows it, signs out, and asks to sign
+//! in with a device: it prints `{"asking": {fingerprint}}` on a line of its
+//! own at once, waits up to two minutes for the answer, and then prints what
+//! came of it (`askedWithDevice`: signed in, with the vault's user id, or how
+//! the request ended).
+//!
 //! Attachments too, through the app's own calls (the same spec): `{"action":
 //! "attach", item, path, name?}` attaches the file at `path` to the item
 //! with that name, `{"action": "readAttachment", item, name}` downloads and
@@ -51,7 +59,7 @@ use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
     Engine,
 };
-use passbundle_core::app::{App, NewPasskey};
+use passbundle_core::app::{App, NewPasskey, Step};
 use passbundle_core::hybrid::{HybridKey, Purpose};
 use passbundle_core::secrets::MemorySecretStore;
 use passbundle_core::server::{Device, Server, SignIn};
@@ -112,6 +120,11 @@ fn main() {
             if matches!(action, "makeSend" | "makeFileSend" | "sends") {
                 let answer = sends(action, &d, server_url, &pem, email, password);
                 println!("{}", json!({ "items": items, "send": answer }));
+                return;
+            }
+            if action == "askWithDevice" {
+                let answer = ask_with_device(server_url, &pem, email, password);
+                println!("{}", json!({ "items": items, "askedWithDevice": answer }));
                 return;
             }
             if matches!(action, "signInRequests" | "approveSignIn" | "denySignIn") {
@@ -294,6 +307,54 @@ fn sign_in_request(
             Err(e) => answer["refused"] = json!(e.to_string()),
         }
     }
+    let _ = std::fs::remove_dir_all(dir);
+    answer
+}
+
+/// Asking to sign in with a device, through the app's own calls (DESIGN.md
+/// in the meta repo, "Our apps asking", "Quantum-safe requests"), on a device
+/// of its own that signed in once before: prints the phrase at once, then
+/// waits for another device's answer (the test approves it in the web vault)
+/// and says what came of it.
+fn ask_with_device(server: &str, pem: &[u8], email: &str, password: &str) -> Value {
+    use std::io::Write;
+    use std::time::{Duration, Instant};
+    passbundle_core::server::trust_only_for_tests(pem);
+    let dir = std::env::temp_dir().join(format!("pb-interop-{}", uuid::Uuid::new_v4().simple()));
+    let mut app = App::open(Store::new(&dir), Box::new(MemorySecretStore::default()));
+    app.sign_in(server, email, password)
+        .expect("signing in once");
+    app.sign_out();
+    let Step::DeviceSignIn(request) = app
+        .sign_in_with_device(server, email)
+        .expect("asking to sign in with a device")
+    else {
+        panic!("not a request to sign in with a device");
+    };
+    println!(
+        "{}",
+        json!({ "asking": { "fingerprint": request.fingerprint } })
+    );
+    std::io::stdout().flush().expect("stdout");
+    let until = Instant::now() + Duration::from_secs(120);
+    let answer = loop {
+        std::thread::sleep(Duration::from_secs(1));
+        match app.device_sign_in_status() {
+            Ok(Step::Done) => {
+                let vault = app.vault().expect("the vault, open");
+                break json!({ "signedIn": true, "userId": vault.user_id, "items": vault.items.len() });
+            }
+            Ok(Step::DeviceSignIn(r)) if r.status.name() != "waiting" => {
+                break json!({ "signedIn": false, "status": r.status.name() });
+            }
+            Ok(Step::DeviceSignIn(_)) if Instant::now() < until => {}
+            Ok(Step::DeviceSignIn(_)) => {
+                break json!({ "signedIn": false, "status": "notAnswered" })
+            }
+            Ok(other) => break json!({ "signedIn": false, "step": format!("{other:?}") }),
+            Err(e) => break json!({ "signedIn": false, "refused": e.to_string() }),
+        }
+    };
     let _ = std::fs::remove_dir_all(dir);
     answer
 }

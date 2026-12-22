@@ -2639,23 +2639,42 @@ fn an_items_versions_compare_restore_and_clear() {
 
 /// A device the account knows asking to sign in with a device (docs/core.md,
 /// "Approving a sign-in"), as the web vault and the extension ask: a new
-/// RSA-2048 key pair and an access code. Its id, private key, and code.
-fn ask_to_sign_in(url: &str, email: &str, device: &str) -> (String, PrivateKey, String) {
-    let private = PrivateKey::generate().unwrap();
+/// hybrid key pair and an access code (DESIGN.md in the meta repo,
+/// "Quantum-safe requests"). Its id, key pair, and code.
+fn ask_to_sign_in(url: &str, email: &str, device: &str) -> (String, HybridKey, String) {
+    let key = HybridKey::generate();
     let code = uuid::Uuid::new_v4().simple().to_string()[..25].to_owned();
+    let (status, body) = ask_with_key(url, email, device, &key.public_key_base64(), &code);
+    assert_eq!(status, 200, "{body}");
+    (body["id"].as_str().unwrap().to_owned(), key, code)
+}
+
+/// A request to sign in with a device carrying `public_key` (base64): the
+/// server's status and answer.
+fn ask_with_key(
+    url: &str,
+    email: &str,
+    device: &str,
+    public_key: &str,
+    code: &str,
+) -> (u16, serde_json::Value) {
     let kind = Device::this_one(device).kind.to_string();
-    let mut response = ureq::post(format!("{url}/api/auth-requests"))
+    let response = ureq::post(format!("{url}/api/auth-requests"))
         .header("Device-Type", &kind)
+        .config()
+        .http_status_as_error(false)
+        .build()
         .send_json(json!({
             "email": email,
             "deviceIdentifier": device,
-            "publicKey": STANDARD.encode(private.public_key_der()),
+            "publicKey": public_key,
             "accessCode": code,
             "type": 0,
         }))
         .unwrap();
-    let body: serde_json::Value = response.body_mut().read_json().unwrap();
-    (body["id"].as_str().unwrap().to_owned(), private, code)
+    let status = response.status().as_u16();
+    let body: serde_json::Value = response.into_body().read_json().unwrap_or_default();
+    (status, body)
 }
 
 /// The asking device reading its answer with its access code: the status,
@@ -2687,14 +2706,28 @@ fn a_sign_in_from_another_device_is_approved_in_the_app_and_the_key_reaches_only
     let user_key = sign_in(&server, &email).user_key().to_bytes();
     let mut app = signed_in_app(&url, &email);
 
-    let (id, private, code) = ask_to_sign_in(&url, &email, &asking);
+    // The server takes no RSA key for a request any more, as upstream's
+    // apps and earlier builds of ours make (DESIGN.md in the meta repo,
+    // "Quantum-safe requests"), and says to update.
+    let rsa = PrivateKey::generate().unwrap();
+    let (status, refused) = ask_with_key(
+        &url,
+        &email,
+        &asking,
+        &STANDARD.encode(rsa.public_key_der()),
+        "ABCDEFGHJKLMNPQRSTUVWXYZa",
+    );
+    assert_eq!(status, 400, "{refused}");
+    assert!(refused.to_string().contains("quantum-safe"), "{refused}");
+
+    let (id, key_pair, code) = ask_to_sign_in(&url, &email, &asking);
     let listed = app.sign_in_requests().unwrap();
     assert_eq!(listed.len(), 1);
     let request = &listed[0];
     assert_eq!(request.id, id);
     assert_eq!(
         request.fingerprint,
-        passbundle_core::device_approval::fingerprint_phrase(&email, &private.public_key_der())
+        passbundle_core::device_approval::fingerprint_phrase(&email, key_pair.public_key())
     );
     assert_eq!(request.ip, "127.0.0.1");
     assert!(request.device.starts_with("App on "), "{}", request.device);
@@ -2718,14 +2751,21 @@ fn a_sign_in_from_another_device_is_approved_in_the_app_and_the_key_reaches_only
     app.answer_sign_in_request(&id, &request.fingerprint, true)
         .unwrap();
     assert!(app.sign_in_requests().unwrap().is_empty());
-    // Only the asking device's private key opens what the app sent: the
-    // user key.
+    // Only the asking device's key opens what the app sent, as a sign-in
+    // approval for this request and email: the user key.
     let (status, key) = read_answer(&url, &asking, &id, &code);
     assert_eq!(status, 200);
-    let key = passbundle_core::crypto::EncString::parse(&key.unwrap()).unwrap();
-    assert!(key.to_string().starts_with("4."));
-    assert_eq!(&*private.decrypt(&key).unwrap(), &*user_key);
-    assert!(PrivateKey::generate().unwrap().decrypt(&key).is_err());
+    let key = key.unwrap();
+    assert!(key.starts_with("pq1."), "{key}");
+    use passbundle_core::device_signin::open_approval;
+    assert_eq!(
+        &*open_approval(&key_pair, &id, &email, &key)
+            .unwrap()
+            .to_bytes(),
+        &*user_key
+    );
+    assert!(open_approval(&HybridKey::generate(), &id, &email, &key).is_err());
+    assert!(open_approval(&key_pair, &id, "someone-else@example.test", &key).is_err());
     // And it signs in with its access code.
     let mut signed_in = ureq::post(format!("{url}/identity/connect/token"))
         .send_form([
@@ -2784,6 +2824,29 @@ fn a_sign_in_from_another_device_is_approved_in_the_app_and_the_key_reaches_only
         app.answer_sign_in_request(&fourth, &phrase, true),
         Err(Error::ConfirmFirst)
     );
+
+    // An approval wrapped with RSA, as upstream's apps send it, is refused
+    // by the server with nothing kept, and so is a wrap to another key.
+    let mut approver = sign_in(&server, &email);
+    let rsa_wrap = passbundle_core::crypto::encrypt_for(&rsa.public_key_der(), &user_key)
+        .unwrap()
+        .to_string();
+    assert!(rsa_wrap.starts_with("4."));
+    let refused = server
+        .answer_sign_in_request(&mut approver, &fourth, Some(rsa_wrap.as_str()))
+        .unwrap_err();
+    assert!(refused.to_string().contains("RSA"), "{refused}");
+    let elsewhere = passbundle_core::device_approval::wrap_user_key(
+        HybridKey::generate().public_key(),
+        &fourth,
+        &email,
+        &SymmetricKey::from_bytes(&user_key).unwrap(),
+    )
+    .unwrap();
+    assert!(server
+        .answer_sign_in_request(&mut approver, &fourth, Some(elsewhere.as_str()))
+        .is_err());
+    assert_eq!(app.sign_in_requests().unwrap().len(), 1);
 
     // Turned off on this device (which needs confirming first), approving
     // doesn't ask.
