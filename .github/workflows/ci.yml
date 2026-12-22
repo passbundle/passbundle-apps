@@ -530,10 +530,11 @@ jobs:
         run: |
           tail -50 "$RUNNER_TEMP/emulator.log" || true
           cat "$RUNNER_TEMP/server/server.log" || true
-          # Android's own log: autofill, PassBundle, and anything that crashed.
+          # Android's own log: autofill, PassBundle, Flutter (whether the
+          # app's Dart started), and anything that crashed, with its backtrace.
           # Not waiting for an emulator that's gone: then the app tests' own
           # copy of it is what there is.
-          timeout 30 adb -s emulator-5554 logcat -d -v time | grep -iE 'autofill|passbundle|AndroidRuntime|FATAL' | tail -300 || true
+          timeout 30 adb -s emulator-5554 logcat -d -v time | grep -iE 'autofill|passbundle|flutter|AndroidRuntime|FATAL|F/DEBUG|F/libc' | tail -300 || true
           grep -iE 'flutter|passbundle|AndroidRuntime|FATAL|DEBUG|libc' "$RUNNER_TEMP/logcat.txt" | tail -300 || true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: matrix.api == 29

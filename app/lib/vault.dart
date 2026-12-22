@@ -4570,6 +4570,7 @@ class _ItemPaneState extends State<ItemPane> {
         TextField(
           controller: masterPassword,
           obscureText: true,
+          enableIMEPersonalizedLearning: false,
           autofocus: true,
           decoration: InputDecoration(
             labelText: 'Master password',
@@ -5567,6 +5568,7 @@ class _MasterPasswordDialogState extends State<_MasterPasswordDialog> {
           TextField(
             controller: password,
             obscureText: true,
+            enableIMEPersonalizedLearning: false,
             autofocus: true,
             decoration: InputDecoration(
               labelText: 'Master password',

@@ -18,10 +18,14 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::{channel::SessionKey, reminders::Reminders};
 
 /// Both sides ignore messages more than this far from their own clock.
-const MESSAGE_VALID_MS: i64 = 10_000;
+const MESSAGE_VALID_MS: u64 = 10_000;
 /// After someone cancels a prompt, no new prompt for this long, so a program
 /// can't nag them into approving.
 const AFTER_CANCEL: Duration = Duration::from_secs(10);
+/// How many channels one connection keeps. The extension and the app each
+/// have one, named by an id of 36 characters.
+const MOST_SESSIONS: usize = 8;
+const LONGEST_APP_ID: usize = 128;
 /// The user keys the extension can hand over: 64 bytes for upstream's
 /// AES-CBC-HMAC keys, more for its newer COSE keys.
 const USER_KEY_BYTES: std::ops::RangeInclusive<usize> = 32..=1024;
@@ -94,13 +98,15 @@ pub struct PromptGate {
 
 impl PromptGate {
     fn prompt<T>(&self, now: Instant, show: impl FnOnce() -> Answer<T>) -> Answer<T> {
+        // Waits for a prompt already showing, rather than stacking two; then
+        // looks for a cancel, which may be that prompt's. So requests that
+        // waited behind one that was canceled are refused too.
+        let _showing = self.showing.lock().unwrap();
         if let Some(at) = *self.last_cancel.lock().unwrap() {
             if now.saturating_duration_since(at) < AFTER_CANCEL {
                 return Answer::Canceled;
             }
         }
-        // Waits for a prompt already showing, rather than stacking two.
-        let _showing = self.showing.lock().unwrap();
         let answer = show();
         if matches!(
             answer,
@@ -171,6 +177,9 @@ impl<'a> Connection<'a> {
             return None;
         }
         let app_id = outer.get("appId")?.as_str()?.to_owned();
+        if app_id.len() > LONGEST_APP_ID {
+            return None;
+        }
         let message = outer.get("message")?;
         match message.get("command").and_then(Value::as_str) {
             Some("setupEncryption") => return self.setup_encryption(app_id, message),
@@ -226,7 +235,7 @@ impl<'a> Connection<'a> {
         message
             .get("timestamp")
             .and_then(Value::as_i64)
-            .is_some_and(|t| ((self.now_ms)() - t).abs() <= MESSAGE_VALID_MS)
+            .is_some_and(|t| (self.now_ms)().abs_diff(t) <= MESSAGE_VALID_MS)
     }
 
     /// Answers a setup with the session key wrapped to the caller's key, or
@@ -254,6 +263,11 @@ impl<'a> Connection<'a> {
         // Any user may set up a channel: enrolling needs one, and nothing is
         // returned without a prompt. (Upstream answers `wrongUserId` for an
         // account its desktop app doesn't have; the agent has none.)
+        if self.sessions.len() >= MOST_SESSIONS && !self.sessions.contains_key(&app_id) {
+            // Nobody real gets here. Whoever had one of these is told to
+            // start over.
+            self.sessions.clear();
+        }
         self.sessions.insert(app_id.clone(), (user_id, session));
         Some(
             json!({
@@ -375,10 +389,20 @@ impl<'a> Connection<'a> {
                     .and_then(|k| STANDARD.decode(k).ok())
                     .map(Zeroizing::new)
                     .filter(|k| USER_KEY_BYTES.contains(&k.len()));
-                let email = message
+                // Prompt text only: no control or direction characters,
+                // and no longer than an email can be.
+                let email: String = message
                     .get("email")
                     .and_then(Value::as_str)
-                    .unwrap_or("this account");
+                    .unwrap_or_default()
+                    .chars()
+                    .filter(|c| !c.is_control() && !is_format(*c))
+                    .take(254)
+                    .collect();
+                let email = match email.trim() {
+                    "" => "this account",
+                    email => email,
+                };
                 let enrolled = match key {
                     Some(key) if !user_id.is_empty() => {
                         let reason =
@@ -423,6 +447,12 @@ impl<'a> Connection<'a> {
         }
         Some(reply)
     }
+}
+
+/// Unicode's format characters that change how text around them reads:
+/// direction marks and overrides, and the invisible ones.
+fn is_format(c: char) -> bool {
+    matches!(c, '\u{AD}' | '\u{61C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}')
 }
 
 fn invalidate(app_id: &str) -> String {
@@ -873,6 +903,76 @@ mod tests {
     }
 
     #[test]
+    fn requests_waiting_behind_a_canceled_prompt_are_refused_too() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Barrier,
+        };
+        const MANY: usize = 32;
+        let gate = PromptGate::default();
+        let shown = AtomicUsize::new(0);
+        let waiting = Barrier::new(MANY);
+        let answers: Vec<Answer<()>> = std::thread::scope(|scope| {
+            let asks: Vec<_> = (0..MANY)
+                .map(|_| {
+                    scope.spawn(|| {
+                        waiting.wait();
+                        gate.prompt(Instant::now(), || {
+                            shown.fetch_add(1, Ordering::SeqCst);
+                            // The person takes a moment, and cancels.
+                            std::thread::sleep(Duration::from_millis(200));
+                            Answer::Canceled
+                        })
+                    })
+                })
+                .collect();
+            asks.into_iter().map(|ask| ask.join().unwrap()).collect()
+        });
+        assert_eq!(shown.load(Ordering::SeqCst), 1);
+        assert!(answers.iter().all(|a| *a == Answer::Canceled));
+        // Once the wait has passed, one shows again.
+        let later = Instant::now() + AFTER_CANCEL;
+        assert_eq!(
+            gate.prompt(later, || Answer::Approved(())),
+            Answer::Approved(())
+        );
+    }
+
+    #[test]
+    fn the_email_a_prompt_names_is_plain_text() {
+        let fake = Fake::new(&["no", "no", "no"]);
+        let gate = PromptGate::default();
+        let mut extension = Extension::new();
+        let mut connection = Connection::new(&fake, &gate, context()).with_clock(|| NOW);
+        extension.setup(&mut connection, NOW).unwrap();
+        let names = [
+            "ana@example.test\u{202e}tset.elpmaxe@neb\n\rWindows Security",
+            &format!("{}@example.test", "a".repeat(400)),
+            " \u{200b}\t",
+        ];
+        for (i, email) in names.iter().enumerate() {
+            let mut message = enroll_message();
+            message["email"] = json!(email);
+            extension.call(&mut connection, message).unwrap();
+            // The gate's wait after each cancel, passed.
+            *gate.last_cancel.lock().unwrap() = None;
+            let reasons = fake.reasons.lock().unwrap();
+            let reason = reasons[i].strip_suffix(" in Chrome").unwrap();
+            let named = reason
+                .strip_prefix("Turn on unlock with Windows Hello for ")
+                .unwrap();
+            assert!(
+                named.chars().all(|c| !c.is_control() && !is_format(c)),
+                "{named:?}"
+            );
+            assert!(named.chars().count() <= 254);
+        }
+        let reasons = fake.reasons.lock().unwrap();
+        assert!(reasons[0].contains("ana@example.testtset.elpmaxe@nebWindows Security"));
+        assert!(reasons[2].contains("for this account in"));
+    }
+
+    #[test]
     fn a_key_that_cant_be_opened_any_more_is_forgotten() {
         let fake = Fake::new(&["yes", "lost"]);
         let gate = PromptGate::default();
@@ -978,6 +1078,12 @@ mod tests {
         extension.setup(&mut connection, NOW - 10_000).unwrap();
         let old = json!({ "command": "getBiometricsStatus", "timestamp": NOW - 10_001 });
         assert!(extension.call(&mut connection, old).is_none());
+        // Nor one from as far away as a number goes, either way.
+        for far in [i64::MIN, NOW + i64::MIN, NOW + i64::MIN + 1, i64::MAX] {
+            assert!(extension.setup(&mut connection, far).is_none(), "{far}");
+            let message = json!({ "command": "getBiometricsStatus", "timestamp": far });
+            assert!(extension.call(&mut connection, message).is_none(), "{far}");
+        }
         assert!(extension
             .call(&mut connection, json!({ "command": "lockVault" }))
             .is_none());
@@ -1012,6 +1118,37 @@ mod tests {
             .call(&mut connection, json!({ "command": "getBiometricsStatus" }))
             .unwrap();
         assert_eq!(reply["command"], "invalidateEncryption");
+    }
+
+    #[test]
+    fn a_connection_keeps_only_a_few_channels() {
+        let fake = Fake::new(&[]);
+        let gate = PromptGate::default();
+        let mut connection = Connection::new(&fake, &gate, context()).with_clock(|| NOW);
+        let public_key = Extension::new().private_key.public_key_base64();
+        let mut set_up = |app_id: &str| {
+            let frame = json!({
+                "appId": app_id,
+                "message": {
+                    "command": "setupEncryption",
+                    "publicKey": public_key,
+                    "userId": USER,
+                    "timestamp": NOW,
+                },
+            });
+            let answered = connection
+                .handle(&frame.to_string())
+                .is_some_and(|reply| reply.contains("sharedSecret"));
+            (answered, connection.sessions.len())
+        };
+        for n in 1..=100 {
+            let (answered, kept) = set_up(&format!("app-{n}"));
+            assert!(answered && kept <= MOST_SESSIONS, "{n}: {kept}");
+        }
+        // Setting one up again takes no more room, and ends no other.
+        let (_, kept) = set_up("app-100");
+        assert_eq!(set_up("app-100"), (true, kept));
+        assert_eq!(set_up(&"x".repeat(LONGEST_APP_ID + 1)), (false, kept));
     }
 
     #[test]

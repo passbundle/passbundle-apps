@@ -418,7 +418,6 @@ fn the_best_declared_icon_comes_first() {
     assert_eq!(
         declared(html),
         [
-            "/logo.svg",
             "/96.png",
             "/touch.png?v=1&w=2",
             "/192.png",
@@ -638,7 +637,7 @@ fn an_icon_is_told_by_its_bytes_and_size() {
         _ => None,
     });
     assert_eq!(Asker::here().fetch(&site.site), Fetched::None);
-    assert_eq!(site.paths(), ["/", "/page.svg", "/big.png", "/favicon.ico"]);
+    assert_eq!(site.paths(), ["/", "/big.png", "/favicon.ico"]);
 }
 
 #[test]

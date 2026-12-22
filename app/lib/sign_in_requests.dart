@@ -1121,6 +1121,7 @@ class _ConfirmWithMasterPasswordState
           TextField(
             controller: password,
             obscureText: true,
+            enableIMEPersonalizedLearning: false,
             autofocus: true,
             decoration: InputDecoration(
               labelText: 'Master password',

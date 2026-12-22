@@ -12,7 +12,9 @@ import android.view.autofill.AutofillId
  * as Android's autofill describes them (docs/phones.md, "Autofill"), each
  * with what it's for (Roles.kt): a login's username and password, a one-time
  * code, a card's parts, an identity's. And what's asking: the app's package,
- * and the page's domain when a browser gives one. On a web page, also every
+ * and the page's domain and scheme when a browser gives them; where a page
+ * has frames from other sites, only the fields of one of them (Sites.kt).
+ * On a web page, also every
  * field Roles.kt read (`described`) and the page's own description of its
  * fields (`page`), for the item's fill rules (FillRules.kt); a page whose
  * description didn't come through whole (`pageLost`) fills nothing, rather
@@ -25,6 +27,8 @@ class Fields(
     val described: List<Roles.Field<AutofillId>> = emptyList(),
     val page: FillRules.Page? = null,
     val pageLost: Boolean = false,
+    /** The page's scheme, "http" or "https", when the browser says it. */
+    val webScheme: String? = null,
 ) {
     val username: AutofillId? get() = screen.username
     val password: AutofillId? get() = screen.password
@@ -48,6 +52,7 @@ class Fields(
             .putParcelableArrayListExtra(FOUND, ArrayList(screen.found.map(::bundle)))
             .putExtra(PACKAGE, packageName)
             .putExtra(DOMAIN, webDomain)
+            .putExtra(SCHEME, webScheme)
             .putParcelableArrayListExtra(DESCRIBED, page?.let { ArrayList(described.map(::fieldBundle)) })
             .putExtra(PAGE, page?.let(::pageBundle))
 
@@ -55,6 +60,7 @@ class Fields(
         private const val FOUND = "com.passbundle.app.found"
         private const val PACKAGE = "com.passbundle.app.package"
         private const val DOMAIN = "com.passbundle.app.domain"
+        private const val SCHEME = "com.passbundle.app.scheme"
         private const val DESCRIBED = "com.passbundle.app.described"
         private const val PAGE = "com.passbundle.app.page"
 
@@ -64,6 +70,7 @@ class Fields(
                 putString("role", found.role.name)
                 putString("format", found.format)
                 putStringArrayList("options", found.options?.let { ArrayList(it) })
+                putBoolean("shows", found.shows)
             }
 
         @Suppress("DEPRECATION")
@@ -77,7 +84,8 @@ class Fields(
         private fun found(bundle: Bundle): Roles.Found<AutofillId>? {
             val id = id(bundle) ?: return null
             val role = runCatching { Role.valueOf(bundle.getString("role") ?: "") }.getOrNull() ?: return null
-            return Roles.Found(id, role, bundle.getString("format"), bundle.getStringArrayList("options"))
+            // One that doesn't say is taken for one that shows it.
+            return Roles.Found(id, role, bundle.getString("format"), bundle.getStringArrayList("options"), bundle.getBoolean("shows", true))
         }
 
         /** A field as Roles.kt reads it, for the fill rules' matching of what they leave. */
@@ -199,6 +207,7 @@ class Fields(
                 described = if (whole) described.orEmpty().filterNotNull() else emptyList(),
                 page = if (whole) page else null,
                 pageLost = !whole && (described != null || pageBundle != null),
+                webScheme = intent.getStringExtra(SCHEME),
             )
         }
 
@@ -248,20 +257,17 @@ class Fields(
          * The screen's fields, each described as Roles.kt reads them, and what
          * each is for; and on a web page, each of its fields as the page
          * describes it (its element, its attributes, the form it's in), for
-         * the fill rules, and the page's scheme with its domain.
+         * the fill rules, and the page's scheme with its domain. Only one
+         * site's fields, where the screen has more (Sites.kt).
          */
         fun find(structure: AssistStructure): Fields {
-            val described = mutableListOf<Roles.Field<AutofillId>>()
-            val pageFields = mutableListOf<FillRules.PageField>()
+            val everyField = mutableListOf<Roles.Field<AutofillId>>()
+            val everyPageField = mutableListOf<FillRules.PageField>()
+            val places = mutableListOf<Sites.Place>()
             val forms = mutableListOf<String?>()
-            var domain: String? = null
-            var scheme: String? = null
 
-            fun visit(node: AssistStructure.ViewNode, form: Int?) {
-                node.webDomain?.takeIf { it.isNotBlank() && domain == null }?.let {
-                    domain = it
-                    scheme = node.webScheme
-                }
+            fun visit(node: AssistStructure.ViewNode, form: Int?, around: Sites.Site?) {
+                val site = Sites.of(node.webDomain, node.webScheme, around)
                 // A web page's attributes, as Chromium gives them: one with no
                 // value (`required`, say) comes as null.
                 val info = node.htmlInfo
@@ -281,7 +287,8 @@ class Fields(
                 val id = node.autofillId
                 val list = node.autofillType == View.AUTOFILL_TYPE_LIST
                 if (id != null && (node.autofillType == View.AUTOFILL_TYPE_TEXT || list)) {
-                    described +=
+                    places += Sites.Place(site, node.isFocused)
+                    everyField +=
                         Roles.Field(
                             id = id,
                             hints = node.autofillHints.orEmpty().toList(),
@@ -293,9 +300,9 @@ class Fields(
                             options = if (list) node.autofillOptions.orEmpty().map { it.toString() } else null,
                         )
                     if (info != null) {
-                        pageFields +=
+                        everyPageField +=
                             FillRules.PageField(
-                                at = described.size - 1,
+                                at = everyField.size - 1,
                                 tag = info.tag,
                                 type = html["type"],
                                 id = html["id"],
@@ -312,17 +319,22 @@ class Fields(
                             )
                     }
                 }
-                for (i in 0 until node.childCount) visit(node.getChildAt(i), inForm)
+                for (i in 0 until node.childCount) visit(node.getChildAt(i), inForm, site)
             }
-            for (i in 0 until structure.windowNodeCount) visit(structure.getWindowNodeAt(i).rootViewNode, null)
+            for (i in 0 until structure.windowNodeCount) visit(structure.getWindowNodeAt(i).rootViewNode, null, null)
+            val site = Sites.filled(places)
+            val here = Sites.taken(places)
+            val described = here.map { everyField[it] }
+            val pageFields = everyPageField.filter { it.at in here }.map { it.copy(at = here.indexOf(it.at)) }
             // Fill rules are for a website's own fields: a page a browser says it's showing.
-            val page = FillRules.Page(scheme, pageFields, forms).takeIf { domain != null && pageFields.isNotEmpty() }
+            val page = FillRules.Page(site?.scheme, pageFields, forms).takeIf { site != null && pageFields.isNotEmpty() }
             return Fields(
                 Roles.screen(described),
                 structure.activityComponent.packageName,
-                domain,
+                site?.domain,
                 described = if (page != null) described else emptyList(),
                 page = page,
+                webScheme = site?.scheme,
             )
         }
     }
