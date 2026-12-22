@@ -212,11 +212,20 @@ fn a_refusal_from_the_work_server_deletes_the_copy_again() {
     let sorted = iso(now() - 86_400);
     let words =
         "Items in Work can be moved to Personal only in the 7 days after an import sorted them.";
-    let mut b = both(&sorted, vec![("/api/keykeeper/ciphers/", words)]);
+    // The question passes; the move itself is refused.
+    let mut b = both(
+        &sorted,
+        vec![(
+            "/api/keykeeper/ciphers/4e5f6071-8293-4a41-bcd2-e3f405162738/move-to-personal",
+            words,
+        )],
+    );
     let refused = b.accounts.move_sorted(WORK_ID, OFFICE_WIFI).unwrap_err();
     assert_eq!(refused, Error::Server(words.into()));
     let made = sent(&b.home.asked, "POST /api/ciphers");
     assert_eq!(made.len(), 1);
+    // Never marked there.
+    assert!(sent(&b.home.asked, "POST /api/keykeeper").is_empty());
     // The copy, given its id by the stand-in, deleted for good again.
     let deleted = sent(&b.home.asked, "DELETE /api/ciphers");
     assert_eq!(deleted.len(), 1);
@@ -247,9 +256,14 @@ fn a_login_sorted_into_personal_moves_into_the_persons_own_folder_in_work() {
     assert_eq!(made[0]["cipher"]["organizationId"], ORG);
     let marked = sent(&b.work.asked, "POST /api/keykeeper/ciphers/sorted");
     assert_eq!(marked, vec![json!({ "ids": [copy], "sortedAt": sorted })]);
-    // Then the personal one to the person's own trash, never for good.
+    // Then the personal one to the person's own trash, never for good,
+    // by its server, which checks it again.
     assert_eq!(
-        sent(&b.home.asked, &format!("PUT /api/ciphers/{MAIL}/delete")).len(),
+        sent(
+            &b.home.asked,
+            &format!("POST /api/keykeeper/ciphers/{MAIL}/move-to-work")
+        )
+        .len(),
         1
     );
     assert!(sent(&b.home.asked, "DELETE /api/ciphers").is_empty());
@@ -519,6 +533,20 @@ fn one_whose_password_is_hidden_or_that_cant_be_shared_or_opened_whole_says_why_
             let grid = grid(("share", false));
             Box::new(move |s| s["collections"][0]["keykeeper"] = grid.clone())
         }),
+        ("a passkey value that isn't encrypted", not_all, {
+            Box::new(|s| {
+                let c = cipher(s, OFFICE_WIFI);
+                everything(c, &org_key());
+                c["login"]["fido2Credentials"][0]["keyValue"] = "not encrypted".into();
+            })
+        }),
+        ("a passkey value of an unknown kind", not_all, {
+            Box::new(|s| {
+                let c = cipher(s, OFFICE_WIFI);
+                everything(c, &org_key());
+                c["login"]["fido2Credentials"][0]["somethingNew"] = "plain".into();
+            })
+        }),
         ("a passkey under another key", not_all, {
             Box::new(|s| {
                 let other = SymmetricKey::generate().encrypt_str("7").to_string();
@@ -569,26 +597,132 @@ fn one_that_asks_for_the_master_password_moves_only_once_its_given_and_still_ask
 
 #[test]
 fn a_move_with_no_clear_answer_never_deletes_the_only_copy() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     let sorted = iso(now() - 86_400);
-    let unclear = || {
-        StandIn::start_answering(vec![], &[], |_, path| {
-            path.ends_with("/move-to-personal")
-                .then_some((503, json!(null)))
+    // A server failing with words in its answer: still no clear answer.
+    let failing = || {
+        (
+            503,
+            json!({ "message": "The server is busy. Try again later." }),
+        )
+    };
+    // `went`: whether the server took it out before its answer was lost;
+    // `asked`: how many questions it answers before it fails them too.
+    let unclear = |went: bool, answers: usize| {
+        let (gone, asked) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicUsize::new(0)),
+        );
+        StandIn::start_answering(vec![], &[], move |_, path| {
+            if path.ends_with("/move-to-personal") {
+                gone.store(went, Ordering::SeqCst);
+                return Some(failing());
+            }
+            if path.ends_with("/move-check") {
+                if asked.fetch_add(1, Ordering::SeqCst) >= answers {
+                    return Some(failing());
+                }
+                return Some((200, json!({ "moved": gone.load(Ordering::SeqCst) })));
+            }
+            None
         })
     };
-    // The server took it out, and its answer was lost: it moved.
-    let mut b = both_with(&sorted, unclear(), |_| {}, |_| {});
-    cipher(&mut b.work.sync.lock().unwrap(), OFFICE_WIFI)["deletedDate"] = sorted.as_str().into();
+    // It went: the server says so when asked again, and the copy stays.
+    let mut b = both_with(&sorted, unclear(true, 2), |_| {}, |_| {});
     assert!(b.accounts.move_sorted(WORK_ID, OFFICE_WIFI).is_ok());
     assert!(sent(&b.home.asked, "DELETE /api/ciphers").is_empty());
-    // It didn't: the copy goes again, and it's still in Work.
-    let mut b = both_with(&sorted, unclear(), |_| {}, |_| {});
+    // It didn't: the copy goes again.
+    let mut b = both_with(&sorted, unclear(false, 2), |_| {}, |_| {});
     assert!(b.accounts.move_sorted(WORK_ID, OFFICE_WIFI).is_err());
     assert_eq!(sent(&b.home.asked, "DELETE /api/ciphers").len(), 1);
-    // Nobody can say: both stay.
-    let mut b = both_with(&sorted, unclear(), |_| {}, |_| {});
-    *b.work.signed_out.lock().unwrap() = true;
-    assert!(b.accounts.move_sorted(WORK_ID, OFFICE_WIFI).is_err());
+    // Nobody can say: both stay, and it says so.
+    let mut b = both_with(&sorted, unclear(true, 1), |_| {}, |_| {});
+    let unsure = b.accounts.move_sorted(WORK_ID, OFFICE_WIFI).unwrap_err();
+    assert!(
+        unsure.to_string().contains("both copies are kept"),
+        "{unsure}"
+    );
     assert_eq!(sent(&b.home.asked, "POST /api/ciphers").len(), 1);
     assert!(sent(&b.home.asked, "DELETE /api/ciphers").is_empty());
+}
+
+#[test]
+fn when_its_server_says_no_first_nothing_is_written_in_the_other_account() {
+    let sorted = iso(now() - 86_400);
+    let words = "Someone else at your organization has changed this item, so it stays in Work.";
+    let no = move |_: &str, path: &str| {
+        path.ends_with("/move-check")
+            .then(|| (400, json!({ "message": words })))
+    };
+    let mut b = both_with(
+        &sorted,
+        StandIn::start_answering(vec![], &[], no),
+        |_| {},
+        |_| {},
+    );
+    assert_eq!(
+        b.accounts.move_sorted(WORK_ID, OFFICE_WIFI).unwrap_err(),
+        Error::Server(words.into())
+    );
+    assert!(
+        sent(&b.home.asked, "POST /api/").is_empty(),
+        "no copy, no mark"
+    );
+    assert!(sent(
+        &b.work.asked,
+        "POST /api/keykeeper/ciphers/4e5f6071-8293-4a41-bcd2-e3f405162738/move-to"
+    )
+    .is_empty());
+}
+
+#[test]
+fn a_login_in_another_folder_too_isnt_offered() {
+    let sorted = iso(now() - 86_400);
+    let b = both_with(
+        &sorted,
+        StandIn::start(vec![], &[]),
+        |work| {
+            cipher(work, OFFICE_WIFI)["collectionIds"] =
+                json!([IT, "9c3d4e5f-6071-4829-9ab0-c1d2e3f40516"]);
+        },
+        |_| {},
+    );
+    assert_eq!(b.accounts.sort_fix(WORK_ID, OFFICE_WIFI), None);
+}
+
+#[test]
+fn every_part_of_a_mark_is_sent_whatever_one_before_answered() {
+    use passbundle_core::server::{Device, Server, SignIn};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let v = core_vectors();
+    let account = v["account"]["pbkdf2"].clone();
+    let password = v["account"]["password"].as_str().unwrap().to_owned();
+    let parts = Arc::new(AtomicUsize::new(0));
+    let counted = parts.clone();
+    let it = StandIn::start_answering(vec![], &[], move |method, path| match (method, path) {
+        ("POST", "/identity/accounts/prelogin") => Some((200, account["prelogin"].clone())),
+        ("POST", "/identity/connect/token") => Some((
+            200,
+            json!({
+                "access_token": "a.b.c", "expires_in": 3600, "refresh_token": "next",
+                "token_type": "Bearer", "Key": account["protectedUserKey"],
+            }),
+        )),
+        // The first part fails; the rest are taken.
+        ("POST", "/api/keykeeper/ciphers/sorted") => {
+            Some(match counted.fetch_add(1, Ordering::SeqCst) {
+                0 => (500, json!(null)),
+                _ => (200, json!({ "marked": [] })),
+            })
+        }
+        _ => None,
+    });
+    let server = Server::new(&it.url, Device::this_one("d")).unwrap();
+    let SignIn::Done(mut session) = server.sign_in("ana.lopez@example.test", &password).unwrap()
+    else {
+        panic!("the stand-in lets it in");
+    };
+    let ids: Vec<String> = (0..600).map(|i| format!("item-{i}")).collect();
+    assert!(!passbundle_core::sorted::mark(&server, &mut session, &ids));
+    assert_eq!(parts.load(Ordering::SeqCst), 3);
 }

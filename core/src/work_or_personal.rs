@@ -142,11 +142,25 @@ fn is_provider(domain: &str) -> bool {
 }
 
 /// A domain as typed, compared: trimmed, lower case, without a leading "@"
-/// or trailing dots.
+/// or trailing dots, and with other letters than ASCII in its `xn--` form
+/// (`ascii_name`). Empty for one that has no such form.
 pub fn normalize_domain(value: &str) -> String {
     let d = value.trim().to_lowercase();
     let d = d.strip_prefix('@').unwrap_or(&d);
-    d.trim_end_matches('.').to_owned()
+    ascii_name(d.trim_end_matches('.')).unwrap_or_default()
+}
+
+/// A name as browsers read a website's host (WHATWG URL's domain to ASCII),
+/// the same in the clients and the vectors' checker: ASCII as it is; with
+/// other letters, its `xn--` form ("bücher.example" is
+/// "xn--bcher-kva.example"). None for a name it refuses ("a⒈.example"): a
+/// login at such a website goes to the review (`sort_login`).
+fn ascii_name(name: &str) -> Option<String> {
+    if name.is_ascii() {
+        return Some(name.to_owned());
+    }
+    let url = url::Url::parse(&format!("http://{name}/")).ok()?;
+    url.host_str().map(str::to_owned)
 }
 
 fn normalize_username(value: &str) -> String {
@@ -168,12 +182,29 @@ pub fn email_domain(username: &str) -> Option<String> {
 }
 
 /// A website's host, or none for anything that isn't a website: with "://",
-/// only http and https; without, the whole text is the address, unless what
-/// follows its first ":" isn't a port ("mailto:"). The host is what comes
-/// before the first "/", "\", "?", or "#" (browsers read a backslash there as
-/// a slash), without anything up to an "@" and without a ":port"; an IPv6
-/// address keeps its brackets. No URL parser, so every app reads it the same.
+/// only http and https; without, the whole text is the address, as long as
+/// any ":" in its name comes after a domain and before a port
+/// ("example.com:8443"), so "mailto:", "tel:", and "javascript:" aren't. The
+/// host is what comes before the first "/", "\\", "?", or "#" (browsers read
+/// a backslash there as a slash), without anything up to an "@" and without a
+/// ":port"; an IPv6 address keeps its brackets. Then as a domain is
+/// (`normalize_domain`), so a name with other letters than ASCII is in its
+/// `xn--` form; none for one that has no such form (`unresolvable`). No URL
+/// parser for the rest, so every app reads it the same.
 pub fn website_host(uri: &str) -> Option<String> {
+    host_text(uri)
+        .and_then(|host| ascii_name(&host))
+        .filter(|h| !h.is_empty())
+}
+
+/// Whether a website's host has letters other than ASCII and no `xn--` form:
+/// nothing can say which site it is, so its login goes to the review.
+pub fn unresolvable(uri: &str) -> bool {
+    host_text(uri).is_some_and(|host| ascii_name(&host).is_none())
+}
+
+/// `website_host`'s reading of the address, before the name's `xn--` form.
+fn host_text(uri: &str) -> Option<String> {
     let mut rest = uri.trim();
     if let Some(marker) = rest.find("://") {
         let scheme = rest[..marker].to_lowercase();
@@ -183,8 +214,9 @@ pub fn website_host(uri: &str) -> Option<String> {
         rest = &rest[marker + 3..];
     } else if !rest.starts_with('[') {
         let before = rest.split(['/', '\\', '?', '#']).next().unwrap_or("");
-        if let Some((_, port)) = before.split_once(':') {
-            if !port.bytes().all(|b| b.is_ascii_digit()) {
+        if let Some((name, port)) = before.split_once(':') {
+            let name = name.rsplit('@').next().unwrap_or(name);
+            if !name.contains('.') || !port.bytes().all(|b| b.is_ascii_digit()) {
                 return None;
             }
         }
@@ -204,7 +236,12 @@ pub fn website_host(uri: &str) -> Option<String> {
     if let Some(end) = port {
         host = &host[..end];
     }
-    let host = normalize_domain(host);
+    let host = host.trim().to_lowercase();
+    let host = host
+        .strip_prefix('@')
+        .unwrap_or(&host)
+        .trim_end_matches('.')
+        .to_owned();
     (!host.is_empty()).then_some(host)
 }
 
@@ -238,6 +275,14 @@ pub fn sort_login(
     work: &WorkSide,
     personal: Option<&PersonalSide>,
 ) -> Sorting {
+    // A website nothing can name: the review asks.
+    if login.uris.iter().any(|u| unresolvable(u)) {
+        return Sorting {
+            answer: WorkOrPersonal::Unsure,
+            work: Vec::new(),
+            personal: Vec::new(),
+        };
+    }
     let hosts: Vec<String> = login.uris.iter().filter_map(|u| website_host(u)).collect();
 
     // The organization's own sites: work, whatever the username.
@@ -376,7 +421,7 @@ mod tests {
     fn answers_every_vector() {
         let vectors = vectors();
         let cases = vectors["cases"].as_array().unwrap();
-        assert!(cases.len() >= 55, "{} cases", cases.len());
+        assert!(cases.len() >= 60, "{} cases", cases.len());
         for case in cases {
             let name = case["name"].as_str().unwrap();
             let uris = strings(&case["login"]["uris"]);

@@ -16,10 +16,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::accounts::Accounts;
 use crate::app::App;
 use crate::error::{Error, Result};
+use crate::server::MoveAnswer;
 use crate::vault::{Item, ItemKind, Vault};
 
 /// How long a sorted login may be moved: 7 days.
 pub const WINDOW_SECS: u64 = 7 * 86_400;
+
+/// Said when the app can't tell whether a move went: both copies are kept.
+const UNCLEAR: &str =
+    "PassBundle couldn't tell whether the login moved, so both copies are kept. Check both accounts, and delete the one you don't want.";
 
 /// Why a login can't move, in place of the move.
 const HAS_FILES: &str =
@@ -123,11 +128,16 @@ fn now_secs() -> u64 {
 }
 
 /// The organization whose own folder this item is in, in a work account.
+/// The organization whose own folder this item is in, and in no other
+/// folder: one another folder's people reach isn't the person's to take out.
 fn own_folder_of<'a>(vault: &'a Vault, item_collections: &[String]) -> Option<(&'a str, &'a str)> {
+    let [only] = item_collections else {
+        return None;
+    };
     vault
         .own_folders
         .iter()
-        .find(|(_, folder)| item_collections.contains(folder))
+        .find(|(_, folder)| *folder == only)
         .map(|(org, folder)| (org.as_str(), folder.as_str()))
 }
 
@@ -216,12 +226,16 @@ impl Accounts {
     }
 
     /// Moves a login an import sorted to the other account (`sort_fix`),
-    /// with everything it has, keeping its import's date. Its copy is saved
-    /// in the other account first, then it's taken out of this one: out of
-    /// Work by the work account's server, which moves it to the
-    /// organization's trash and logs it; out of Personal to the person's own
-    /// trash. If that's refused, the copy is deleted again and nothing has
-    /// changed. One that asks for the master password needs it first.
+    /// with everything it has, keeping its import's date. The account it's
+    /// in is the judge (the meta repo's DESIGN.md, "Fixing a sort"): its
+    /// server says first whether it may go, at the revision this app has,
+    /// and nothing is written anywhere when it says no. Then its copy is
+    /// saved in the other account, then this account's server takes it out
+    /// into its trash after checking everything again; only then is the copy
+    /// marked with the import's date. If that's refused, the copy is deleted
+    /// again; when there's no clear answer, the server is asked whether it
+    /// went, and the copy is deleted only once the server says it didn't,
+    /// else both stay. One that asks for the master password needs it first.
     /// Answers the new item's id, in the other account.
     pub fn move_sorted(&mut self, account: &str, item_id: &str) -> Result<String> {
         let fix = self.sort_fix(account, item_id).ok_or(Error::Refused(
@@ -230,7 +244,7 @@ impl Accounts {
         if let Some(why) = fix.why_not {
             return Err(Error::Server(why.into()));
         }
-        let (body, folders, sorted_at) = {
+        let (body, folders, sorted_at, revision) = {
             let app = self.get(account).ok_or(Error::SignedOut)?;
             let here = app.vault().ok_or(Error::SignedOut)?;
             let item = here.item(item_id).ok_or(Error::Damaged("no such item"))?;
@@ -242,6 +256,10 @@ impl Accounts {
                 .get(item_id)
                 .cloned()
                 .ok_or(Error::Damaged("no such item"))?;
+            let revision = item
+                .revision_date
+                .clone()
+                .ok_or(Error::Refused("sync first"))?;
             let theirs = self
                 .get(&fix.other)
                 .and_then(App::vault)
@@ -257,39 +275,58 @@ impl Accounts {
                 .map(|(_, folder)| folder.clone())
                 .into_iter()
                 .collect();
-            (body, folders, sorted_at)
+            (body, folders, sorted_at, revision)
         };
+        // Asked first: a no means nothing is written in the other account.
+        match ask(self.app(account), item_id, &revision) {
+            MoveAnswer::Movable => {}
+            MoveAnswer::Moved => return Err(Error::Server(UNCLEAR.into())),
+            MoveAnswer::Refused(why) | MoveAnswer::Unclear(why) => return Err(why),
+        }
         let other = self.app(&fix.other).ok_or(Error::SignedOut)?;
         let saved = other.save_moved(body, &folders)?;
-        mark_sorted_for_move(other, &saved.id, &sorted_at);
         let app = self.app(account).ok_or(Error::SignedOut)?;
         let taken = match app.connection() {
-            Some((server, session)) if fix.to_work => server.trash_item(session, item_id),
-            Some((server, session)) => server.move_to_personal(session, item_id),
-            None => Err(Error::SignedOut),
+            Some((server, session)) => server.take_out(session, item_id, fix.to_work, &revision),
+            None => MoveAnswer::Refused(Error::SignedOut),
         };
-        let synced = app.sync();
-        if let Err(why) = taken {
-            // No answer, or a server's own failure, isn't a refusal: it may
-            // have been taken out all the same, and then the copy is the
-            // only one left to the person. A sync tells; without one, both
-            // stay.
-            if why.offline() || matches!(why, Error::Status(500..)) {
-                let here = |v: &Vault| v.item(item_id).is_some_and(|i| !i.deleted);
-                match synced {
-                    Ok(()) if !app.vault().is_some_and(here) => return Ok(saved.id),
-                    Ok(()) => {}
-                    Err(_) => return Err(why),
+        let went = match taken {
+            MoveAnswer::Moved | MoveAnswer::Movable => Ok(()),
+            MoveAnswer::Refused(why) => Err((why, false)),
+            // No clear answer: the server says whether it went.
+            MoveAnswer::Unclear(why) => match ask(Some(&mut *app), item_id, &revision) {
+                MoveAnswer::Moved => Ok(()),
+                MoveAnswer::Movable | MoveAnswer::Refused(_) => Err((why, false)),
+                MoveAnswer::Unclear(_) => Err((why, true)),
+            },
+        };
+        let _ = app.sync();
+        match went {
+            Ok(()) => {
+                let other = self.app(&fix.other).ok_or(Error::SignedOut)?;
+                mark_sorted_for_move(other, &saved.id, &sorted_at);
+                Ok(saved.id)
+            }
+            // Nobody can say: both stay.
+            Err((_, true)) => Err(Error::Server(UNCLEAR.into())),
+            // It didn't go: the copy goes again.
+            Err((why, false)) => {
+                if let Some(other) = self.app(&fix.other) {
+                    let _ = delete_for_good(other, &saved.id);
+                    let _ = other.sync();
                 }
+                Err(why)
             }
-            // Nothing changes: the copy goes again.
-            if let Some(other) = self.app(&fix.other) {
-                let _ = delete_for_good(other, &saved.id);
-                let _ = other.sync();
-            }
-            return Err(why);
         }
-        Ok(saved.id)
+    }
+}
+
+/// This account's server's answer to whether the login may move, at the
+/// revision this app has (`Server::move_check`).
+fn ask(app: Option<&mut App>, item_id: &str, revision: &str) -> MoveAnswer {
+    match app.and_then(App::connection) {
+        Some((server, session)) => server.move_check(session, item_id, revision),
+        None => MoveAnswer::Refused(Error::SignedOut),
     }
 }
 

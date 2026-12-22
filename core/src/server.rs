@@ -745,6 +745,50 @@ fn send_refusal(error: Error) -> Error {
     }
 }
 
+/// What a server answered about moving a login out of its account
+/// (`Server::move_check`, `Server::take_out`; sort_fix.rs).
+#[derive(Debug, PartialEq)]
+pub enum MoveAnswer {
+    /// It may move now, at the revision the app has.
+    Movable,
+    /// It moved: the server's receipt.
+    Moved,
+    /// The server said no: it hasn't moved.
+    Refused(Error),
+    /// No clear answer (no reply, the server's own failure, or one it can't
+    /// see): it may or may not have moved.
+    Unclear(Error),
+}
+
+impl MoveAnswer {
+    /// Its error, if it has one.
+    pub fn into_result(self) -> Result<()> {
+        match self {
+            MoveAnswer::Movable | MoveAnswer::Moved => Ok(()),
+            MoveAnswer::Refused(e) | MoveAnswer::Unclear(e) => Err(e),
+        }
+    }
+}
+
+/// A move's answer by its status, whatever words come with it: only a 400 or
+/// a session that ended is a refusal; a 5xx with a message is still unclear.
+fn move_answer(answered: Result<(u16, Value)>) -> MoveAnswer {
+    match answered {
+        Ok((200..=299, body)) if body["moved"] == true => MoveAnswer::Moved,
+        Ok((200..=299, _)) => MoveAnswer::Movable,
+        Ok((400, body)) => {
+            MoveAnswer::Refused(message_of(&body).map_or(Error::Status(400), Error::Server))
+        }
+        Ok((401, _)) => MoveAnswer::Refused(Error::SignedOut),
+        Ok((status, body)) => {
+            MoveAnswer::Unclear(message_of(&body).map_or(Error::Status(status), Error::Server))
+        }
+        Err(e) if e.offline() || matches!(e, Error::Status(_)) => MoveAnswer::Unclear(e),
+        // Never sent: a session that couldn't be refreshed, a redirect.
+        Err(e) => MoveAnswer::Refused(e),
+    }
+}
+
 fn message_of(body: &Value) -> Option<String> {
     for key in ["message", "Message", "error_description", "ErrorModel"] {
         match &body[key] {
@@ -1737,21 +1781,50 @@ impl Server {
         Self::checked(status, body).map(|_| true)
     }
 
-    /// Takes a login an import sorted into the person's own folder out of
-    /// the organization, once its copy is in their personal account
-    /// (`POST /api/keykeeper/ciphers/<id>/move-to-personal`): the server
-    /// moves it to the organization's trash, where an owner or admin can
-    /// restore it, and logs it in the organization's event log.
-    /// Refused after the 7 days, or for anyone but its person.
-    pub fn move_to_personal(&self, session: &mut Session, id: &str) -> Result<()> {
-        let id = path_id(id)?;
-        self.call(
+    /// The app's question before it copies a login an import sorted to the
+    /// person's other account (`POST /api/keykeeper/ciphers/<id>/move-check`,
+    /// with the revision it has): this account's server is the judge of
+    /// whether it may leave (the meta repo's DESIGN.md, "Fixing a sort").
+    /// Movable, or Moved when it went already (the answer to a move whose
+    /// reply was lost).
+    pub fn move_check(&self, session: &mut Session, id: &str, revision: &str) -> MoveAnswer {
+        let Ok(id) = path_id(id) else {
+            return MoveAnswer::Refused(Error::Damaged("no such item"));
+        };
+        move_answer(self.call_answered(
             session,
             "POST",
-            &format!("/api/keykeeper/ciphers/{id}/move-to-personal"),
-            Some(json!({})),
-        )
-        .map(|_| ())
+            &format!("/api/keykeeper/ciphers/{id}/move-check"),
+            Some(json!({ "revisionDate": revision })),
+        ))
+    }
+
+    /// Takes a login out of this account once its copy is saved in the
+    /// other (`POST /api/keykeeper/ciphers/<id>/move-to-personal` out of
+    /// Work, `.../move-to-work` out of Personal, with the revision it has):
+    /// into the trash, after the server checks everything again. Moved is
+    /// the server's receipt.
+    pub fn take_out(
+        &self,
+        session: &mut Session,
+        id: &str,
+        to_work: bool,
+        revision: &str,
+    ) -> MoveAnswer {
+        let Ok(id) = path_id(id) else {
+            return MoveAnswer::Refused(Error::Damaged("no such item"));
+        };
+        let path = if to_work {
+            format!("/api/keykeeper/ciphers/{id}/move-to-work")
+        } else {
+            format!("/api/keykeeper/ciphers/{id}/move-to-personal")
+        };
+        move_answer(self.call_answered(
+            session,
+            "POST",
+            &path,
+            Some(json!({ "revisionDate": revision })),
+        ))
     }
 
     /// "Not now", to either nudge about two-step login: the server hides

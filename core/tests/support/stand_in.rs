@@ -254,6 +254,19 @@ fn serve(
                 .unwrap()
                 .clone();
             json!({ "hidePasswords": false, "data": [{ "id": "version-1", "revisionDate": "2026-11-01T09:00:00.000000Z", "savedBy": null, "cipher": cipher }] })
+        } else if let Some((id, step)) = path
+            .strip_prefix("/api/keykeeper/ciphers/")
+            .and_then(|r| r.split_once('/'))
+            .filter(|(_, step)| step.starts_with("move"))
+        {
+            // A move out of this account (sort_fix.rs): into the trash, with
+            // its receipt; asked about, whether it went.
+            let ciphers = sync["ciphers"].as_array_mut().unwrap();
+            let c = ciphers.iter_mut().find(|c| c["id"] == id).unwrap();
+            if step != "move-check" {
+                c["deletedDate"] = "2026-11-16T09:00:00.000000Z".into();
+            }
+            json!({ "moved": step != "move-check" || !c["deletedDate"].is_null() })
         } else if method == "POST" && (path == "/api/ciphers" || path == "/api/ciphers/create") {
             // A new item, given an id: the person's own, or an
             // organization's in the shared folders named with it.

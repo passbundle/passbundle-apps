@@ -1874,6 +1874,183 @@
         ]
       },
       "expected": "work"
+    },
+    {
+      "name": "a phone number isn't a website, whatever its digits",
+      "login": {
+        "username": "ana.lopez@gmail.com",
+        "uris": [
+          "tel:123"
+        ]
+      },
+      "work": {
+        "orgDomains": [
+          "harbor-dental.example"
+        ],
+        "workSites": [
+          "dentalsupply.example"
+        ],
+        "sharedWebsites": [
+          "tel:456"
+        ],
+        "email": "ana@harbor-dental.example",
+        "usernames": [
+          "ana@harbor-dental.example",
+          "ana.lopez",
+          "frontdesk"
+        ]
+      },
+      "personal": {
+        "email": "ana.lopez@gmail.com",
+        "usernames": [
+          "ana.lopez@gmail.com",
+          "analopez88",
+          "netflix-ana"
+        ]
+      },
+      "expected": "personal"
+    },
+    {
+      "name": "a script isn't a website, even with digits after its colon",
+      "login": {
+        "username": "ana.lopez@gmail.com",
+        "uris": [
+          "javascript:1"
+        ]
+      },
+      "work": {
+        "orgDomains": [
+          "harbor-dental.example"
+        ],
+        "workSites": [
+          "dentalsupply.example"
+        ],
+        "sharedWebsites": [
+          "javascript:2"
+        ],
+        "email": "ana@harbor-dental.example",
+        "usernames": [
+          "ana@harbor-dental.example",
+          "ana.lopez",
+          "frontdesk"
+        ]
+      },
+      "personal": {
+        "email": "ana.lopez@gmail.com",
+        "usernames": [
+          "ana.lopez@gmail.com",
+          "analopez88",
+          "netflix-ana"
+        ]
+      },
+      "expected": "personal"
+    },
+    {
+      "name": "a name with other letters is its xn-- form: a work site",
+      "login": {
+        "username": "ana.lopez@gmail.com",
+        "uris": [
+          "https://bücher.example/"
+        ]
+      },
+      "work": {
+        "orgDomains": [
+          "harbor-dental.example"
+        ],
+        "workSites": [
+          "xn--bcher-kva.example"
+        ],
+        "sharedWebsites": [
+          "https://www.ehr-vendor.test/login",
+          "androidapp://com.example.ehr"
+        ],
+        "email": "ana@harbor-dental.example",
+        "usernames": [
+          "ana@harbor-dental.example",
+          "ana.lopez",
+          "frontdesk"
+        ]
+      },
+      "personal": {
+        "email": "ana.lopez@gmail.com",
+        "usernames": [
+          "ana.lopez@gmail.com",
+          "analopez88",
+          "netflix-ana"
+        ]
+      },
+      "expected": "work"
+    },
+    {
+      "name": "an organization's login with other letters matches its xn-- form",
+      "login": {
+        "username": "ana.lopez@gmail.com",
+        "uris": [
+          "https://xn--bcher-kva.example/"
+        ]
+      },
+      "work": {
+        "orgDomains": [
+          "harbor-dental.example"
+        ],
+        "workSites": [
+          "dentalsupply.example"
+        ],
+        "sharedWebsites": [
+          "https://bücher.example/login"
+        ],
+        "email": "ana@harbor-dental.example",
+        "usernames": [
+          "ana@harbor-dental.example",
+          "ana.lopez",
+          "frontdesk"
+        ]
+      },
+      "personal": {
+        "email": "ana.lopez@gmail.com",
+        "usernames": [
+          "ana.lopez@gmail.com",
+          "analopez88",
+          "netflix-ana"
+        ]
+      },
+      "expected": "work"
+    },
+    {
+      "name": "a name nothing can read goes to the review",
+      "login": {
+        "username": "ana.lopez@gmail.com",
+        "uris": [
+          "https://a⒈.example/"
+        ]
+      },
+      "work": {
+        "orgDomains": [
+          "harbor-dental.example"
+        ],
+        "workSites": [
+          "dentalsupply.example"
+        ],
+        "sharedWebsites": [
+          "https://www.ehr-vendor.test/login",
+          "androidapp://com.example.ehr"
+        ],
+        "email": "ana@harbor-dental.example",
+        "usernames": [
+          "ana@harbor-dental.example",
+          "ana.lopez",
+          "frontdesk"
+        ]
+      },
+      "personal": {
+        "email": "ana.lopez@gmail.com",
+        "usernames": [
+          "ana.lopez@gmail.com",
+          "analopez88",
+          "netflix-ana"
+        ]
+      },
+      "expected": "unsure"
     }
   ]
 }

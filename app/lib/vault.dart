@@ -1426,6 +1426,8 @@ class VaultScreenState extends State<VaultScreen> {
     final answer = await whileBusy(() => Core.moveSorted(id));
     if (!mounted) return;
     if (!answer.ok) {
+      // A move with no clear answer can leave a copy in each account.
+      reload();
       showMessage(context, answer.error ?? 'Couldn\'t move it.');
       return;
     }

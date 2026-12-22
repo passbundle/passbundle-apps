@@ -292,6 +292,57 @@ fn sorting_again_after_a_personal_part_failed_keeps_whats_left_of_it() {
 }
 
 #[test]
+fn whats_left_of_a_personal_part_waits_for_its_own_account_unlocked() {
+    let work = StandIn::start(vec![], &[]);
+    as_member(&mut work.sync.lock().unwrap(), true);
+    let personal = StandIn::start(vec![], &[]);
+    as_personal(&mut personal.sync.lock().unwrap());
+    // The personal account's first import saves one, then is refused.
+    personal.refuse_after.lock().unwrap().push(Some(1));
+    let before = personal.sync.lock().unwrap()["ciphers"]
+        .as_array()
+        .unwrap()
+        .len();
+    let work_sample = Sample::new(&work.url, &[], |s| as_member(s, true));
+    let personal_sample = Sample::new(&personal.url, &[], as_personal);
+    let mut app = work_sample.unlocked();
+    let mut mine = personal_sample.unlocked();
+    let path = work_sample.path("Chrome Passwords.csv");
+    std::fs::write(&path, MIXED).unwrap();
+    app.read_import(Format::Chromium("Google Chrome"), &path, None)
+        .unwrap();
+    let side = mine.import_personal_side().unwrap();
+    app.sort_pending_import(Some(&side)).unwrap();
+    // Netflix, the forum, and the shop to Personal; the work login to Work.
+    let both_personal = [Some(Place::Personal), Some(Place::Personal)];
+    assert!(app
+        .save_sorted_import(&both_personal, Some(&mut mine))
+        .is_err());
+
+    // Locked now: what's left waits, and nothing is sent.
+    mine.lock();
+    let waiting = app.save_sorted_import(&[], Some(&mut mine)).unwrap_err();
+    assert!(waiting.to_string().contains(PERSONAL_EMAIL), "{waiting}");
+    assert!(app.save_sorted_import(&[], None).is_err());
+    assert_eq!(sent(&personal.asked, "POST /api/ciphers/import").len(), 1);
+
+    // Unlocked: the rest goes there, once, and Work isn't sent again.
+    mine.unlock(&personal_sample.password).unwrap();
+    app.save_sorted_import(&[], Some(&mut mine)).unwrap();
+    assert_eq!(sent(&personal.asked, "POST /api/ciphers/import").len(), 2);
+    let after = personal.sync.lock().unwrap()["ciphers"]
+        .as_array()
+        .unwrap()
+        .len();
+    assert_eq!(
+        after - before,
+        3,
+        "netflix, the forum, and the shop, each once"
+    );
+    assert_eq!(org_imports(&work).len(), 1);
+}
+
+#[test]
 fn a_login_in_the_own_folder_doesnt_make_its_site_work() {
     use base64::Engine;
     let key = base64::engine::general_purpose::STANDARD

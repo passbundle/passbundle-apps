@@ -747,32 +747,63 @@ fn stored_passkeys(
         .collect()
 }
 
-/// Stored values (a login's passkeys, its earlier passwords) with every
-/// encrypted string opened with `old` and encrypted again with `new`, and
-/// everything else (their dates) as it is. One that doesn't open fails.
+/// A passkey's values as stored, each encrypted, but for its date.
+const PASSKEY_VALUES: &[&str] = &[
+    "credentialId",
+    "keyType",
+    "keyAlgorithm",
+    "keyCurve",
+    "keyValue",
+    "rpId",
+    "rpName",
+    "userHandle",
+    "userName",
+    "userDisplayName",
+    "counter",
+    "discoverable",
+];
+
+/// An earlier password's values as stored: the password, encrypted.
+const HISTORY_VALUES: &[&str] = &["password"];
+
+/// What's plain in either: dates.
+const PLAIN_VALUES: &[&str] = &["creationDate", "lastUsedDate"];
+
+/// Stored entries (a login's passkeys, `PASSKEY_VALUES`; its earlier
+/// passwords, `HISTORY_VALUES`), each value opened with `old` and encrypted
+/// again with `new`, by name: an encrypted one that doesn't open, a value of
+/// a kind it doesn't know, or a name it doesn't know fails, so nothing goes
+/// across that wouldn't work there. Dates go as they are.
 fn resealed(
     stored: &serde_json::Value,
+    encrypted: &[&str],
     old: &SymmetricKey,
     new: &SymmetricKey,
 ) -> Result<serde_json::Value> {
     use serde_json::Value;
-    Ok(match stored {
-        Value::String(text) if text.starts_with("2.") => {
-            let opened = EncString::parse(text)?.decrypt_string(old)?;
-            new.encrypt_str(&opened).to_string().into()
+    let unknown = || Error::Refused("part of this login can't be opened here");
+    let entries = stored.as_array().ok_or_else(unknown)?;
+    let mut out = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let entry = entry.as_object().ok_or_else(unknown)?;
+        let mut again = serde_json::Map::new();
+        for (name, value) in entry {
+            let value = match value {
+                Value::Null => Value::Null,
+                Value::String(text) if encrypted.contains(&name.as_str()) => {
+                    let opened = EncString::parse(text)
+                        .and_then(|e| e.decrypt_string(old))
+                        .map_err(|_| unknown())?;
+                    new.encrypt_str(&opened).to_string().into()
+                }
+                Value::String(_) if PLAIN_VALUES.contains(&name.as_str()) => value.clone(),
+                _ => return Err(unknown()),
+            };
+            again.insert(name.clone(), value);
         }
-        Value::Array(entries) => entries
-            .iter()
-            .map(|entry| resealed(entry, old, new))
-            .collect::<Result<_>>()?,
-        Value::Object(entry) => Value::Object(
-            entry
-                .iter()
-                .map(|(name, value)| Ok((name.clone(), resealed(value, old, new)?)))
-                .collect::<Result<_>>()?,
-        ),
-        plain => plain.clone(),
-    })
+        out.push(Value::Object(again));
+    }
+    Ok(Value::Array(out))
 }
 
 /// What an attachment whose name or key doesn't open is called.
@@ -1996,12 +2027,13 @@ impl Vault {
             .kept
             .fido2_credentials
             .as_ref()
-            .map(|stored| resealed(stored, old, new))
+            .filter(|stored| !stored.is_null())
+            .map(|stored| resealed(stored, PASSKEY_VALUES, old, new))
             .transpose()?;
         let mut body = self.encrypt_item_from(&draft, None, Some(item), passkeys)?;
         if !item.kept.password_history.is_empty() {
             let history = serde_json::Value::Array(item.kept.password_history.clone());
-            body["passwordHistory"] = resealed(&history, old, new)?;
+            body["passwordHistory"] = resealed(&history, HISTORY_VALUES, old, new)?;
         }
         body["archivedDate"] = item.kept.archived_date.clone().into();
         if let Some(login) = body.get_mut("login") {

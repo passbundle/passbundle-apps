@@ -211,7 +211,9 @@ fn call_everything(server: &Server, session: &mut Session, password: &str) {
     // login moved out of Work (sorted.rs, sort_fix.rs).
     let _ = server.mark_sorted(session, &[some()], None);
     let _ = server.post_sorted_marks(session, &[some()], "2026-12-17T10:00:00.000Z");
-    let _ = server.move_to_personal(session, MAIL);
+    let _ = server.move_check(session, MAIL, "2026-12-17T10:00:00.000Z");
+    let _ = server.take_out(session, MAIL, false, "2026-12-17T10:00:00.000Z");
+    let _ = server.take_out(session, MAIL, true, "2026-12-17T10:00:00.000Z");
     let _ = server.create_collection(session, ORG, "2.a|b|c");
     let _ = server.create_folder(session, "2.a|b|c");
     let _ = server.rename_folder(session, "folder-1", "2.a|b|c");
@@ -655,8 +657,22 @@ fn no_request_an_account_makes_follows_a_redirect() {
             .map(|_| ()),
     );
     redirected(
+        "move check",
+        server
+            .move_check(&mut session, MAIL, "2026-12-17T10:00:00.000Z")
+            .into_result(),
+    );
+    redirected(
         "move to personal",
-        server.move_to_personal(&mut session, MAIL),
+        server
+            .take_out(&mut session, MAIL, false, "2026-12-17T10:00:00.000Z")
+            .into_result(),
+    );
+    redirected(
+        "move to work",
+        server
+            .take_out(&mut session, MAIL, true, "2026-12-17T10:00:00.000Z")
+            .into_result(),
     );
     redirected(
         "shared folder",

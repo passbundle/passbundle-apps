@@ -87,8 +87,10 @@ pub(crate) struct FileSort {
     /// Before the review's answers: what the classifier said about each
     /// item, by its place. None once the file is split.
     sorted: Option<Vec<Sorted>>,
-    /// After: the personal account's part, until it's saved.
+    /// After: the personal account's part, until it's saved, and which
+    /// account it's for (its server and email): only that one takes it.
     personal: Option<crate::import::Parsed>,
+    personal_account: Option<(String, String)>,
     to_work: usize,
     not_imported: usize,
     skipped: usize,
@@ -227,6 +229,16 @@ impl App {
         self.vault.as_ref().map(|v| v.personal_side())
     }
 
+    /// This account's server and email, while it's unlocked with a session:
+    /// which account an import's personal part is for.
+    fn account_here(&self) -> Option<(String, String)> {
+        if !self.can_save_import() {
+            return None;
+        }
+        let settings = self.settings.as_ref()?;
+        Some((settings.server.clone(), settings.email.to_lowercase()))
+    }
+
     /// Unlocked, with a session: an import can save here.
     fn can_save_import(&self) -> bool {
         self.vault.is_some() && self.server.is_some() && self.session.is_some()
@@ -306,6 +318,7 @@ impl App {
             own_folder,
             sorted: Some(sorted),
             personal: None,
+            personal_account: None,
             to_work: 0,
             not_imported: 0,
             skipped: 0,
@@ -382,6 +395,7 @@ impl App {
             sort.to_work = pending.items.len();
             if here {
                 sort.personal = Some(part);
+                sort.personal_account = personal.as_ref().and_then(|p| p.account_here());
             } else {
                 sort.not_imported = part.items.len();
             }
@@ -417,6 +431,23 @@ impl App {
             .as_ref()
             .and_then(|p| p.vault.as_ref().map(|v| v.email.clone()));
         if let Some(part) = sort.personal.take() {
+            // Only the account it was split for, unlocked: else what's left
+            // waits for it, so nothing is lost or sent twice.
+            let theirs = personal
+                .as_ref()
+                .is_some_and(|p| p.account_here() == sort.personal_account);
+            if !theirs {
+                let email = sort
+                    .personal_account
+                    .as_ref()
+                    .map(|(_, email)| email.clone())
+                    .unwrap_or_default();
+                sort.personal = Some(part);
+                self.pending_file_sort = Some(sort);
+                return Err(Error::Server(format!(
+                    "Unlock {email} to bring the rest of your personal logins in, then choose Import again."
+                )));
+            }
             match personal.as_mut() {
                 Some(p) => {
                     let before = crate::sorted::ids(p.store.sync().as_deref());

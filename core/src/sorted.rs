@@ -82,8 +82,12 @@ pub fn names_of(ciphers: &[Value]) -> impl Iterator<Item = String> + '_ {
 /// that fails, leaves the logins where the import put them, and only the 7
 /// days' move isn't offered for them.
 pub fn mark(server: &Server, session: &mut Session, ids: &[String]) -> bool {
-    ids.chunks(MARK_AT_ONCE)
-        .all(|chunk| matches!(server.mark_sorted(session, chunk, None), Ok(Some(_))))
+    // Every part is sent, whatever one before it answered.
+    let mut all = true;
+    for chunk in ids.chunks(MARK_AT_ONCE) {
+        all &= matches!(server.mark_sorted(session, chunk, None), Ok(Some(_)));
+    }
+    all
 }
 
 #[cfg(test)]
