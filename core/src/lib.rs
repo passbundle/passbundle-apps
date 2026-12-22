@@ -47,6 +47,7 @@ pub mod plans;
 pub mod push;
 pub mod pwned_passwords;
 pub mod recovery;
+pub mod recovery_code;
 pub mod restricted_types;
 pub mod secrets;
 pub mod security_key;
@@ -63,6 +64,7 @@ pub mod two_step;
 pub mod two_step_nudge;
 #[cfg(not(phone))]
 pub mod updates;
+pub mod user_key_signing;
 pub mod vault;
 
 #[cfg(target_os = "android")]
