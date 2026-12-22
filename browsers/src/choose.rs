@@ -1,6 +1,7 @@
 //! Which profiles are chosen before the person changes anything (DESIGN.md,
-//! "Which browser profiles"). In each browser, the first rule that picks
-//! anything decides:
+//! "Which browser profiles"). With no company involved, every one
+//! (`choose_all`). Where a company keeps items out of Personal (`choose`),
+//! in each browser the first rule that picks anything decides:
 //!
 //! 1. the profiles signed in with the person's PassBundle email (the one
 //!    they were invited with);
@@ -29,6 +30,8 @@ pub enum Rule {
     WorkDomain,
     /// The browser's default profile, signed in to no other account.
     BrowserDefault,
+    /// No company is involved, so every profile is.
+    EveryProfile,
 }
 
 /// A profile, chosen or not, and why.
@@ -38,6 +41,18 @@ pub struct Choice {
     pub rule: Option<Rule>,
     /// Signed in to another account: personal, never chosen by a rule.
     pub personal: bool,
+}
+
+/// The choices for someone with no company involved: every profile, in every
+/// browser, whichever account it's signed in to, so that none of what they
+/// saved is left behind.
+pub fn choose_all(profiles: &[Profile]) -> Vec<Choice> {
+    let every = Choice {
+        chosen: true,
+        rule: Some(Rule::EveryProfile),
+        personal: false,
+    };
+    vec![every; profiles.len()]
 }
 
 /// The choices for `profiles`, in their order. `email` is the person's
@@ -113,6 +128,7 @@ mod tests {
             email: email.map(str::to_owned),
             managed_by: None,
             default,
+            saving_policy: None,
             platform: Platform::Linux,
             dir: PathBuf::from(name),
             browser_dir: PathBuf::from(name),
@@ -127,6 +143,23 @@ mod tests {
             .filter(|(_, c)| c.chosen)
             .map(|(p, c)| (p.id.clone(), c.rule))
             .collect()
+    }
+
+    #[test]
+    fn with_no_company_every_profile_in_every_browser_is_chosen() {
+        let profiles = [
+            profile(Browser::Chrome, "Default", Some("ana.home@mail.test"), true),
+            profile(Browser::Chrome, "Projects", None, false),
+            profile(Browser::Firefox, "default-release", None, true),
+            profile(Browser::Firefox, "Old", Some("ana@acme.test"), false),
+        ];
+        let choices = choose_all(&profiles);
+        assert_eq!(choices.len(), 4);
+        for choice in choices {
+            assert!(choice.chosen && !choice.personal);
+            assert_eq!(choice.rule, Some(Rule::EveryProfile));
+        }
+        assert!(choose_all(&[]).is_empty());
     }
 
     #[test]

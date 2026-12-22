@@ -7,8 +7,9 @@
 //
 // The made-up computer (core/src/browser_import.rs, `make_sample`): Chrome's
 // default profile "Person 1" (signed in to nothing), "Work" (signed in with
-// the account's email), and "Home" (another account), and Firefox's default
-// profile, with a Primary Password the core made up for the test.
+// the account's email, and Chrome syncs its password saving with it), and
+// "Home" (another account), and Firefox's default profile, with a Primary
+// Password the core made up for the test.
 //
 // In a work account (`work`), the sample's organization, Contoso, keeps
 // items out of Personal and the person is a member there, with its shared
@@ -35,11 +36,15 @@ Future<void> _standIn(List<Object> args) async {
   final sync = jsonDecode(
     File('test/sample/sync.json').readAsStringSync(),
   ) as Map<String, dynamic>;
-  final work = args.length > 2 ? args[2] as String : '';
-  if (work.isNotEmpty) {
+  final work = args[2] as String;
+  final company = args[3] as bool;
+  // The sample's organization keeps items out of Personal: with `company`,
+  // its person owns it, so it doesn't bind them, but a company is involved;
+  // with `work`, they're a member it binds.
+  if (work.isNotEmpty || company) {
     final organizations = (sync['profile'] as Map)['organizations'] as List;
     final contoso = organizations.first as Map;
-    contoso['type'] = 2;
+    if (work.isNotEmpty) contoso['type'] = 2;
     sync['policies'] = [
       {
         'id': 'p1',
@@ -147,10 +152,11 @@ Future<void> _standIn(List<Object> args) async {
 /// password; answers what it was sent so far, as one text.
 ///
 /// [work] makes it a work account: "member" (no own folder yet) or
-/// "ownFolder".
+/// "ownFolder". [company] has a company involved that doesn't bind them.
 Future<String Function()> signIn(
   WidgetTester tester, {
   String work = '',
+  bool company = false,
 }) async {
   final log = File(
     '${Directory.systemTemp.createTempSync('pb-browser-import-').path}/sent.txt',
@@ -161,6 +167,7 @@ Future<String Function()> signIn(
       ports.sendPort,
       log.path,
       work,
+      company,
     ]);
     return (standIn, await ports.first as int);
   }))!;
@@ -205,7 +212,7 @@ void main() {
   });
 
   testWidgets(
-    'offered once after signing in: the profiles the rules choose, a Primary Password used once, everything encrypted before it\'s sent, and password saving turned off',
+    'offered once after signing in: every profile chosen with no company involved, only the ones left checked read, a Primary Password used once, everything encrypted before it\'s sent, and password saving turned off where that stays on this computer',
     (tester) async {
       // Tall enough for the whole menu, Send too.
       tester.view.physicalSize = const Size(1280, 1080);
@@ -219,34 +226,35 @@ void main() {
       await pumpUntil(tester, find.text('Import from your browsers'));
       // Then the profiles, found away from the screen.
       await pumpUntil(tester, find.text('Not now'));
-      // Every profile, which is which, and why it's chosen or not.
+      // Every profile, which is which, and all of them chosen, said once.
       // Each browser by the name people call it.
       expect(find.text('Chrome'), findsOneWidget);
       expect(find.text('Firefox'), findsOneWidget);
       expect(find.text('Google Chrome'), findsNothing);
-      expect(find.textContaining('Signed in as $email'), findsOneWidget);
       expect(
-        find.textContaining('Chosen: your PassBundle email'),
+        find.text(
+          'PassBundle chose every profile, so all your passwords come in. Uncheck any you don\'t want: it reads nothing until you choose Import.',
+        ),
         findsOneWidget,
       );
+      expect(find.textContaining('Signed in as $email'), findsOneWidget);
       expect(
         find.textContaining('Signed in as ana.home@mail.example.test'),
         findsOneWidget,
       );
-      expect(
-        find.textContaining('Another account, so it\'s not chosen'),
-        findsOneWidget,
-      );
-      expect(
-        find.textContaining('Chosen: the default profile'),
-        findsOneWidget,
-      );
-      expect(checked(tester, 'Work'), isTrue);
-      expect(checked(tester, 'Person 1'), isFalse);
-      expect(checked(tester, 'Home'), isFalse);
-      // Firefox's own name for its default profile reads as such.
-      expect(checked(tester, 'Default'), isTrue);
+      expect(find.textContaining('Chosen:'), findsNothing);
+      expect(find.textContaining('work'), findsNothing);
+      // Firefox's own name for its default profile reads as "Default".
+      for (final name in ['Person 1', 'Work', 'Home', 'Default']) {
+        expect(checked(tester, name), isTrue, reason: name);
+      }
       expect(find.text('default-release'), findsNothing);
+      // The person leaves two out.
+      for (final name in ['Person 1', 'Home']) {
+        await tester.tap(find.text(name));
+        await tester.pump();
+        expect(checked(tester, name), isFalse, reason: name);
+      }
       // Nothing is read before Import.
       expect(core.testBrowsersRead(), isEmpty);
 
@@ -281,12 +289,21 @@ void main() {
       );
       expect(find.text('Chrome: Work'), findsOneWidget);
       expect(find.text('Firefox: Default'), findsOneWidget);
+      // Firefox's is off; Chrome's Work profile follows its account, which
+      // PassBundle never changes, so it doesn't say it's off.
       expect(
-        find.textContaining('Password saving is off now.'),
-        findsNWidgets(2),
+        find.text('1 saved password. Password saving is off now.'),
+        findsOneWidget,
       );
+      expect(
+        find.text(
+          '2 saved passwords. PassBundle didn\'t turn off password saving here, because the change could reach your other computers through your Google account. To turn it off on this computer only, open PassBundle\'s extension in Chrome, go to Settings, then Autofill, and choose Make PassBundle your default password manager. Turning it off in Chrome\'s own settings can reach your other computers too.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Turn off'), findsNothing);
 
-      // Only the chosen profiles were read (Firefox's each time it was
+      // Only the profiles left checked were read (Firefox's each time it was
       // asked: without, with the wrong, and with the right Primary
       // Password), and none of what they hold went to the server as it is;
       // nor did the Primary Password.
@@ -333,6 +350,79 @@ void main() {
   );
 
   testWidgets(
+    'with a company involved, the profiles for work are chosen, each with why, and a personal one isn\'t; and a company\'s policy on password saving is said and followed',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 1080);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      openEmpty();
+      final core = Core();
+      final primary = core.testBrowsers(root, platform: 'linux', email: email);
+      // The company's policies on this made-up computer: Chrome's password
+      // saving off, and Firefox's kept on.
+      for (final (path, policies) in [
+        (
+          'etc/opt/chrome/policies/managed/company.json',
+          {'PasswordManagerEnabled': false},
+        ),
+        (
+          'etc/firefox/policies/policies.json',
+          {
+            'policies': {'OfferToSaveLogins': true},
+          },
+        ),
+      ]) {
+        File('$root/$path')
+          ..createSync(recursive: true)
+          ..writeAsStringSync(jsonEncode(policies));
+      }
+      await signIn(tester, company: true);
+      await pumpUntil(tester, find.text('Import from your browsers'));
+      await pumpUntil(tester, find.text('Not now'));
+      for (final why in [
+        'Chosen: your PassBundle email',
+        'Chosen: the default profile',
+        'Another account, so it\'s not chosen',
+        'PassBundle chose the profiles below for you.',
+      ]) {
+        expect(find.textContaining(why), findsOneWidget, reason: why);
+      }
+      expect(checked(tester, 'Work'), isTrue);
+      expect(checked(tester, 'Person 1'), isFalse);
+      expect(checked(tester, 'Home'), isFalse);
+      expect(checked(tester, 'Default'), isTrue);
+
+      await tester.tap(find.widgetWithText(FilledButton, 'Import'));
+      await pumpUntil(tester, find.text('Firefox\'s Primary Password'));
+      await tester.enterText(
+        find.byKey(const ValueKey('primary password')),
+        primary,
+      );
+      await tester.tap(find.text('Continue'));
+      await pumpUntil(tester, find.text('Imported from your browsers'));
+      expect(
+        find.text(
+          '2 saved passwords. Your company already turned off password saving here.',
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.text(
+          '1 saved password. Your company keeps password saving on here, so PassBundle can\'t turn it off.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Password saving is off now.'), findsNothing);
+      // Only the ones for work were read (Firefox's without its Primary
+      // Password, then with it).
+      final read = core.testBrowsersRead();
+      expect(read, hasLength(3), reason: '$read');
+      expect(read.where((id) => id.endsWith('/Profile 1')), hasLength(1));
+      expect(read.where((id) => id.startsWith('firefox:')), hasLength(2));
+    },
+  );
+
+  testWidgets(
     'Not now reads nothing, and a browser that keeps its passwords to itself goes to its own Export, said in plain words',
     (tester) async {
       // Tall enough for the whole menu, Send too.
@@ -357,7 +447,7 @@ void main() {
       await pumpUntil(tester, find.text('Not now'));
       expect(find.text('Edge'), findsOneWidget);
       // Only Edge's default profile: nothing else to read.
-      for (final name in ['Work', 'Default']) {
+      for (final name in ['Person 1', 'Work', 'Home', 'Default']) {
         await tester.tap(find.text(name));
       }
       await tester.pump();
