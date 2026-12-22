@@ -433,6 +433,7 @@ class Core {
   late final _syncSettings = _lib.lookupFunction<_Str1, _Str1>('pb_sync_settings');
   late final _lock = _lib.lookupFunction<_Str1, _Str1>('pb_lock');
   late final _signOut = _lib.lookupFunction<_Str1, _Str1>('pb_sign_out');
+  late final _deleteAccount = _lib.lookupFunction<_Str2, _Str2>('pb_delete_account');
   late final _preferences = _lib.lookupFunction<_Str1, _Str1>('pb_preferences');
   late final _lockPolicy = _lib.lookupFunction<_Str1, _Str1>('pb_lock_policy');
   late final _setPreferences = _lib.lookupFunction<_Str2, _Str2>('pb_set_preferences');
@@ -2017,6 +2018,26 @@ class Core {
           as Map<String, dynamic>,
     );
     account = answer['active'] as String? ?? '';
+    return answer;
+  }
+
+  /// Deletes the account the screens show on its server, with its master
+  /// password typed for it, then signs out of it and removes everything of
+  /// it on this device (core/src/ffi.rs, `pb_delete_account`). Once it's
+  /// gone, answers as [signOut]. Otherwise nothing changed, and the words to
+  /// show come with `onlyOwner` (and `owns`) or `noMasterPassword`, each
+  /// with the web vault's address (`webVault`).
+  static Future<Answer> deleteAccount(String password) async {
+    final answer = await _background(
+      (c, a) => c._with([
+        a,
+        password,
+      ], (p) => c._answer(c._deleteAccount(p[0], p[1]))),
+    );
+    if (answer.ok) {
+      _listed(answer.body);
+      account = answer.body['active'] as String? ?? '';
+    }
     return answer;
   }
 

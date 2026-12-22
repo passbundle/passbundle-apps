@@ -37,6 +37,8 @@ use crate::vault::{Item, ItemDraft, Sync, Vault};
 
 mod activity;
 pub(crate) mod bulk;
+mod delete_account;
+pub use delete_account::NotDeleted;
 mod fill_plan;
 mod pin;
 mod recovery;
