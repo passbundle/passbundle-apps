@@ -491,6 +491,9 @@ class Core {
   late final _testOwnHealthSeenBy = _lib.lookupFunction<_Str1, _Str1>(
     'pb_test_own_health_seen_by',
   );
+  late final _testLastUsed = _lib.lookupFunction<_Str1, _Str1>(
+    'pb_test_last_used',
+  );
   late final _reminders = _lib.lookupFunction<_Str2, _Str2>('pb_reminders');
   late final _reminderPlan = _lib.lookupFunction<_Str0, _Str0>(
     'pb_reminder_plan',
@@ -2338,6 +2341,12 @@ class Core {
   void testOwnHealthSeenBy(List<String>? names) => _with([
     jsonEncode(names),
   ], (p) => _answer(_testOwnHealthSeenBy(p[0])));
+
+  /// For tests (the core's test-hooks feature): last-used days for the
+  /// next account read while unlocked, kept as the core keeps them (sealed
+  /// with its key), replacing what's kept (core/src/app/last_used.rs).
+  void testLastUsed(Map<String, dynamic>? document) =>
+      _with([jsonEncode(document)], (p) => _answer(_testLastUsed(p[0])));
 
   /// The expiration reminders due now (core/src/expiration.rs), each said
   /// once: `title` ("2 items expire soon", or null when nothing is due),

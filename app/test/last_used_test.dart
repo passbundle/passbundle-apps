@@ -7,12 +7,12 @@
 // items to fix, with what the core says over the list. The sample vault has
 // no server behind it, so its days are kept on this device as the core keeps
 // them (core/tests/last_used.rs has them going to a server and back).
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:passbundle/core.dart';
 import 'package:passbundle/last_used.dart';
 import 'package:passbundle/main.dart';
 import 'package:passbundle/vault.dart' show ItemRow, PhoneItemRow;
@@ -43,23 +43,30 @@ String daysAgo(int days) {
 }
 
 /// Last-used days kept on this device for the sample's account, as the core
-/// keeps them (`accounts/<id>/last-used.json`): counting since [since], with
-/// each item's day.
-void keepDays(
-  String dir, {
-  required String since,
-  Map<String, String> items = const {},
-}) {
+/// keeps them (`accounts/<id>/last-used.json`, sealed with the account's
+/// key, from the first time it reads them unlocked): counting since [since],
+/// with each item's day.
+void keepDays({required String since, Map<String, String> items = const {}}) {
+  Core().testLastUsed({
+    'type': 'passbundle.last-used',
+    'since': since,
+    'items': items,
+  });
+  addTearDown(() => Core().testLastUsed(null));
+}
+
+/// What the core keeps on disk of the days, once it has read them.
+Future<String> keptOnDisk(WidgetTester tester, String dir) async {
   final folders = Directory('$dir/accounts').listSync().whereType<Directory>();
-  final settings = jsonDecode(
-    File('test/sample/settings.json').readAsStringSync(),
-  ) as Map<String, dynamic>;
-  File('${folders.single.path}/last-used.json').writeAsStringSync(
-    jsonEncode({
-      'account': '${settings['server']}\n${settings['email']}',
-      'days': {'type': 'passbundle.last-used', 'since': since, 'items': items},
-    }),
-  );
+  final file = File('${folders.single.path}/last-used.json');
+  final end = DateTime.now().add(const Duration(seconds: 20));
+  while (!file.existsSync() && DateTime.now().isBefore(end)) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 50)),
+    );
+    await tester.pump();
+  }
+  return file.readAsStringSync();
 }
 
 /// The sample's three logins made long ago, so what's listed doesn't hang on
@@ -89,13 +96,18 @@ Future<void> unlockWith(
 }) async {
   setSize(tester, size);
   final dir = openSample(changed: changed);
-  keepDays(dir, since: since ?? daysAgo(0), items: items);
+  keepDays(since: since ?? daysAgo(0), items: items);
   await tester.pumpWidget(const PassBundleApp());
   await tester.enterText(find.byType(TextField), samplePassword);
   await tester.tap(find.text('Unlock'));
   await pumpUntil(tester, find.text('Example Mail'));
   // The background sync finishes (offline: no server behind the sample).
   await pumpUntil(tester, find.textContaining('Sign in again to get changes'));
+  // Kept only encrypted: no item's id, and no day.
+  final kept = await keptOnDisk(tester, dir);
+  for (final told in [mail, backup, wifi, since ?? daysAgo(0)]) {
+    expect(kept.contains(told), isFalse, reason: told);
+  }
 }
 
 /// Whether Health's list has a login, by name, on a computer.
@@ -312,8 +324,8 @@ void main() {
     // Biometrics already on, so nothing is offered over the vault.
     PhoneStandIn(tester, status: 'setUp');
     setSize(tester, phone);
-    final dir = openSample(changed: madeLongAgo);
-    keepDays(dir, since: daysAgo(400), items: spread());
+    openSample(changed: madeLongAgo);
+    keepDays(since: daysAgo(400), items: spread());
     await tester.pumpWidget(const PassBundleApp());
     await tester.enterText(find.byType(TextField), samplePassword);
     await tester.tap(find.text('Unlock'));

@@ -197,6 +197,66 @@ fn an_older_day_on_the_server_never_wins_over_a_later_one_here() {
     );
 }
 
+/// This device keeps the days only as the server keeps them: the same
+/// ciphertext, padded, which says nothing of which logins were used or how
+/// many. Locked, nothing reads them; unlocked again, they're all there.
+#[test]
+fn this_device_keeps_only_the_servers_ciphertext() {
+    let server = StandIn::start(vec![], &[]);
+    let sample = Sample::new(&server.url, &[], |_| {});
+    let mut app = sample.unlocked();
+    app.value_to_copy(MAIL, "password").unwrap();
+    let kept = || -> Value {
+        serde_json::from_str(&std::fs::read_to_string(sample.path("last-used.json")).unwrap())
+            .unwrap()
+    };
+    // Before any sync: already encrypted, at once.
+    let before = kept();
+    let text = before.to_string();
+    assert!(
+        !text.contains(MAIL) && !text.contains(&Date::today().iso()),
+        "{text}"
+    );
+    assert!(before["sealed"].as_str().unwrap().starts_with("2."));
+
+    app.sync().unwrap();
+    let sealed = kept()["sealed"].clone();
+    assert_eq!(
+        sealed,
+        json!(server.last_used.lock().unwrap().clone().unwrap())
+    );
+    let opened = open(&user_key(), &sealed);
+    assert_eq!(opened.len() % 4096, 0);
+    assert_eq!(
+        serde_json::from_str::<Value>(&opened).unwrap()["items"][MAIL],
+        Date::today().iso()
+    );
+
+    // Two more logins used: the same length on the server.
+    let length = sealed.as_str().unwrap().len();
+    app.opened_website(BACKUP);
+    app.passkey_assert(BACKUP, "backup.example.test", &[7u8; 32], true)
+        .unwrap();
+    app.sync().unwrap();
+    assert_eq!(saves(&server), 2);
+    assert_eq!(
+        server.last_used.lock().unwrap().clone().unwrap().len(),
+        length
+    );
+
+    app.lock();
+    assert_eq!(app.last_used(MAIL), None);
+    app.unlock(&sample.password).unwrap();
+    assert_eq!(
+        app.last_used(MAIL),
+        Some((Some(Date::today()), "Today".to_owned()))
+    );
+    assert_eq!(
+        app.last_used(BACKUP),
+        Some((Some(Date::today()), "Today".to_owned()))
+    );
+}
+
 /// A report's logins, by id, each with its last day.
 fn listed(report: &Report) -> Vec<(&str, Option<Date>)> {
     report
@@ -314,7 +374,7 @@ fn a_fill_this_sync_cant_read_comes_in_at_the_next() {
     let mut app = sample.unlocked();
     let today = Date::today();
     passbundle_core::store::Store::new(sample.path(""))
-        .note_beside(MAIL, today)
+        .note_beside(MAIL, today, &user_key())
         .unwrap();
     let file = std::fs::read_dir(sample.path("last-used-beside"))
         .unwrap()

@@ -553,6 +553,7 @@ const NOT_ABOUT_A_VAULT: [(&str, &str); 64] = [
     ("pb_test_expiration", "a test hook"),
     ("pb_test_fields", "a test hook"),
     ("pb_test_own_health_seen_by", "a test hook"),
+    ("pb_test_last_used", "a test hook"),
     ("pb_test_browsers", "a test hook"),
     ("pb_test_browsers_read", "a test hook"),
     ("pb_test_managed", "a test hook"),

@@ -13,6 +13,12 @@
 //! earlier start, so devices agree whatever order they write in. A day is
 //! the device's own calendar day where it was used.
 //!
+//! The text is padded with spaces to a whole `PAD_BYTES` before it's
+//! encrypted, so the server can't tell from its length how many items were
+//! used, or that a new one was. The device keeps the same ciphertext as the
+//! server (`seal`, `open`): the days are readable only in memory, while the
+//! account is unlocked.
+//!
 //! This is the pure part: the document, noting a use, merging, what goes,
 //! the words, and Health's spans. `App` (app/last_used.rs) keeps it on the
 //! device and on the server.
@@ -21,6 +27,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use serde_json::{Map, Value};
 
+use crate::crypto::{EncString, SymmetricKey};
 use crate::expiration::Date;
 use crate::vault::{Item, ItemKind, Vault};
 
@@ -30,6 +37,11 @@ pub const DOCUMENT_TYPE: &str = "passbundle.last-used";
 
 /// The most the server keeps, as encrypted text: 1 MB, about 14,000 items.
 pub const MOST_ENCRYPTED: usize = 1024 * 1024;
+
+/// The text is padded to a whole number of these bytes before it's
+/// encrypted (`Days::padded_text`), as the web vault and the extension pad
+/// it.
+pub const PAD_BYTES: usize = 4096;
 
 /// How long the day of an item this device's last sync didn't have is
 /// kept: another device may have used a new item this one hasn't synced.
@@ -140,9 +152,23 @@ impl Days {
         Value::Object(document)
     }
 
-    /// The document as text to encrypt. serde_json keeps keys sorted.
+    /// The document as text. serde_json keeps keys sorted.
     pub fn text(&self) -> String {
         self.document().to_string()
+    }
+
+    /// The text that's encrypted: `text`, then spaces up to the next whole
+    /// `PAD_BYTES`, which JSON reads past.
+    pub fn padded_text(&self) -> String {
+        let mut text = self.text();
+        let padded = padded_len(text.len());
+        text.extend(std::iter::repeat_n(' ', padded - text.len()));
+        text
+    }
+
+    /// How long it is once padded and encrypted, from its own text.
+    pub fn sealed_len(&self) -> usize {
+        encrypted_len(padded_len(self.text().len()))
     }
 
     /// Notes that an item was used today: whether that changed anything. A
@@ -205,31 +231,69 @@ impl Days {
 
     /// What goes before writing: an item `has` doesn't have (deleted for
     /// good, or not reachable any more) once its day is more than
-    /// `KEEP_GONE_DAYS` ago; then, past what the server keeps, the oldest
-    /// days first (the same day by id).
+    /// `KEEP_GONE_DAYS` ago; then, past what the server keeps once padded
+    /// and encrypted, first the keys some other app added, then the oldest
+    /// days (the same day by id). The text itself is measured at the end,
+    /// so what's kept always fits.
     pub fn prune(&mut self, has: impl Fn(&str) -> bool, today: Date) {
         let keep_from = today.plus_days(-KEEP_GONE_DAYS).unwrap_or(today);
         self.items.retain(|id, d| has(id) || *d >= keep_from);
-        let mut plain = self.text().len();
-        if encrypted_len(plain) <= MOST_ENCRYPTED {
+        if self.sealed_len() <= MOST_ENCRYPTED {
             return;
         }
+        // Another app's keys go before any of the person's own days.
+        self.rest.clear();
+        let fits = |plain: usize| encrypted_len(padded_len(plain)) <= MOST_ENCRYPTED;
+        let mut plain = self.text().len();
         let mut oldest: Vec<(Date, String)> =
             self.items.iter().map(|(id, d)| (*d, id.clone())).collect();
         oldest.sort();
-        for (_, id) in oldest {
-            if encrypted_len(plain) <= MOST_ENCRYPTED {
+        let mut oldest = oldest.into_iter().map(|(_, id)| id);
+        while !fits(plain) {
+            let Some(id) = oldest.next() else {
                 break;
-            }
+            };
             self.items.remove(&id);
-            plain = plain.saturating_sub(entry_len(&id));
+            // `"<id>":"YYYY-MM-DD"`, and the comma between it and another,
+            // unless it was the last.
+            plain = plain.saturating_sub(entry_len(&id) + usize::from(!self.items.is_empty()));
+        }
+        // The text decides: anything the count above missed goes too.
+        while self.sealed_len() > MOST_ENCRYPTED {
+            let Some(id) = oldest.next() else {
+                break;
+            };
+            self.items.remove(&id);
         }
     }
 }
 
-/// One item's part of the document's text: `"<id>":"YYYY-MM-DD",`.
+/// One item's part of the document's text, `"<id>":"YYYY-MM-DD"`, with its
+/// id as JSON writes it (quoted, and escaped where it must be).
 fn entry_len(id: &str) -> usize {
-    id.len() + 16
+    serde_json::to_string(id).map_or(id.len() + 2, |quoted| quoted.len()) + r#":"YYYY-MM-DD""#.len()
+}
+
+/// How long a text of `plain` bytes is once padded (`Days::padded_text`).
+pub fn padded_len(plain: usize) -> usize {
+    plain.div_ceil(PAD_BYTES).max(1) * PAD_BYTES
+}
+
+/// The days encrypted with the account's key, padded: what's kept on this
+/// device and on the server. None when that's past what the server takes,
+/// so it's kept nowhere.
+pub fn seal(days: &Days, key: &SymmetricKey) -> Option<String> {
+    let sealed = key.encrypt_str(&days.padded_text()).to_string();
+    (sealed.len() <= MOST_ENCRYPTED).then_some(sealed)
+}
+
+/// The days in a ciphertext, if this key opens it and it's the document.
+pub fn open(sealed: &str, key: &SymmetricKey, today: Date) -> Option<Days> {
+    let text = EncString::parse(sealed.trim())
+        .ok()?
+        .decrypt_string(key)
+        .ok()?;
+    Days::parse(&text, today)
 }
 
 /// How long `plain` bytes are encrypted as the account's key encrypts them
@@ -404,29 +468,33 @@ pub fn ids(vault: &Vault) -> HashSet<&str> {
 }
 
 /// What this device keeps (`accounts/<id>/last-used.json`): the account
-/// it's for (its server and email: another starts over) and its days.
+/// it's for (its server and email: another starts over) and its days,
+/// sealed (`seal`), the same ciphertext the server keeps.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Kept {
     pub account: String,
-    pub days: Days,
+    pub sealed: String,
 }
 
 impl Kept {
-    pub fn parse(text: &str, today: Date) -> Option<Kept> {
+    /// What's kept, or None; a copy kept readable by an earlier version
+    /// isn't, and starts over.
+    pub fn parse(text: &str) -> Option<Kept> {
         let kept: Value = serde_json::from_str(text).ok()?;
         Some(Kept {
             account: kept.get("account")?.as_str()?.to_owned(),
-            days: Days::from_document(kept.get("days")?, today)?,
+            sealed: kept.get("sealed")?.as_str()?.to_owned(),
         })
     }
 
     pub fn text(&self) -> String {
-        serde_json::json!({ "account": self.account, "days": self.days.document() }).to_string()
+        serde_json::json!({ "account": self.account, "sealed": self.sealed }).to_string()
     }
 }
 
 /// One use noted by iOS's AutoFill beside the app (`last-used-beside/`):
-/// the item and the day, for the app to take in.
+/// the item and the day, for the app to take in. Kept encrypted with the
+/// account's key, as the days are.
 pub fn beside_text(id: &str, day: Date) -> String {
     serde_json::json!({ "id": id, "day": day.iso() }).to_string()
 }
@@ -615,7 +683,8 @@ mod tests {
             ["gone-this-week", "here"]
         );
 
-        // Past the server's 1 MB, the oldest days go first, until it fits.
+        // Past the server's 1 MB once padded and encrypted, the oldest days
+        // go first, until it fits.
         let mut big = Days {
             since: Some(d("2020-01-01")),
             ..Days::default()
@@ -625,18 +694,158 @@ mod tests {
             let id = format!("{n:08x}-0000-4000-8000-000000000000");
             big.items.insert(id, start.plus_days(n / 10).unwrap());
         }
-        assert!(encrypted_len(big.text().len()) > MOST_ENCRYPTED);
+        let all = big.clone();
+        assert!(big.sealed_len() > MOST_ENCRYPTED);
         let newest = *big.items.values().max().unwrap();
         big.prune(|_| true, d(TODAY));
-        let left = encrypted_len(big.text().len());
-        assert!(left <= MOST_ENCRYPTED, "{left}");
-        assert!(
-            left > MOST_ENCRYPTED - 1000,
-            "only as many as it takes: {left}"
-        );
+        assert!(big.sealed_len() <= MOST_ENCRYPTED, "{}", big.sealed_len());
+        assert!(kept_as_many_as_fit(&all, &big), "only as many as it takes");
         assert_eq!(*big.items.values().max().unwrap(), newest);
         let oldest_left = *big.items.values().min().unwrap();
         assert!(oldest_left > start);
+    }
+
+    /// The youngest day dropped would have pushed it past the limit.
+    fn kept_as_many_as_fit(all: &Days, pruned: &Days) -> bool {
+        let Some((day, id)) = all
+            .items
+            .iter()
+            .filter(|(id, _)| !pruned.items.contains_key(*id))
+            .map(|(id, day)| (*day, id.clone()))
+            .max()
+        else {
+            return true;
+        };
+        let mut more = pruned.clone();
+        more.items.insert(id, day);
+        more.sealed_len() > MOST_ENCRYPTED
+    }
+
+    /// Escaped ids, letters past ASCII, and the comma of each item but the
+    /// last are counted as the text has them; the text itself decides.
+    #[test]
+    fn the_prune_measures_the_text_itself() {
+        let start = d("2025-01-01");
+        let mut odd = Days {
+            since: Some(start),
+            ..Days::default()
+        };
+        // Long enough to pass 1 MB: ids JSON escapes, and UTF-8's wider letters.
+        for n in 0..9_000 {
+            let id = format!("id \"{n}\" \\ é ☃ 🔑 {n:06}-{}", "x".repeat(60));
+            odd.items.insert(id, start.plus_days(n % 700).unwrap());
+        }
+        let all = odd.clone();
+        assert!(odd.sealed_len() > MOST_ENCRYPTED);
+        odd.prune(|_| true, d(TODAY));
+        assert!(odd.sealed_len() <= MOST_ENCRYPTED);
+        assert!(kept_as_many_as_fit(&all, &odd));
+
+        // One item, and its last comma: kept when it fits; else none.
+        let mut one = days(Some("2026-01-01"), &[("only", "2026-12-01")]);
+        one.prune(|_| true, d(TODAY));
+        assert_eq!(one.items.len(), 1);
+    }
+
+    /// G6-6: keys another app added go before any of the person's own
+    /// days, and what's left always fits.
+    #[test]
+    fn another_apps_keys_go_before_any_of_the_persons_days() {
+        let mut kept = days(
+            Some("2026-12-17"),
+            &[("00000000-0000-4000-8000-000000000001", "2026-12-17")],
+        );
+        kept.rest.insert("extra".into(), json!("x".repeat(786_289)));
+        assert!(kept.sealed_len() > MOST_ENCRYPTED);
+        kept.prune(|_| true, d(TODAY));
+        assert!(kept.sealed_len() <= MOST_ENCRYPTED);
+        assert!(kept.rest.is_empty());
+        assert_eq!(kept.items.len(), 1);
+        // Under the limit, they're kept as they are.
+        let mut small = days(Some("2026-12-17"), &[("a", "2026-12-17")]);
+        small
+            .rest
+            .insert("extra".into(), json!({ "from": "another app" }));
+        let before = small.clone();
+        small.prune(|_| true, d(TODAY));
+        assert_eq!(small, before);
+    }
+
+    /// The text is padded with spaces to whole 4 KB before it's encrypted,
+    /// and JSON reads past them: the web vault and the extension write the
+    /// same document padded the same way, with its keys in their order.
+    #[test]
+    fn the_text_is_padded_to_whole_4_kb_and_both_apps_read_the_other() {
+        let three = days(
+            Some("2026-12-01"),
+            &[
+                ("a", "2026-12-17"),
+                ("b", "2026-03-02"),
+                ("c", "2026-12-16"),
+            ],
+        );
+        let padded = three.padded_text();
+        assert_eq!(padded.len(), PAD_BYTES);
+        assert!(padded.starts_with(&three.text()));
+        assert!(padded[three.text().len()..].bytes().all(|b| b == b' '));
+        assert_eq!(Days::parse(&padded, d(TODAY)), Some(three));
+        // Past one pad, the next whole one; counted in bytes.
+        let wide = days(
+            Some("2026-12-01"),
+            &[("é".repeat(2100).as_str(), "2026-12-01")],
+        );
+        assert_eq!(wide.padded_text().len(), 2 * PAD_BYTES);
+        // The most the server takes, counting the padding: 191 pads.
+        assert!(encrypted_len(191 * PAD_BYTES) <= MOST_ENCRYPTED);
+        assert!(encrypted_len(192 * PAD_BYTES) > MOST_ENCRYPTED);
+        // passbundle-clients' last-used.spec.ts reads this text, the one
+        // this core writes; this core reads the text the clients write.
+        let bank = days(Some("2026-12-01"), &[("bank", "2026-12-17")]);
+        let ours = format!(
+            "{:<width$}",
+            r#"{"items":{"bank":"2026-12-17"},"since":"2026-12-01","type":"passbundle.last-used"}"#,
+            width = PAD_BYTES
+        );
+        assert_eq!(bank.padded_text(), ours);
+        let theirs = format!(
+            "{:<width$}",
+            r#"{"type":"passbundle.last-used","since":"2026-12-01","items":{"bank":"2026-12-17"}}"#,
+            width = PAD_BYTES
+        );
+        assert_eq!(Days::parse(&theirs, d(TODAY)), Some(bank));
+    }
+
+    /// Kept on the device as the server keeps it: the account's key opens
+    /// it, another key doesn't, and nothing past what the server takes is
+    /// sealed at all.
+    #[test]
+    fn sealed_with_the_accounts_key_and_opened_only_with_it() {
+        let key = SymmetricKey::generate();
+        let kept = days(Some("2026-12-01"), &[("bank", "2026-12-17")]);
+        let sealed = seal(&kept, &key).unwrap();
+        assert!(sealed.starts_with("2."));
+        assert!(!sealed.contains("bank"));
+        assert_eq!(open(&sealed, &key, d(TODAY)), Some(kept.clone()));
+        assert_eq!(open(&sealed, &SymmetricKey::generate(), d(TODAY)), None);
+        let opened = EncString::parse(&sealed)
+            .unwrap()
+            .decrypt_string(&key)
+            .unwrap();
+        assert_eq!(opened.len(), PAD_BYTES);
+        let mut huge = kept.clone();
+        huge.rest
+            .insert("extra".into(), json!("x".repeat(MOST_ENCRYPTED)));
+        assert_eq!(seal(&huge, &key), None);
+        // What's kept says which account, and nothing readable of its days.
+        let file = Kept {
+            account: "ana@example.test".into(),
+            sealed: sealed.clone(),
+        };
+        assert_eq!(Kept::parse(&file.text()), Some(file));
+        assert_eq!(
+            Kept::parse(r#"{"account":"ana","days":{"type":"passbundle.last-used"}}"#),
+            None
+        );
     }
 
     #[test]

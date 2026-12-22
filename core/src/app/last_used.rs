@@ -4,11 +4,13 @@
 //! copied, or its website opened is noted here, once a day per item; each sync merges this device's days with
 //! the server's copy, item by item, and writes them back only when the
 //! server's lacks something. The server keeps them encrypted with the
-//! account's user key, and never learns which item was used. Nothing is
-//! noted for a local vault, which has no account.
+//! account's user key, and never learns which item was used; this device
+//! keeps the same ciphertext, padded (last_used.rs), so the days are
+//! readable only in memory while the account is unlocked. Nothing is noted
+//! for a local vault, which has no account.
 
 use super::App;
-use crate::crypto::EncString;
+use crate::crypto::SymmetricKey;
 use crate::error::{Error, Result};
 use crate::expiration::Date;
 use crate::last_used::{self, Days, Report};
@@ -23,12 +25,30 @@ impl App {
             .map(|s| synced_settings::account(&s.server, &s.email))
     }
 
-    /// The days kept here for this account.
+    /// The key the days are kept with: the account's user key, while it's
+    /// unlocked, with or without a session on its server.
+    fn days_key(&self) -> Option<&SymmetricKey> {
+        self.vault.as_ref().map(|vault| vault.user_key())
+    }
+
+    /// The days kept here for this account, opened; none while locked.
     fn kept_days(&self, today: Date) -> Days {
-        match self.days_account() {
-            Some(account) => self.store.last_used(&account, today),
-            None => Days::default(),
+        match (self.days_account(), self.days_key()) {
+            (Some(account), Some(key)) => self.days_kept(&account, key, today),
+            _ => Days::default(),
         }
+    }
+
+    /// The days kept here for `account`, opened with its key. In a test
+    /// build, days a test gave (`test_hooks::give`) are kept first, sealed.
+    fn days_kept(&self, account: &str, key: &SymmetricKey, today: Date) -> Days {
+        #[cfg(feature = "test-hooks")]
+        if let Some(days) = test_hooks::take(today) {
+            if let Some(sealed) = last_used::seal(&days, key) {
+                let _ = self.store.save_last_used(account, &sealed);
+            }
+        }
+        self.store.last_used(account, key, today)
     }
 
     /// Notes that the person used a login today: filled it, copied its
@@ -43,17 +63,21 @@ impl App {
         if item.kind != ItemKind::Login {
             return;
         }
-        let Some(account) = self.days_account() else {
+        let (Some(account), Some(key)) = (self.days_account(), self.days_key()) else {
             return;
         };
         let today = Date::today();
         if self.beside {
-            let _ = self.store.note_beside(id, today);
+            let _ = self.store.note_beside(id, today, key);
             return;
         }
-        let mut days = self.store.last_used(&account, today);
+        let mut days = self.days_kept(&account, key, today);
         if days.note(id, today) {
-            let _ = self.store.save_last_used(&account, &days);
+            // Never past what the server takes, so what's kept can be sent.
+            days.prune(|_| true, today);
+            if let Some(sealed) = last_used::seal(&days, key) {
+                let _ = self.store.save_last_used(&account, &sealed);
+            }
         }
     }
 
@@ -98,29 +122,31 @@ impl App {
             return Ok(());
         }
         let account = self.days_account().ok_or(Error::SignedOut)?;
+        let key = self.days_key().ok_or(Error::SignedOut)?.clone();
+        let today = Date::today();
+        let mut days = self.days_kept(&account, &key, today);
+        let (beside, files) = self.store.beside_uses(today, &key);
+        for (id, day) in &beside {
+            days.take(id, *day);
+        }
         let (Some(server), Some(session), Some(vault)) =
             (&self.server, self.session.as_mut(), &self.vault)
         else {
             return Err(Error::SignedOut);
         };
-        let today = Date::today();
-        let key = session.user_key().clone();
-        let mut days = self.store.last_used(&account, today);
-        let (beside, files) = self.store.beside_uses(today);
-        for (id, day) in &beside {
-            days.take(id, *day);
-        }
         let Some(remote) = server.last_used(session)? else {
             // A server without them: kept here all the same.
             self.last_used_unheard = true;
-            self.store.save_last_used(&account, &days)?;
-            self.store.remove_beside(&files);
+            days.prune(|_| true, today);
+            if let Some(sealed) = last_used::seal(&days, &key) {
+                self.store.save_last_used(&account, &sealed)?;
+                self.store.remove_beside(&files);
+            }
             return Ok(());
         };
-        let theirs = remote.as_deref().and_then(|data| {
-            let text = EncString::parse(data).ok()?.decrypt_string(&key).ok()?;
-            Days::parse(&text, today)
-        });
+        let theirs = remote
+            .as_deref()
+            .and_then(|data| last_used::open(data, &key, today));
         let mut merged = match &theirs {
             Some(theirs) => days.merged(theirs),
             None => days,
@@ -128,12 +154,51 @@ impl App {
         merged.start(today);
         let here = last_used::ids(vault);
         merged.prune(|id| here.contains(id), today);
-        self.store.save_last_used(&account, &merged)?;
-        self.store.remove_beside(&files);
-        if theirs.as_ref() != Some(&merged) {
-            let data = key.encrypt_str(&merged.text()).to_string();
-            server.save_last_used(session, &data)?;
+        if let (Some(data), true) = (remote.as_deref(), theirs.as_ref() == Some(&merged)) {
+            // The server's copy is this device's: kept here as the server keeps it.
+            self.store.save_last_used(&account, data)?;
+            self.store.remove_beside(&files);
+            return Ok(());
         }
+        // Past what the server takes even now: nothing is kept or sent, and
+        // what waits beside the app waits.
+        let Some(sealed) = last_used::seal(&merged, &key) else {
+            return Ok(());
+        };
+        self.store.save_last_used(&account, &sealed)?;
+        self.store.remove_beside(&files);
+        server.save_last_used(session, &sealed)?;
         Ok(())
+    }
+}
+
+/// Days a test gives, kept for the next account read while unlocked, as
+/// the core keeps them (the test-hooks feature; ffi.rs, `pb_test_last_used`).
+#[cfg(feature = "test-hooks")]
+pub mod test_hooks {
+    use std::sync::Mutex;
+
+    use serde_json::Value;
+
+    use crate::expiration::Date;
+    use crate::last_used::Days;
+
+    static GIVEN: Mutex<Option<Value>> = Mutex::new(None);
+
+    /// Gives the document, `{"type": "passbundle.last-used", "since",
+    /// "items"}`, replacing any given before; `null` for none.
+    pub fn give(document: Value) {
+        *GIVEN
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+            (!document.is_null()).then_some(document);
+    }
+
+    pub(super) fn take(today: Date) -> Option<Days> {
+        let given = GIVEN
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()?;
+        Days::from_document(&given, today)
     }
 }

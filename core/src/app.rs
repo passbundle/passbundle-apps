@@ -38,7 +38,7 @@ use crate::vault::{Item, ItemDraft, Sync, Vault};
 mod activity;
 pub(crate) mod bulk;
 mod fill_plan;
-mod last_used;
+pub(crate) mod last_used;
 mod pin;
 mod recovery;
 pub use activity::{ActivityCall, SEND_EVERY as ACTIVITY_SEND_EVERY};
@@ -2852,8 +2852,11 @@ impl App {
         let authenticator_data = authenticator_data(rp_id, set, counter, None);
         let signature = key.sign(&authenticator_data, client_data_hash);
         // Signed in with it: a use of its login, as a fill is
-        // (app/last_used.rs). Never for one refused above.
+        // (app/last_used.rs), and a fill in its organization's event log
+        // where it keeps one (app/activity.rs), so its "Not used" report
+        // counts it. Never for one refused above.
         self.note_use(id);
+        self.note(id, crate::activity::Action::Filled);
         Ok(PasskeyAssertion {
             authenticator_data,
             signature,

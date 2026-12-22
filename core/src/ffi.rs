@@ -3875,6 +3875,20 @@ pub unsafe extern "C" fn pb_test_expiration(given: *const c_char) -> *mut c_char
     out(json!({ "ok": true }))
 }
 
+/// Last-used days for the next account read while unlocked, kept as the
+/// core keeps them (sealed with its key), replacing what's kept, for tests
+/// (the test-hooks feature): the document, `{"type": "passbundle.last-used",
+/// "since": "YYYY-MM-DD", "items": {"<item id>": "YYYY-MM-DD"}}`, or `null`.
+///
+/// # Safety
+/// `given` is null or a NUL-terminated UTF-8 string, valid for the call.
+#[cfg(feature = "test-hooks")]
+#[no_mangle]
+pub unsafe extern "C" fn pb_test_last_used(given: *const c_char) -> *mut c_char {
+    crate::app::last_used::test_hooks::give(serde_json::from_str(&text(given)).unwrap_or_default());
+    out(json!({ "ok": true }))
+}
+
 /// Items given more fields whenever a vault opens, for tests (the
 /// test-hooks feature): `{"<item id>": [{"name", "value", "type"}]}`, each
 /// added after the item's own fields with upstream's type (0 text, 1
