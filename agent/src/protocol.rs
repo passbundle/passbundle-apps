@@ -248,8 +248,6 @@ impl<'a> Connection<'a> {
             .and_then(Value::as_i64)
             .unwrap_or(-1);
         let Some((user_id, session, shared_secret)) = self.new_session(message) else {
-            // Whatever this caller had is over too.
-            self.sessions.remove(&app_id);
             return Some(
                 json!({
                     "appId": app_id,
@@ -681,7 +679,7 @@ mod tests {
         );
         // The answer names the setup it answers.
         assert_eq!(reply["messageId"], v["setup"]["messageId"]);
-        // A setup that's turned down ends the session that appId had.
+        // A setup that's turned down names the setup, and changes nothing.
         let mut rsa = v["setup"].clone();
         rsa["publicKey"] = json!(old["rsa"]["publicKeySpki"].as_str().unwrap());
         rsa["messageId"] = json!(7);
@@ -690,7 +688,10 @@ mod tests {
             serde_json::from_str(&connection.handle(&frame.to_string()).unwrap()).unwrap();
         assert_eq!(reply["refused"], true);
         assert_eq!(reply["messageId"], 7);
-        assert!(connection.sessions.is_empty());
+        assert_eq!(
+            connection.sessions["app-1"].1.decrypt(&probe).unwrap(),
+            "test"
+        );
     }
 
     #[test]
