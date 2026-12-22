@@ -710,20 +710,26 @@ mod tests {
                 "PassBundle"
             ));
         }
-        // The Mac app: the agent in its helper takes the app's own program.
+        // The Mac app: the agent in its helper takes the host beside it, as
+        // anywhere (named as each OS names programs), and the app's own
+        // program, only on the Mac.
         let app = dir.join("PassBundle.app/Contents");
         let helper = app.join("Helpers/PassBundle Agent.app/Contents/MacOS");
         std::fs::create_dir_all(app.join("MacOS")).unwrap();
         std::fs::create_dir_all(&helper).unwrap();
-        std::fs::write(helper.join("passbundle-agent"), b"").unwrap();
-        let in_helper = helper.join("passbundle-agent");
+        let in_helper = helper.join(format!("passbundle-agent{exe}"));
+        std::fs::write(&in_helper, b"").unwrap();
         assert!(installed_with(
             &in_helper,
-            &helper.join("passbundle-agent-host"),
+            &helper.join(format!("passbundle-agent-host{exe}")),
             "PassBundle"
         ));
         assert_eq!(
-            installed_with(&in_helper, &app.join("MacOS/passbundle"), "PassBundle"),
+            installed_with(
+                &in_helper,
+                &app.join(format!("MacOS/passbundle{exe}")),
+                "PassBundle"
+            ),
             cfg!(target_os = "macos")
         );
         let _ = std::fs::remove_dir_all(dir);
