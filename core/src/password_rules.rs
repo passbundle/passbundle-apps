@@ -151,7 +151,10 @@ pub fn check(password: &str, email: Option<&str>, name: Option<&str>) -> Result<
                 .split_once('@')
                 .map_or(email.as_str(), |(local, _)| local),
         );
-        if compared.contains(bare(email).as_str())
+        // An email of separators alone compares as nothing, which every
+        // password would contain: it's no rule then.
+        let whole = bare(email);
+        if (!whole.is_empty() && compared.contains(whole.as_str()))
             || (local.chars().count() >= LOCAL_PART_FEWEST && compared.contains(local.as_str()))
         {
             return Err(Refusal::Email);
@@ -204,11 +207,21 @@ pub fn user_inputs(email: Option<&str>, name: Option<&str>) -> Vec<String> {
     inputs
 }
 
+/// How many suggestions are made before giving up: one the rules turn down
+/// for an account is rare (a word the email is in), so this many in a row
+/// means the email or name rules out nearly every word.
+const SUGGESTION_TRIES: usize = 100;
+
+/// What the screen says when no suggestion was found (`suggest`).
+pub const SUGGESTION_FAILED: &str =
+    "PassBundle couldn't suggest one for this email. Check the email, or type a sentence of your own.";
+
 /// A master password to suggest ("Suggest one", never already in the field):
 /// six random words from the generator's list (EFF's long list, 77.5 bits),
 /// between hyphens, as a local vault's suggestion is, made again until the
-/// rules take it for this account.
-pub fn suggest(email: Option<&str>, name: Option<&str>) -> Zeroizing<String> {
+/// rules take it for this account; None after `SUGGESTION_TRIES` the rules
+/// turned down, so it always comes back.
+pub fn suggest(email: Option<&str>, name: Option<&str>) -> Option<Zeroizing<String>> {
     let options = crate::generator::Options {
         kind: crate::generator::Kind::Passphrase,
         words: 6,
@@ -217,12 +230,10 @@ pub fn suggest(email: Option<&str>, name: Option<&str>) -> Zeroizing<String> {
         include_number: false,
         ..crate::generator::Options::default()
     };
-    loop {
+    (0..SUGGESTION_TRIES).find_map(|_| {
         let suggested = crate::generator::passphrase(&options).expect("six words always make one");
-        if check(&suggested, email, name).is_ok() {
-            return suggested;
-        }
-    }
+        check(&suggested, email, name).is_ok().then_some(suggested)
+    })
 }
 
 /// The password in NFC, written where there's room from the start for the
@@ -350,7 +361,7 @@ mod tests {
         // come up, and are made again: none has the email's part in it.
         let (email, name) = (Some("able@example.test"), Some("Ana Lopez"));
         for _ in 0..100 {
-            let suggested = suggest(email, name);
+            let suggested = suggest(email, name).expect("the rules take some");
             assert!(
                 check(&suggested, email, name).is_ok(),
                 "{}",
@@ -364,5 +375,37 @@ mod tests {
                 .chars()
                 .all(|c| c.is_ascii_lowercase() || c == '-'));
         }
+    }
+
+    #[test]
+    fn an_email_of_separators_alone_rules_nothing_out_and_a_suggestion_comes_back() {
+        const GOOD: &str = "seven owls hum softly at dawn";
+        for email in ["", ".", "-", "_", " ", "._- ", "..@..", "ana@example.test"] {
+            assert_eq!(check(GOOD, Some(email), None), Ok(()), "{email:?}");
+            let started = std::time::Instant::now();
+            let suggested = suggest(Some(email), None).expect("a suggestion");
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(5),
+                "{email:?}"
+            );
+            assert_eq!(check(&suggested, Some(email), None), Ok(()), "{email:?}");
+        }
+        // An unfinished email of one letter rules out every password with it
+        // (the whole email always counts): the suggestion still comes back at
+        // once, a rare one without the letter or none for the screen to say so.
+        let started = std::time::Instant::now();
+        if let Some(suggested) = suggest(Some("a"), None) {
+            assert!(!suggested.contains('a'), "{}", suggested.as_str());
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        // The email's own words still count.
+        assert_eq!(
+            check(
+                "maria.lopez loves the sea",
+                Some("maria.lopez@example.test"),
+                None
+            ),
+            Err(Refusal::Email)
+        );
     }
 }

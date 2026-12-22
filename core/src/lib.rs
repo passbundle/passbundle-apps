@@ -38,6 +38,7 @@ pub mod new_device;
 pub mod passkey;
 pub mod passkey_ask_again;
 pub mod password_rules;
+pub mod pending_checks;
 pub mod picked_icon;
 pub mod pictures;
 pub mod pin;

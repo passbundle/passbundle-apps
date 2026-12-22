@@ -1465,17 +1465,19 @@ pub unsafe extern "C" fn pb_master_password_check(
 ) -> *mut c_char {
     let (email, name) = (text(email), text(name));
     let password = Zeroizing::new(text(password));
-    out(
+    out(catch_unwind(AssertUnwindSafe(|| {
         match crate::password_rules::check(&password, given(&email), given(&name)) {
             Ok(()) => json!({ "ok": true }),
             Err(why) => json!({ "ok": false, "error": why.words(), "why": why.name() }),
-        },
-    )
+        }
+    }))
+    .unwrap_or_else(|_| json!({ "ok": false, "error": STOPPED })))
 }
 
 /// A master password to suggest for the account with this email and name
 /// (either may be empty): six random words the rules take for it
-/// (password_rules.rs, `suggest`). `{ok, password}`. Nothing is kept.
+/// (password_rules.rs, `suggest`). `{ok, password}`, or the words to show
+/// when none was found. Nothing is kept.
 ///
 /// # Safety
 /// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
@@ -1485,8 +1487,13 @@ pub unsafe extern "C" fn pb_master_password_suggest(
     name: *const c_char,
 ) -> *mut c_char {
     let (email, name) = (text(email), text(name));
-    let suggested = crate::password_rules::suggest(given(&email), given(&name));
-    out(json!({ "ok": true, "password": suggested.as_str() }))
+    out(catch_unwind(AssertUnwindSafe(|| {
+        match crate::password_rules::suggest(given(&email), given(&name)) {
+            Some(suggested) => json!({ "ok": true, "password": suggested.as_str() }),
+            None => json!({ "ok": false, "error": crate::password_rules::SUGGESTION_FAILED }),
+        }
+    }))
+    .unwrap_or_else(|_| json!({ "ok": false, "error": STOPPED })))
 }
 
 /// Text from the app, or None for empty or white space.
@@ -1516,15 +1523,16 @@ pub unsafe extern "C" fn pb_master_password_check_at_unlock(account: *const c_ch
     if taken["ok"] != true {
         return out(taken);
     }
-    if let Some(hash) = asking {
+    if let Some((hash, generation)) = asking {
         let seen = std::thread::scope(|scope| {
             scope
                 .spawn(|| crate::pwned_passwords::times_seen(&hash))
                 .join()
                 .unwrap_or(Err(crate::pwned_passwords::Unanswered))
         });
+        // For this unlock only: a later one's answer wins.
         app_value(&account, |app| {
-            app.master_password_checked(seen);
+            app.master_password_checked(seen, generation);
             Value::Null
         });
     }

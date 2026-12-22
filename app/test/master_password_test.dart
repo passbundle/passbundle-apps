@@ -379,4 +379,117 @@ void main() {
       expect(notice, findsNothing);
     },
   );
+
+  testWidgets(
+    'Suggest one comes back at once for an email of separators alone, with words the rules take in both fields',
+    (tester) async {
+      setSize(tester, const Size(1280, 1000));
+      openEmpty();
+      await openForm(tester);
+      for (final typed in ['.', '-', '_', ' ', '._- ', 'ana@example.test']) {
+        await tester.enterText(find.widgetWithText(TextField, 'Email'), typed);
+        await tester.tap(find.byKey(const ValueKey('master-password-suggest')));
+        await tester.pump();
+        final suggested = fieldText(tester, 'Master password');
+        expect(suggested, isNotEmpty, reason: typed);
+        expect(fieldText(tester, 'Master password again'), suggested);
+        expect(
+          Core().masterPasswordProblem(typed.trim(), '', suggested),
+          isNull,
+          reason: typed,
+        );
+      }
+    },
+  );
+
+  testWidgets(
+    'a master password with U+0000 in it is refused as broken text wherever it is, and nothing is sent',
+    (tester) async {
+      setSize(tester, const Size(1280, 1000));
+      openEmpty();
+      final service = await PwnedPasswords.start(tester);
+      final server = await ServerStandIn.start(tester);
+      const broken =
+          'This password has a character that can\'t be used. Type it again.';
+      for (final typed in [
+        '\u0000$goodPassword',
+        'seven owls\u0000hum softly at dawn',
+        '$goodPassword\u0000',
+      ]) {
+        expect(
+          Core().masterPasswordProblem('ana@example.test', '', typed),
+          broken,
+          reason: typed,
+        );
+        final answer = await tester.runAsync(
+          () => Core.signUp(server.url, 'ana@example.test', '', typed),
+        );
+        expect(answer!.ok, isFalse, reason: typed);
+        expect(answer.error, broken, reason: typed);
+      }
+      // Through the form too.
+      await openForm(tester, server: server.url);
+      await create(tester, 'seven owls\u0000hum softly at dawn');
+      expect(under('Master password', broken), findsOneWidget);
+      expect(service.asked, isEmpty);
+      expect(server.asked.where((a) => !a.endsWith('/api/config')), isEmpty);
+    },
+  );
+
+  testWidgets(
+    'Suggest one shows only the new master password; back to signing in, the master password is hidden again',
+    (tester) async {
+      setSize(tester, const Size(1280, 1000));
+      openEmpty();
+      await openForm(tester);
+      bool shown(String label) => !tester
+          .widget<TextField>(find.widgetWithText(TextField, label))
+          .obscureText;
+      expect(shown('Master password'), isFalse);
+      await tester.tap(find.byKey(const ValueKey('master-password-suggest')));
+      await tester.pump();
+      expect(shown('Master password'), isTrue);
+      expect(shown('Master password again'), isTrue);
+      await tester.ensureVisible(find.text('I have an account: sign in'));
+      await tester.tap(find.text('I have an account: sign in'));
+      await tester.pumpAndSettle();
+      expect(find.text('Sign in to PassBundle'), findsOneWidget);
+      expect(fieldText(tester, 'Master password'), isEmpty);
+      expect(shown('Master password'), isFalse);
+    },
+  );
+
+  testWidgets(
+    'the apps change a master password in the web vault: Account settings opens it for this account\'s server',
+    (tester) async {
+      setSize(tester, const Size(1280, 800));
+      openSample();
+      final opened = <String>[];
+      Core.debugOpenWebsite = (url) async {
+        opened.add(url);
+        return true;
+      };
+      addTearDown(() => Core.debugOpenWebsite = null);
+      await tester.pumpWidget(const PassBundleApp());
+      await tester.enterText(find.byType(TextField), samplePassword);
+      await tester.tap(find.text('Unlock'));
+      await pumpUntil(tester, find.text('Backup service'));
+      await tester.tap(find.byTooltip('Settings'));
+      // The vault's sync spins on (its server isn't there), so it never
+      // settles: wait for the row itself.
+      await pumpUntil(tester, find.byKey(const ValueKey('web-account-settings')));
+      expect(
+        find.text(
+          'Your master password, two-step login, and more, in the web vault',
+        ),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const ValueKey('web-account-settings')));
+      await tester.pump();
+      expect(opened, ['https://vault.example.test/#/settings/account']);
+      // And the notice about a leaked one goes straight to the change page.
+      expect(webVaultPasswordPath, '/#/settings/security/password');
+    },
+  );
+
 }

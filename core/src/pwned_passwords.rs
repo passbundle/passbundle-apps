@@ -140,8 +140,10 @@ fn seen_in(body: &str, suffix: &str) -> Result<u64, Unanswered> {
         }
         let count: u64 = count.parse().map_err(|_| Unanswered)?;
         lines += 1;
+        // The same hash twice says the more: a match never turns into none
+        // by the order of the lines.
         if hash == suffix {
-            seen = count;
+            seen = seen.max(count);
         }
     }
     if lines < FEWEST_LINES {
@@ -272,6 +274,24 @@ mod tests {
             let body = format!("{}\r\n{wrong}", padded(400, &[]));
             assert_eq!(seen_in(&body, suffix), Err(Unanswered), "{wrong}");
         }
+    }
+
+    #[test]
+    fn the_same_hash_twice_says_the_more_whichever_comes_first() {
+        let suffix = &ITS_HASH[5..];
+        // In the order written (`padded` sorts its lines).
+        let after = |lines: &[u64]| {
+            let mut body = padded(400, &[]);
+            for count in lines {
+                body.push_str(&format!("\r\n{suffix}:{count}"));
+            }
+            body
+        };
+        assert_eq!(seen_in(&after(&[1, 0]), suffix), Ok(1));
+        assert_eq!(seen_in(&after(&[0, 1]), suffix), Ok(1));
+        assert_eq!(seen_in(&after(&[0, 0]), suffix), Ok(0));
+        assert_eq!(seen_in(&after(&[0]), suffix), Ok(0));
+        assert_eq!(seen_in(&after(&[7, 3]), suffix), Ok(7));
     }
 
     #[test]

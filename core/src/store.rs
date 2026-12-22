@@ -167,6 +167,31 @@ impl Store {
         fs::read_to_string(self.path(name)?).ok()
     }
 
+    /// `read`, telling a file that isn't there (`Ok(None)`) from one that
+    /// couldn't be read.
+    pub(crate) fn read_existing(&self, name: &str) -> std::io::Result<Option<String>> {
+        let Some(path) = self.path(name) else {
+            return Ok(None);
+        };
+        match fs::read_to_string(path) {
+            Ok(text) => Ok(Some(text)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// `remove`, saying whether the file is gone.
+    pub(crate) fn remove_existing(&self, name: &str) -> Result<()> {
+        let Some(path) = self.path(name) else {
+            return Ok(());
+        };
+        match fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(disk(e)),
+        }
+    }
+
     /// Removes a file, if it's there.
     pub(crate) fn remove(&self, name: &str) {
         if let Some(path) = self.path(name) {
@@ -334,15 +359,21 @@ impl Store {
     /// (`MasterPasswordCheck`): neither until a master password set here
     /// couldn't be checked.
     pub fn master_password_check(&self) -> MasterPasswordCheck {
-        self.read(MASTER_PASSWORD_CHECK)
+        self.read_master_password_check().unwrap_or_default()
+    }
+
+    /// `master_password_check`, or an error when the file is there and
+    /// couldn't be read, rather than taking it for none.
+    pub fn read_master_password_check(&self) -> std::io::Result<MasterPasswordCheck> {
+        Ok(self
+            .read_existing(MASTER_PASSWORD_CHECK)?
             .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default()
+            .unwrap_or_default())
     }
 
     pub fn save_master_password_check(&self, check: &MasterPasswordCheck) -> Result<()> {
         if *check == MasterPasswordCheck::default() {
-            self.remove(MASTER_PASSWORD_CHECK);
-            return Ok(());
+            return self.remove_existing(MASTER_PASSWORD_CHECK);
         }
         self.write(
             MASTER_PASSWORD_CHECK,

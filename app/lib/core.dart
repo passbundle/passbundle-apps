@@ -1088,22 +1088,38 @@ class Core {
       _with([
             email,
             name,
-            password,
+            whole(password),
           ], (p) => _answer(_masterPasswordCheck(p[0], p[1], p[2])))
           as Map<String, dynamic>,
     );
     return answer.ok ? null : answer.error ?? '';
   }
 
+  /// A password as the core can take it whole: a C string ends at U+0000,
+  /// so the core would see only what's before it. U+FFFD in its place is
+  /// what the core refuses as broken text, so a master password with one is
+  /// refused, never set as only its start.
+  static String whole(String password) =>
+      password.replaceAll('\u0000', '\uFFFD');
+
   /// Six random words for the master password of the account with [email]
-  /// and [name], which [masterPasswordProblem] takes ("Suggest one").
-  String masterPasswordSuggestion(String email, String name) =>
-      (_with([
-                email,
-                name,
-              ], (p) => _answer(_masterPasswordSuggest(p[0], p[1])))
-              as Map<String, dynamic>)['password']
-          as String;
+  /// and [name], which [masterPasswordProblem] takes ("Suggest one"), or the
+  /// core's words when it couldn't find any.
+  ({String? password, String? error}) masterPasswordSuggestion(
+    String email,
+    String name,
+  ) {
+    final answer = Answer(
+      _with([
+            email,
+            name,
+          ], (p) => _answer(_masterPasswordSuggest(p[0], p[1])))
+          as Map<String, dynamic>,
+    );
+    return answer.ok
+        ? (password: answer.body['password'] as String?, error: null)
+        : (password: null, error: answer.error ?? '');
+  }
 
   /// Once the unlock's own sync is done: a master password set here that
   /// couldn't be checked against leaked passwords when it was is asked
@@ -1150,7 +1166,7 @@ class Core {
         server,
         email,
         name,
-        password,
+        whole(password),
       ], (p) => c._answer(c._signUp(p[0], p[1], p[2], p[3]))),
     ),
   );

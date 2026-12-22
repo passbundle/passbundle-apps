@@ -207,11 +207,8 @@ class _SignInScreenState extends State<SignInScreen> {
   /// none: back to signing in, which says so. Inside setState.
   void leaveFormIfClosed() {
     if (!creating || !closedHere) return;
-    creating = false;
-    error = null;
+    leaveCreating();
     refused = null;
-    password.clear();
-    confirm.clear();
   }
 
   /// PassBundle's server or the person's own: the other one.
@@ -440,18 +437,38 @@ class _SignInScreenState extends State<SignInScreen> {
   /// "Suggest one" (master_password.dart): six random words the rules take
   /// for this email and name, in both fields, shown so they can be written
   /// down. Never in the field before it's asked for.
+  /// When the core can't find one the rules take for this email (an email
+  /// that rules out nearly every word), it says so under the master
+  /// password, and nothing changes.
   void suggestPassword() {
     final suggested = Core().masterPasswordSuggestion(
       email.text.trim(),
       name.text.trim(),
     );
-    password.text = suggested;
-    confirm.text = suggested;
-    setState(() {
-      hidden = false;
-      formErrors = const {};
-    });
-    judge();
+    if (suggested.password case final words?) {
+      password.text = words;
+      confirm.text = words;
+      setState(() {
+        hidden = false;
+        formErrors = const {};
+      });
+      judge();
+    } else {
+      setState(() => formErrors = {'password': suggested.error ?? ''});
+    }
+  }
+
+  /// Back to signing in from making an account: the new master password's
+  /// fields emptied, and the sign-in's master password hidden again, as a
+  /// suggestion shown here left it. Inside setState.
+  void leaveCreating() {
+    creating = false;
+    error = null;
+    formErrors = const {};
+    password.clear();
+    confirm.clear();
+    strength = null;
+    hidden = true;
   }
 
   /// Makes the account, then signs in to it, as signing in does. The
@@ -523,7 +540,7 @@ class _SignInScreenState extends State<SignInScreen> {
     if (answer.body['accountMade'] == true) {
       // The account is there: signing in is what's left, with the same email.
       setState(() {
-        creating = false;
+        leaveCreating();
         working = false;
         error = answer.error;
       });
@@ -590,13 +607,7 @@ class _SignInScreenState extends State<SignInScreen> {
           error = null;
         });
       } else if (creating) {
-        setState(() {
-          creating = false;
-          error = null;
-          formErrors = const {};
-          password.clear();
-          confirm.clear();
-        });
+        setState(leaveCreating);
       } else {
         widget.onCancel?.call();
       }
@@ -955,16 +966,7 @@ class _SignInScreenState extends State<SignInScreen> {
       ),
       const SizedBox(height: 8),
       TextButton(
-        onPressed: working
-            ? null
-            : () => setState(() {
-                creating = false;
-                error = null;
-                formErrors = const {};
-                password.clear();
-                confirm.clear();
-                strength = null;
-              }),
+        onPressed: working ? null : () => setState(leaveCreating),
         child: const Text('I have an account: sign in'),
       ),
       if (managed == null)
@@ -974,7 +976,15 @@ class _SignInScreenState extends State<SignInScreen> {
         ),
       // Back to the first screen, which "Create account" was picked on.
       if (widget.backLabel case final back? when widget.onCancel != null)
-        _quiet(back, working ? null : widget.onCancel),
+        _quiet(
+          back,
+          working
+              ? null
+              : () {
+                  setState(leaveCreating);
+                  widget.onCancel!();
+                },
+        ),
     ],
   );
 
