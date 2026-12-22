@@ -106,4 +106,11 @@ binaries=("$extension/AutoFill")
 [ "$(plutil -extract NSExtension.NSExtensionAttributes.ASCredentialProviderExtensionCapabilities.ProvidesPasskeys raw "$extension/Info.plist")" = true ] \
   || { echo "The extension doesn't say it provides passkeys." >&2; exit 1; }
 [ "$(nm -gU "${binaries[@]}" 2> /dev/null | grep -c '_pb_passkey_assert$')" -gt 0 ] || { echo "The extension can't sign with a passkey." >&2; exit 1; }
-echo "The AutoFill extension is in the app, with its entitlements and the core, for passwords and passkeys."
+# And that PassBundle takes passwords another app hands over (iOS 26 and
+# later): the extension says so, and the app opens for the hand-off.
+capabilities=NSExtension.NSExtensionAttributes.ASCredentialProviderExtensionCapabilities
+[ "$(plutil -extract "$capabilities.SupportsCredentialExchange" raw "$extension/Info.plist")" = true ] \
+  && [ "$(plutil -extract "$capabilities.SupportedCredentialExchangeVersions.0" raw "$extension/Info.plist")" = 1.0 ] \
+  && [ "$(plutil -extract NSUserActivityTypes.0 raw "$built/Info.plist")" = ASCredentialExchangeActivity ] \
+  || { echo "PassBundle doesn't say it takes passwords from another app." >&2; exit 1; }
+echo "The AutoFill extension is in the app, with its entitlements and the core, for passwords and passkeys, and for another app's."

@@ -41,7 +41,7 @@ mod edit;
 mod folders;
 mod header;
 mod items;
-mod json;
+pub(crate) mod json;
 mod keys;
 pub(crate) mod listed;
 pub(crate) mod memory;

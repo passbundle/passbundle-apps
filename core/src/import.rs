@@ -22,11 +22,14 @@
 //!   login the person has for that site and username goes in "Check these:
 //!   from <browser>", to compare. Items whose passwords the person can't see
 //!   aren't compared at all.
+//! - **Items another app on the phone hands over** come in the same way
+//!   (`exchange.rs`, the Credential Exchange Format): no file, the rest alike.
 //! - Every new item is encrypted on this device with the person's keys (or
 //!   the organization's, for a shared folder), as any new item is.
 
 use std::collections::HashMap;
 
+pub mod exchange;
 mod lastpass;
 mod one_password;
 pub(crate) mod sending;
@@ -61,6 +64,9 @@ pub enum Format {
     OnePassword1pux,
     /// LastPass's CSV.
     LastPassCsv,
+    /// Handed over by another app on the phone (exchange.rs), never a file
+    /// someone picks, so it has no name in `named`.
+    Exchange,
 }
 
 impl Format {
@@ -140,6 +146,10 @@ pub struct Item {
     /// A bank account's, driver's license's, or passport's values, by
     /// upstream's property name.
     pub details: Vec<(&'static str, Zeroizing<String>)>,
+    /// The built-in template it's an item of (templates.rs), by its id: the
+    /// core's choice, never the file's. Its marker is put on after the
+    /// file's own fields are checked.
+    pub template: Option<&'static str>,
 }
 
 /// Why something in a file doesn't come in.
@@ -163,6 +173,21 @@ pub enum LeftOut {
     /// A kind of item an organization's "Remove card item type" policy
     /// removes (restricted_types.rs), as the web vault's import leaves out.
     Restricted,
+    /// A passkey PassBundle couldn't sign with: not ES256, or damaged.
+    PasskeyUnreadable,
+    /// What some passkeys keep beside their key for a site (the secret it
+    /// unlocks data with, say); the passkey itself came in.
+    PasskeyExtras,
+    /// A one-time code PassBundle can't make, for its algorithm or numbers.
+    CodeUnreadable,
+    /// A link from one item to another.
+    Link,
+    /// Who something was shared with in the other app.
+    Shared,
+    /// Something the other app added that only it knows.
+    Extra,
+    /// An item with nothing in it.
+    Empty,
 }
 
 impl LeftOut {
@@ -176,6 +201,13 @@ impl LeftOut {
             LeftOut::SshKeyUnreadable => "sshKeyUnreadable",
             LeftOut::Unreadable => "unreadable",
             LeftOut::Restricted => "restricted",
+            LeftOut::PasskeyUnreadable => "passkeyUnreadable",
+            LeftOut::PasskeyExtras => "passkeyExtras",
+            LeftOut::CodeUnreadable => "codeUnreadable",
+            LeftOut::Link => "link",
+            LeftOut::Shared => "shared",
+            LeftOut::Extra => "extra",
+            LeftOut::Empty => "empty",
         }
     }
 }
@@ -183,6 +215,8 @@ impl LeftOut {
 /// What a file holds, read and sorted, ready to be encrypted and saved.
 pub struct Parsed {
     pub format: Format,
+    /// The app that handed it over, as it names itself; None for a file.
+    pub from: Option<String>,
     /// The file was password-protected.
     pub protected: bool,
     pub items: Vec<Item>,
@@ -207,6 +241,7 @@ impl Parsed {
     fn new(format: Format) -> Parsed {
         Parsed {
             format,
+            from: None,
             protected: false,
             items: Vec::new(),
             folders: Vec::new(),
@@ -474,7 +509,7 @@ pub fn read(format: Format, file: &[u8], password: Option<&str>, vault: &Vault) 
         ));
     }
     let text = Zeroizing::new(match format {
-        Format::OnePassword1pux => String::new(),
+        Format::OnePassword1pux | Format::Exchange => String::new(),
         _ => String::from_utf8_lossy(file).into_owned(),
     });
     let text = text.as_str();
@@ -514,6 +549,7 @@ pub fn read(format: Format, file: &[u8], password: Option<&str>, vault: &Vault) 
         Format::OnePasswordCsv => one_password_csv(&table(text)?)?,
         Format::OnePassword1pux => one_password::read(file)?,
         Format::LastPassCsv => lastpass::read(&table(text)?)?,
+        Format::Exchange => exchange::read(file)?,
     };
     // No item of a kind an organization's "Remove card item type" policy
     // removes, wherever it would go (upstream's import.service.ts).
@@ -526,10 +562,39 @@ pub fn read(format: Format, file: &[u8], password: Option<&str>, vault: &Vault) 
     }
     // Our own fields come back only from our own .json.
     parsed.renamed = guard_reserved_fields(&mut parsed.items, format == Format::Json);
+    mark_templates(&mut parsed.items);
     if let Some(browser) = format.browser() {
         sort(&mut parsed, vault, browser);
     }
+    if format == Format::Exchange {
+        exchange::sort(&mut parsed, vault);
+    }
     Ok(Read::Parsed(parsed))
+}
+
+/// Puts the marker on the items of a built-in template, as the editor does
+/// on a new one (`Item::template`).
+fn mark_templates(items: &mut [Item]) {
+    if items.iter().all(|i| i.template.is_none()) {
+        return;
+    }
+    let built_in = crate::templates::built_in();
+    for item in items {
+        let Some(template) = built_in
+            .iter()
+            .find(|t| Some(t.id.as_str()) == item.template)
+        else {
+            continue;
+        };
+        let typing = crate::templates::Typing::of_fields(&template.fields);
+        let marker = crate::templates::marker(&template.id, &template.name, &typing);
+        item.fields.push(Field {
+            name: Some(crate::templates::TEMPLATE_FIELD.to_owned()),
+            value: Some(Zeroizing::new(marker)),
+            kind: 0,
+            linked_id: None,
+        });
+    }
 }
 
 const NOT_JSON: &str = "that file isn't a .json export PassBundle can read. Check that it's the file you exported, and choose its format";
@@ -1086,11 +1151,20 @@ fn key_value(item: &mut Item, notes: &mut String, key: &str, v: &str, kind: u8) 
         if !notes.is_empty() && !notes.ends_with('\n') {
             notes.push('\n');
         }
-        let lines: Vec<&str> = v
+        // Written straight into the notes: no other copy of the value.
+        notes.push_str(key);
+        notes.push_str(": ");
+        for (at, line) in v
             .split("\r\n")
             .flat_map(|l| l.split(['\r', '\n']))
-            .collect();
-        notes.push_str(&format!("{key}: {}\n", lines.join("\n")));
+            .enumerate()
+        {
+            if at > 0 {
+                notes.push('\n');
+            }
+            notes.push_str(line);
+        }
+        notes.push('\n');
     } else {
         item.fields.push(Field {
             name: Some(key.to_owned()),

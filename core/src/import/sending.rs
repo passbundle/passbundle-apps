@@ -15,6 +15,11 @@
 //! - **Nothing goes under an old key:** what's kept has to open with the
 //!   owner's key as it is now (the MAC is checked), or it's made again.
 //!
+//! - **What the server takes is checked before anything is sent:** notes
+//!   no longer than it keeps, and requests no larger than it takes
+//!   (`requests`), so a request is never refused for its size halfway
+//!   through an import.
+//!
 //! All of it is encrypted. It's in memory only, and goes when the import does.
 
 use std::collections::{HashMap, HashSet};
@@ -26,6 +31,20 @@ use crate::app::Destination;
 use crate::crypto::{EncString, SymmetricKey};
 use crate::error::{Error, Result};
 use crate::vault::{Sync, Vault};
+
+/// The longest notes the server keeps, encrypted (its `_max_note_size`
+/// unless its operator raised it).
+pub(crate) const MOST_NOTES: usize = 10_000;
+/// The most a request of items may hold: half of what the server takes in
+/// one request (20 MB), for what else the request carries.
+pub(crate) const MOST_REQUEST_BYTES: usize = 10 * 1024 * 1024;
+
+const NOTES_TOO_LONG: Error = Error::Refused(
+    "an item's notes are longer than your server keeps (about 7,000 characters), so nothing was sent. Shorten them where the file came from, then import it again",
+);
+const ITEM_TOO_LARGE: Error = Error::Refused(
+    "an item is larger than your server takes in one request (10 MB), so nothing was sent",
+);
 
 #[derive(Default)]
 pub(crate) struct Sending {
@@ -120,6 +139,41 @@ impl Sending {
                     .ok_or(Error::Damaged("an import's item wasn't encrypted"))
             })
             .collect()
+    }
+
+    /// The items `prepare` answered, in the requests they go in: at most
+    /// `most` to a request, and at most `MOST_REQUEST_BYTES` of them. Or why
+    /// none can go, before anything is sent: an item whose notes are longer
+    /// than the server keeps, or one larger than a request may be.
+    pub(crate) fn requests(
+        &self,
+        owner: Option<&str>,
+        items: &[usize],
+        most: usize,
+    ) -> Result<Vec<Vec<usize>>> {
+        let mut requests: Vec<Vec<usize>> = Vec::new();
+        let mut bytes = 0;
+        for at in items {
+            let item = self.batch(owner, &[*at])?.remove(0);
+            if item["notes"].as_str().is_some_and(|n| n.len() > MOST_NOTES) {
+                return Err(NOTES_TOO_LONG);
+            }
+            let size = serde_json::to_vec(&item).map_or(usize::MAX, |json| json.len());
+            if size > MOST_REQUEST_BYTES {
+                return Err(ITEM_TOO_LARGE);
+            }
+            match requests.last_mut() {
+                Some(last) if last.len() < most && bytes + size <= MOST_REQUEST_BYTES => {
+                    last.push(*at);
+                    bytes += size;
+                }
+                _ => {
+                    requests.push(vec![*at]);
+                    bytes = size;
+                }
+            }
+        }
+        Ok(requests)
     }
 
     /// Whether items were encrypted for `owner`, all of them with its key as

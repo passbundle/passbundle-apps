@@ -31,6 +31,9 @@ class StandIn {
   ) as Map<String, dynamic>;
   var _made = 0;
 
+  /// The session has ended: a new one takes signing in again.
+  var ended = false;
+
   String get url => 'http://127.0.0.1:${_server.port}';
 
   List<Map<String, dynamic>> get ciphers =>
@@ -68,6 +71,11 @@ class StandIn {
     }
 
     switch (path) {
+      case '/api/sync' when ended:
+        json(401, {});
+      case '/identity/connect/token'
+          when ended && text.contains('grant_type=refresh_token'):
+        json(400, {'error': 'invalid_grant'});
       case '/api/config':
         json(200, {'version': '2026.6.0'});
       case '/identity/accounts/prelogin':
@@ -488,6 +496,13 @@ void main() {
       expect(find.byKey(const ValueKey('import-to-personal')), findsNothing);
       expect(find.text('Contoso › IT'), findsOneWidget);
       expect(find.text('Contoso keeps items out of Personal.'), findsOneWidget);
+      // No shared folder until the person picks one.
+      FilledButton importButton() =>
+          tester.widget<FilledButton>(find.byKey(const ValueKey('import-go')));
+      expect(importButton().onPressed, isNull);
+      await tester.tap(find.text('Contoso › IT'));
+      await tester.pump();
+      expect(importButton().onPressed, isNotNull);
     },
   );
 

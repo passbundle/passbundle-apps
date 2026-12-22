@@ -235,6 +235,10 @@ why = "The test app for autofill: a web view whose page it serves itself, with n
 uses = ["Data(contentsOf:)", "String(contentsOf:)"]
 why = "Tests: reads the sample vault's files."
 
+["app/ios/AutoFillTests/ExchangeTests.swift"]
+uses = ["Data(contentsOf:)", "NSDictionary(contentsOf:)"]
+why = "Tests: reads the core's test vectors, and the app's Info.plist."
+
 ["tools/mac-touch-id-test/main.swift"]
 uses = ["Data(contentsOf:)"]
 why = "A test: reads the vectors' files."

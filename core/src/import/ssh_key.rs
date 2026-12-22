@@ -42,22 +42,28 @@ pub(super) struct Converted {
 /// fingerprint; None for one this doesn't read.
 pub(super) fn convert(pem: &str) -> Option<Converted> {
     if let Some(der) = pem_body(pem, "PRIVATE KEY") {
-        let info = PrivateKeyInfo::from_der(&der).ok()?;
-        if info.algorithm.oid == ED25519 {
-            let seed = OctetStringRef::from_der(info.private_key).ok()?;
-            let seed: [u8; 32] = seed.as_bytes().try_into().ok()?;
-            return ed25519(Zeroizing::new(seed), info.public_key);
-        }
-        if info.algorithm.oid == RSA {
-            return rsa_key(&rsa::RsaPrivateKey::from_pkcs8_der(&der).ok()?);
-        }
-        return None;
+        return convert_der(&der);
     }
     if let Some(der) = pem_body(pem, "RSA PRIVATE KEY") {
         return rsa_key(&rsa::RsaPrivateKey::from_pkcs1_der(&der).ok()?);
     }
     if let Some(body) = pem_body(pem, "OPENSSH PRIVATE KEY") {
         return openssh(pem, &body);
+    }
+    None
+}
+
+/// As `convert`, for a PKCS#8 document by itself, which is how the
+/// Credential Exchange Format has a key (exchange.rs).
+pub(super) fn convert_der(der: &[u8]) -> Option<Converted> {
+    let info = PrivateKeyInfo::from_der(der).ok()?;
+    if info.algorithm.oid == ED25519 {
+        let seed = OctetStringRef::from_der(info.private_key).ok()?;
+        let seed: [u8; 32] = seed.as_bytes().try_into().ok()?;
+        return ed25519(Zeroizing::new(seed), info.public_key);
+    }
+    if info.algorithm.oid == RSA {
+        return rsa_key(&rsa::RsaPrivateKey::from_pkcs8_der(der).ok()?);
     }
     None
 }

@@ -12,13 +12,16 @@
 // came in and what didn't before anything is saved, and where it goes:
 // Personal, or a shared folder the person may add to when an organization
 // keeps items out of Personal. Formats the apps don't read yet go to the web
-// vault's import.
+// vault's import. What another app on the phone hands over (exchange.dart)
+// comes in through the same dialog, with no file to choose.
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'core.dart';
+import 'exchange.dart' as phone;
 import 'theme.dart';
 import 'widgets.dart';
 
@@ -37,22 +40,41 @@ Future<String?> showExport(BuildContext context) => showDialog<String>(
 /// again (vault.dart), wherever the import was started from.
 final vaultChanged = ValueNotifier<int>(0);
 
+/// An import is open (`ImportDialog`): what another app hands over meanwhile
+/// is its to take. The dialog's own to set, as it comes and goes: locking
+/// takes it away without its answer.
+bool importOpen = false;
+
 /// Imports a file, in a dialog: [format] chosen to begin with (a browser's,
 /// from the browser import's "Import with its own Export"), and [server]
-/// for the formats the web vault imports. True if anything came in.
+/// for the formats the web vault imports. With [exchange], what another app
+/// handed over. [into] is the email of the account it goes in, said with
+/// what another app hands over. True if anything came in.
 Future<bool> showImport(
   BuildContext context, {
   String? format,
   String? server,
+  bool exchange = false,
+  String? into,
 }) async {
   final came =
       await showDialog<bool>(
         context: context,
         barrierDismissible: false,
-        builder: (_) => ImportDialog(format: format, server: server),
+        builder: (_) => ImportDialog(
+          format: format,
+          server: server,
+          exchange: exchange,
+          into: into,
+        ),
       ) ==
       true;
-  if (came) vaultChanged.value++;
+  if (came) {
+    vaultChanged.value++;
+    // What iOS suggests above the keyboard and in its passkey sheet: what
+    // came in, now (nothing elsewhere).
+    Core.suggest();
+  }
   return came;
 }
 
@@ -449,10 +471,23 @@ List<String> exportSteps(String format) {
 enum _Stage { choosing, reading, password, summary, saving, done }
 
 class ImportDialog extends StatefulWidget {
-  const ImportDialog({super.key, this.format, this.server});
+  const ImportDialog({
+    super.key,
+    this.format,
+    this.server,
+    this.exchange = false,
+    this.into,
+  });
 
   final String? format;
   final String? server;
+
+  /// Opened for what another app handed over (exchange.dart).
+  final bool exchange;
+
+  /// The email of the account it comes into, said with what another app
+  /// hands over.
+  final String? into;
 
   @override
   State<ImportDialog> createState() => _ImportDialogState();
@@ -471,10 +506,99 @@ class _ImportDialogState extends State<ImportDialog> {
   String? to;
   int added = 0;
 
+  /// The account it's for, as it was when the dialog opened.
+  final account = Core.account;
+
+  /// A read is on its way to the core now.
+  bool reading = false;
+
+  /// The core may hold what was read, until it's saved or forgotten.
+  bool held = false;
+
+  @override
+  void initState() {
+    super.initState();
+    importOpen = true;
+    if (widget.exchange) {
+      stage = _Stage.reading;
+      WidgetsBinding.instance.addPostFrameCallback((_) => takeExchange());
+    }
+    phone.exchange.addListener(exchangeArrived);
+  }
+
   @override
   void dispose() {
+    phone.exchange.removeListener(exchangeArrived);
+    importOpen = false;
+    // Nothing read stays in the core once the dialog has gone, however it
+    // went (locking, another account shown, or Cancel). A read still on its
+    // way is forgotten as it comes back.
+    if (held && !reading) Core().importCancel(account);
+    // One that arrived while this had something else to ask about.
+    if (phone.exchange.waiting) scheduleMicrotask(phone.exchange.again);
     password.dispose();
     super.dispose();
+  }
+
+  /// Closing: what arrives from now on is the vault's to take.
+  bool closing = false;
+
+  void close() {
+    closing = true;
+    Navigator.of(context).pop(added > 0);
+  }
+
+  /// The person followed the steps here, and the other app handed its items
+  /// over: they're what this import is for now. Not over a file that's being
+  /// asked about.
+  void exchangeArrived() {
+    if (closing ||
+        !phone.exchange.waiting ||
+        phone.exchange.signInFirst ||
+        stage != _Stage.choosing) {
+      return;
+    }
+    // With more than one account, the vault asks which, then takes them.
+    if (phone.signedInAccounts() > 1) {
+      close();
+      return;
+    }
+    takeExchange();
+  }
+
+  /// Reads what another app handed over, and shows it as a file's.
+  Future<void> takeExchange() async {
+    if (!mounted) return;
+    path = null;
+    fileName = null;
+    setState(() {
+      stage = _Stage.reading;
+      error = null;
+    });
+    reading = true;
+    final answer = await whileBusy(Core.exchangeRead);
+    reading = false;
+    if (!mounted) {
+      // Gone meanwhile: what was read doesn't stay.
+      if (answer.ok) Core().importCancel(account);
+      return;
+    }
+    held = answer.ok;
+    // Signed out on the server: nothing was asked for, and it waits.
+    if (!answer.ok && answer.signedOut) phone.exchange.signInFirst = true;
+    // It's used, or waits on if the vault locked meanwhile.
+    await phone.exchange.check();
+    if (!mounted) return;
+    // The notice over the vault says what to do.
+    if (widget.exchange && phone.exchange.signInFirst) return close();
+    if (answer.ok) {
+      showSummary(answer);
+    } else {
+      setState(() {
+        stage = _Stage.choosing;
+        error = answer.error ?? 'PassBundle couldn\'t read what the other app sent.';
+      });
+    }
   }
 
   ImportFormat get chosen => importFormats.firstWhere(
@@ -514,10 +638,17 @@ class _ImportDialogState extends State<ImportDialog> {
     final at = path;
     if (at == null) return;
     setState(() => stage = _Stage.reading);
+    reading = true;
     final answer = await whileBusy(
       () => Core.importRead(format, at, filePassword),
     );
-    if (!mounted) return;
+    reading = false;
+    if (!mounted) {
+      // Gone meanwhile: what was read doesn't stay.
+      if (answer.ok) Core().importCancel(account);
+      return;
+    }
+    held = answer.ok;
     if (!answer.ok) {
       setState(() {
         stage = _Stage.choosing;
@@ -536,20 +667,20 @@ class _ImportDialogState extends State<ImportDialog> {
         });
       default:
         password.clear();
-        final personal = answer.body['personal'] == true;
-        final folders = ((answer.body['sharedFolders'] as List?) ?? const [])
-            .cast<Map<String, dynamic>>();
-        setState(() {
-          summary = answer.body;
-          wrongPassword = false;
-          to = personal
-              ? 'personal'
-              : folders.isEmpty
-              ? null
-              : 'folder:${folders.first['id']}';
-          stage = _Stage.summary;
-        });
+        showSummary(answer);
     }
+  }
+
+  /// What came in, before anything is saved, and where it may go.
+  void showSummary(Answer answer) {
+    final personal = answer.body['personal'] == true;
+    setState(() {
+      summary = answer.body;
+      wrongPassword = false;
+      // A shared folder only once the person picks it.
+      to = personal ? 'personal' : null;
+      stage = _Stage.summary;
+    });
   }
 
   Future<void> save() async {
@@ -588,10 +719,11 @@ class _ImportDialogState extends State<ImportDialog> {
 
   void cancel() {
     if (stage == _Stage.summary || stage == _Stage.password) {
-      Core().importCancel();
+      Core().importCancel(account);
+      held = false;
     }
     Core.forgetPicked();
-    Navigator.of(context).pop(added > 0);
+    close();
   }
 
   Future<void> openWebVault() async {
@@ -666,7 +798,7 @@ class _ImportDialogState extends State<ImportDialog> {
     ],
     _Stage.done => [
       FilledButton(
-        onPressed: () => Navigator.of(context).pop(added > 0),
+        onPressed: close,
         child: const Text('Done'),
       ),
     ],
@@ -683,8 +815,15 @@ class _ImportDialogState extends State<ImportDialog> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
+        // On an iPhone whose Passwords app can, that first: no file.
+        if (phone.exchange.here) ...[
+          const phone.ExchangeSteps(key: ValueKey('import-exchange')),
+          const SizedBox(height: 20),
+        ],
         Text(
-          'Choose what the file is from. PassBundle shows what\'s in it before anything is saved.',
+          phone.exchange.here
+              ? 'Or choose a file, and what it\'s from. PassBundle shows what\'s in it before anything is saved.'
+              : 'Choose what the file is from. PassBundle shows what\'s in it before anything is saved.',
           style: muted,
         ),
         RadioGroup<String>(
@@ -795,19 +934,31 @@ class _ImportDialogState extends State<ImportDialog> {
     final personal = summary['personal'] == true;
     final shared = to?.startsWith('folder:') ?? false;
     final checkFolder = summary['checkFolder'] as String?;
+    // The app that handed it over, by its name for itself; null for a file.
+    final from = summary['from'] as String?;
+    final there = from ?? 'the app it came from';
     final lines = <String>[
       if (items == 0)
-        'Nothing in this file comes in.'
+        from == null
+            ? 'Nothing in this file comes in.'
+            : 'Nothing $from sent comes in.'
       else
         '${_items(items)} come${items == 1 ? 's' : ''} in: ${parts.join(', ')}.',
       if (n('folders') > 0 && !shared)
         'With ${n('folders')} ${plural(n('folders'), 'folder', 'folders')}; one you have already by the same name is used.',
-      if (n('folders') > 0 && shared) 'Everything goes in the one shared folder; the file\'s folders aren\'t kept.',
+      if (n('passkeys') > 0)
+        '${n('passkeys')} ${plural(n('passkeys'), 'passkey comes', 'passkeys come')} too, to sign in with from PassBundle.',
+      if (n('folders') > 0 && shared)
+        from == null
+            ? 'Everything goes in the one shared folder; the file\'s folders aren\'t kept.'
+            : 'Everything goes in the one shared folder; its folders aren\'t kept.',
       if (n('archived') > 0)
         '${n('archived')} ${plural(n('archived'), 'is', 'are')} archived, and stay${n('archived') == 1 ? 's' : ''} in Archive.',
-      if (n('toCheck') > 0 && checkFolder != null && !shared)
+      if (n('toCheck') > 0 && from != null)
+        '${n('toCheck')} ${plural(n('toCheck'), 'is', 'are')} for a login you already have, but not the same: a different password, or something yours doesn\'t have.${checkFolder != null && !shared ? ' ${plural(n('toCheck'), 'It goes', 'They go')} in "$checkFolder" for you to compare.' : ''}'
+      else if (n('toCheck') > 0 && checkFolder != null && !shared)
         '${n('toCheck')} ${plural(n('toCheck'), 'has', 'have')} a different password from a login you already have, so ${plural(n('toCheck'), 'it goes', 'they go')} in "$checkFolder" for you to compare.',
-      if (n('toCheck') > 0 && shared)
+      if (n('toCheck') > 0 && shared && from == null)
         '${n('toCheck')} ${plural(n('toCheck'), 'has', 'have')} a different password from a login you already have.',
       for (final left
           in ((summary['leftOut'] as List?) ?? const [])
@@ -816,7 +967,7 @@ class _ImportDialogState extends State<ImportDialog> {
           ('noPassword', final c) =>
             '$c saved ${plural(c, 'sign-in has', 'sign-ins have')} no password, so ${plural(c, 'it\'s', 'they\'re')} skipped.',
           ('alreadyThere', final c) =>
-            '$c ${plural(c, 'is', 'are')} already in your vault, or twice in the file, so ${plural(c, 'it\'s', 'they\'re')} left out.',
+            '$c ${plural(c, 'is', 'are')} already in your vault, or ${from == null ? 'twice in the file' : 'came twice'}, so ${plural(c, 'it\'s', 'they\'re')} left out.',
           ('unknownKind', final c) =>
             '$c ${plural(c, 'is a kind', 'are kinds')} of item PassBundle doesn\'t know, so ${plural(c, 'it\'s', 'they\'re')} left out.',
           ('firefoxAccount', _) => 'Firefox\'s own account entry is left out.',
@@ -828,6 +979,20 @@ class _ImportDialogState extends State<ImportDialog> {
             '$c ${plural(c, 'item', 'items')} couldn\'t be read, so ${plural(c, 'it\'s', 'they\'re')} left out.',
           ('restricted', final c) =>
             '$c ${plural(c, 'item is', 'items are')} of a kind an organization you\'re in doesn\'t allow, so ${plural(c, 'it\'s', 'they\'re')} left out.',
+          ('passkeyUnreadable', final c) =>
+            '$c ${plural(c, 'passkey is', 'passkeys are')} of a kind PassBundle can\'t sign in with, so ${plural(c, 'it\'s', 'they\'re')} left out. Keep ${plural(c, 'it', 'them')} in $there.',
+          ('passkeyExtras', final c) =>
+            '$c ${plural(c, 'passkey', 'passkeys')} also ${plural(c, 'holds', 'hold')} a secret some sites unlock data with, which PassBundle can\'t keep yet. ${plural(c, 'It signs', 'They sign')} in, but keep ${plural(c, 'it', 'them')} in $there too.',
+          ('codeUnreadable', final c) =>
+            '$c one-time ${plural(c, 'code is', 'codes are')} of a kind PassBundle can\'t make, so ${plural(c, 'it\'s', 'they\'re')} left out. Keep ${plural(c, 'it', 'them')} in $there.',
+          ('link', final c) =>
+            '$c ${plural(c, 'link', 'links')} from one item to another ${plural(c, 'is', 'are')} left out.',
+          ('shared', final c) =>
+            '$c ${plural(c, 'was', 'were')} shared with other people in $there. That doesn\'t come over.',
+          ('extra', final c) =>
+            '$c ${plural(c, 'has', 'have')} details only $there knows, which are left out.',
+          ('empty', final c) =>
+            '$c ${plural(c, 'item has', 'items have')} nothing in ${plural(c, 'it', 'them')}, so ${plural(c, 'it\'s', 'they\'re')} left out.',
           (_, final c) => '$c ${plural(c, 'item is', 'items are')} left out.',
         },
       if (n('renamed') > 0)
@@ -838,6 +1003,17 @@ class _ImportDialogState extends State<ImportDialog> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
+        if (from != null)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: Text(
+              widget.into == null
+                  ? 'From $from'
+                  : 'From $from, into ${widget.into}',
+              key: const ValueKey('import-from'),
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+          ),
         for (final line in lines)
           Padding(
             padding: const EdgeInsets.only(bottom: 6),
@@ -845,7 +1021,7 @@ class _ImportDialogState extends State<ImportDialog> {
           ),
         if (!personal && folders.isEmpty)
           Text(
-            '${keepsOut ?? 'Your organization'} keeps items out of Personal, and you have no shared folder you can add to. Ask an admin for one, then import the file into it.',
+            '${keepsOut ?? 'Your organization'} keeps items out of Personal, and you have no shared folder you can add to. Ask an admin for one, then ${from == null ? 'import the file into it' : 'start again in $from'}.',
             key: const ValueKey('import-nowhere'),
             style: muted,
           )
@@ -885,7 +1061,8 @@ class _ImportDialogState extends State<ImportDialog> {
 
   Widget doneStage(BuildContext context) {
     final muted = TextStyle(color: context.colors.muted, height: 1.35);
-    final plain = summary['protected'] != true;
+    final from = summary['from'] as String?;
+    final plain = from == null && summary['protected'] != true;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
@@ -895,6 +1072,13 @@ class _ImportDialogState extends State<ImportDialog> {
           key: const ValueKey('import-done'),
           style: muted,
         ),
+        if (from != null) ...[
+          const SizedBox(height: 8),
+          Text(
+            '$from still has ${added == 1 ? 'it' : 'them'} too. Check that everything is here before you delete anything there.',
+            style: muted,
+          ),
+        ],
         if (plain) ...[
           const SizedBox(height: 8),
           Text(

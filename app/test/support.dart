@@ -423,11 +423,14 @@ class PhoneStandIn {
         case 'pushStatus':
           return push?.status();
         default:
-          return null;
+          return other(call);
       }
     });
     addTearDown(() => messenger.setMockMethodCallHandler(Core.platform, null));
   }
+
+  /// What else a test's own phone answers.
+  Future<Object?> other(MethodCall call) async => null;
 
   /// "setUp", "notSetUp", or "unavailable", as Biometric.status() says.
   String status;

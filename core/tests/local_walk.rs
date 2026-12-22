@@ -383,6 +383,13 @@ fn every_call_on(on: &On, walked: &mut Walked) {
         put("pb_biometric_enroll", pb_biometric_enroll(id));
         put("pb_biometric_unlock", pb_biometric_unlock(id));
         put("pb_biometric_remove", pb_biometric_remove(id));
+        // What another app on the phone hands over: a whole document, so a
+        // refusal is of the vault, not of what's in it.
+        let handed = br#"{"version":{"major":1,"minor":0},"exporterDisplayName":"Another app","accounts":[{"id":"AA","username":"","email":"","collections":[],"items":[{"id":"AQ","title":"Handed over","credentials":[{"type":"basic-auth","username":{"fieldType":"string","value":"ana"}}]}]}]}"#;
+        put(
+            "pb_import_exchange",
+            pb_import_exchange(id, handed.as_ptr(), handed.len()),
+        );
         let to_import = file("import.json");
         put(
             "pb_import_read",
@@ -1581,6 +1588,7 @@ fn every_call_on_a_local_vault_sends_nothing_and_each_refusal_says_so() {
         ("pb_bulk with a password", AS_TEXT),
         ("pb_pin_set", AS_TEXT),
         ("pb_import_read", NOT_YET),
+        ("pb_import_exchange", NOT_YET),
         ("pb_import_save", NOT_YET),
         ("pb_import_cancel", NOT_YET),
         ("pb_browser_profiles", NOT_YET),

@@ -667,14 +667,27 @@ class Core {
   /// Whether [id] (the one shown, without one) is a local vault's.
   static bool isLocal([String? id]) => locals.contains(id ?? account);
 
-  /// Keeps [locals] as an answer listing the accounts says, and answers it.
+  /// The ids here that are accounts signed in to a server, not local
+  /// vaults, as the core last listed them: read without asking the core,
+  /// which may be busy with a sync.
+  static final signedIn = <String>{};
+
+  /// Keeps [locals] and [signedIn] as an answer listing the accounts says,
+  /// and answers it.
   static T _listed<T>(T answer) {
     if (answer is Map && answer['accounts'] is List) {
+      final all = (answer['accounts'] as List).whereType<Map>();
       locals
         ..clear()
         ..addAll([
-          for (final a in answer['accounts'] as List)
-            if (a is Map && a['local'] == true) a['id'] as String,
+          for (final a in all)
+            if (a['local'] == true) a['id'] as String,
+        ]);
+      signedIn
+        ..clear()
+        ..addAll([
+          for (final a in all)
+            if (a['local'] != true) a['id'] as String,
         ]);
     }
     return answer;
@@ -2520,7 +2533,36 @@ class Core {
   );
 
   /// Forgets the file read last, wiping what it held.
-  void importCancel() => _with([account], (p) => _answer(_importCancel(p[0])));
+  /// With [of], an account other than the one shown (one an import dialog
+  /// was opened for).
+  void importCancel([String? of]) =>
+      _with([of ?? account], (p) => _answer(_importCancel(p[0])));
+
+  /// On an iPhone, what another app hands over (Exchange.swift,
+  /// exchange.dart): `{here, waiting}`.
+  static Future<Map<String, dynamic>> exchangeStatus() async =>
+      Map<String, dynamic>.from(
+        await platform.invokeMethod<Map>('exchangeStatus') ?? const {},
+      );
+
+  /// Reads what another app handed over into this account, as [importRead]
+  /// reads a file. Swift asks iOS for the items and gives them to the core;
+  /// only what it found comes here, to save with [importSave].
+  static Future<Answer> exchangeRead() async {
+    final said = await platform.invokeMethod<Map>('exchangeRead', {
+      'account': account,
+    });
+    // The channel's maps and lists inside it have no types; the screens want
+    // them as the core's own JSON comes.
+    return Answer(
+      jsonDecode(jsonEncode(said ?? const {'ok': false}))
+          as Map<String, dynamic>,
+    );
+  }
+
+  /// Forgets what another app handed over, without asking for it.
+  static Future<void> exchangeForget() =>
+      platform.invokeMethod<void>('exchangeForget');
 
   /// Where to save a file on a computer, with its own save dialog (the
   /// Mac's NSSavePanel, Windows' common file dialog, GTK's on Linux),

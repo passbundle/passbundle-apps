@@ -35,6 +35,7 @@ import 'accounts.dart';
 import 'autofill_offer.dart';
 import 'closed_reminders.dart';
 import 'core.dart';
+import 'exchange.dart';
 import 'icons.dart';
 import 'local_vault.dart';
 import 'own_health.dart';
@@ -884,10 +885,16 @@ class _SettingsListState extends State<SettingsList> {
                 key: const ValueKey('import'),
                 leading: const Icon(Icons.file_download_outlined),
                 title: const Text('Import'),
-                subtitle: const Text(
-                  'From PassBundle, a browser, 1Password, or LastPass',
+                subtitle: Text(
+                  exchange.here
+                      ? 'From the Passwords app, PassBundle, a browser, 1Password, or LastPass'
+                      : 'From PassBundle, a browser, 1Password, or LastPass',
                 ),
-                onTap: () => showImport(context, server: webVault),
+                onTap: () => showImport(
+                  context,
+                  server: webVault,
+                  into: widget.email,
+                ),
               ),
               ListTile(
                 key: const ValueKey('export'),
