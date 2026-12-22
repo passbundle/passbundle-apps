@@ -163,6 +163,10 @@ why = "Tests: a stand-in for the server, on this computer."
 uses = ["tiny_http"]
 why = "Tests: stand-ins for the server, on this computer."
 
+["core/tests/delete_account.rs"]
+uses = ["std::net::TcpListener"]
+why = "Tests of deleting an account offline: a port on this computer, loopback only, that nothing answers once let go. The stand-in for the server is support/stand_in.rs."
+
 ["core/tests/card_policy.rs"]
 uses = ["tiny_http"]
 why = "Tests: a stand-in for the server, on this computer."
@@ -248,6 +252,10 @@ uses = ["HttpServer"]
 why = "Tests: a stand-in for the server, on this computer."
 
 ["app/test/browser_import_test.dart"]
+uses = ["HttpServer"]
+why = "Tests: a stand-in for the server, on this computer."
+
+["app/test/delete_account_test.dart"]
 uses = ["HttpServer"]
 why = "Tests: a stand-in for the server, on this computer."
 
