@@ -63,6 +63,16 @@ impl Device {
     }
 }
 
+/// What the server did with a report of the browser extensions on this
+/// computer (`report_extension_inventory`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExtensionsTaken {
+    /// Kept for the organizations that see it: false once none does.
+    pub kept: bool,
+    /// The server has a newer read from here (this count), kept instead.
+    pub newer: Option<i64>,
+}
+
 /// A signed-in session. The user key opens the vault; the tokens reach the server.
 pub struct Session {
     pub access_token: Zeroizing<String>,
@@ -1681,15 +1691,14 @@ impl Server {
     }
 
     /// Sends the report of the browser extensions on this computer
-    /// (extension_inventory.rs), for the organizations that see it. Whether
-    /// the server kept it (it doesn't once none of the person's organizations
-    /// sees it), or None when the server doesn't take it (an older or other
-    /// server).
+    /// (extension_inventory.rs), for the organizations that see it. What the
+    /// server did with it, or None when the server doesn't take it (an older
+    /// or other server).
     pub fn report_extension_inventory(
         &self,
         session: &mut Session,
         report: &Value,
-    ) -> Result<Option<bool>> {
+    ) -> Result<Option<ExtensionsTaken>> {
         let (status, body) = self.call_answered(
             session,
             "PUT",
@@ -1700,7 +1709,10 @@ impl Server {
             return Ok(None);
         }
         let body = Self::checked(status, body)?;
-        Ok(Some(body["kept"].as_bool() != Some(false)))
+        Ok(Some(ExtensionsTaken {
+            kept: body["kept"].as_bool() != Some(false),
+            newer: body["newer"].as_i64(),
+        }))
     }
 
     /// Tells the account's organizations' event logs what the person did

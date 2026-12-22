@@ -1485,21 +1485,37 @@ impl App {
         watch.every_profile = here.every_profile;
         let ids: Vec<String> = seen.into_iter().map(|(id, _)| id).collect();
         let domains = inventory::domains_of(self.store.sync().as_deref(), &ids);
-        let report = inventory::report(&here, &vault.email, &domains);
-        let fingerprint = inventory::fingerprint(&report);
-        let now = SystemTime::now()
+        let mut report = inventory::report(&here, &vault.email, &domains);
+        // Another organization seeing it, or one no longer, sends it again:
+        // the server keeps a report only for the ones it was sent for.
+        let fingerprint = inventory::fingerprint(&report, &ids);
+        let since_1970 = SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
+            .unwrap_or_default();
+        let now = since_1970.as_secs();
         if !inventory::due(&fingerprint, self.store.extension_inventory_sent(), now) {
             return;
         }
+        let revision = inventory::next_revision(
+            self.store.extension_inventory_revision(),
+            i64::try_from(since_1970.as_millis()).unwrap_or(i64::MAX),
+        );
+        report["revision"] = revision.into();
         match server.report_extension_inventory(session, &report) {
-            Ok(Some(true)) => {
-                let _ = self.store.save_extension_inventory_sent(&fingerprint, now);
+            Ok(Some(answer)) if answer.kept && answer.newer.is_none() => {
+                let _ = self
+                    .store
+                    .save_extension_inventory_sent(&fingerprint, now, revision);
+            }
+            // The server has a newer read from here (this account's other
+            // copy of the app, or one from before the clock went back):
+            // counted from it, and sent again at the next look.
+            Ok(Some(answer)) if answer.kept => {
+                let newer = answer.newer.unwrap_or(revision);
+                let _ = self.store.save_extension_inventory_revision(newer);
             }
             // Turned off since: nothing was kept, and nobody sees it.
-            Ok(Some(false)) => {
+            Ok(Some(_)) => {
                 watch.seen_by.clear();
                 self.store.forget_extension_inventory_sent();
             }

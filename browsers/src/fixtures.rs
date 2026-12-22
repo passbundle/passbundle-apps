@@ -719,7 +719,7 @@ impl Keys for TestKeys {
 // and its storage, its code, and Firefox's records of where it starts.
 
 /// Values in the made-up profiles that nothing the inventory reads may hold.
-pub const NEVER_READ: [&str; 8] = [
+pub const NEVER_READ: [&str; 9] = [
     "history.example.test",
     "cookie-site.example.test",
     "extension-settings-value",
@@ -728,6 +728,7 @@ pub const NEVER_READ: [&str; 8] = [
     "addon-home.example.test",
     "startup-listener.example.test",
     "optional-permission-sentinel",
+    "granted-permission-sentinel",
 ];
 
 /// Every profile folder whose extensions were read, in this process: tests
@@ -776,6 +777,10 @@ pub struct ChromiumExtension {
     /// What Chromium records it was granted (`active_permissions`): API
     /// names, hosts, and where its scripts run. None: only the manifest says.
     pub active: Option<(Vec<String>, Vec<String>, Vec<String>)>,
+    /// What it was granted once (`granted_permissions`), with no
+    /// `active_permissions`: never read. Every extension with `active` has
+    /// one too, with a sentinel the inventory must never show.
+    pub granted_only: Option<(Vec<String>, Vec<String>, Vec<String>)>,
     /// Its manifest only in its own folder, not in the preferences.
     pub manifest_on_disk: bool,
     /// Its name is `__MSG_appName__`, with the name in its default locale.
@@ -805,6 +810,7 @@ impl ChromiumExtension {
             host_permissions: Vec::new(),
             content_scripts: Vec::new(),
             active: None,
+            granted_only: None,
             manifest_on_disk: false,
             localized: false,
             blocklisted: false,
@@ -1005,15 +1011,22 @@ impl Fixture {
             if !ext.manifest_on_disk {
                 entry["manifest"] = manifest;
             }
-            if let Some((api, explicit, scriptable)) = &ext.active {
-                let granted = json!({
+            let granted = |api: &[String], explicit: &[String], scriptable: &[String]| {
+                json!({
                     "api": api,
                     "explicit_host": explicit,
                     "manifest_permissions": [],
                     "scriptable_host": scriptable,
-                });
-                entry["active_permissions"] = granted.clone();
-                entry["granted_permissions"] = granted;
+                })
+            };
+            if let Some((api, explicit, scriptable)) = &ext.active {
+                entry["active_permissions"] = granted(api, explicit, scriptable);
+                let mut once = api.clone();
+                once.push("granted-permission-sentinel".into());
+                entry["granted_permissions"] = granted(&once, explicit, scriptable);
+            }
+            if let Some((api, explicit, scriptable)) = &ext.granted_only {
+                entry["granted_permissions"] = granted(api, explicit, scriptable);
             }
             if ext.blocklisted {
                 entry["blacklist_state"] = json!(1);

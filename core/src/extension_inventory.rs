@@ -15,8 +15,19 @@
 //!   is sent with its name; any other only as "another profile": no name,
 //!   no email, no folder.
 //! - **When:** at most once an hour while unlocked, and sent only when it
-//!   differs from the last one this account sent from here, or a day after it.
+//!   differs from the last one this account sent from here, or the
+//!   organizations that see it changed (the server keeps a report only for
+//!   the ones it was sent for), or a day after it.
+//! - **Complete or not:** a damaged or oversized file, or more than a report
+//!   takes (MOST_PROFILES, the browsers crate's limits, MOST_BYTES), makes
+//!   the report say so (`complete: false`): the organization sees the time
+//!   of the last complete read, never "no extensions" from a read that
+//!   failed.
+//! - **In order:** each report has this account's count of its reads here
+//!   (`revision`, from the time in milliseconds, always above the last), so
+//!   one that took longer on the way never replaces a newer read.
 
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -47,6 +58,10 @@ pub const LOOK_EVERY: Duration = Duration::from_secs(60 * 60);
 pub const SEND_EVERY_SECS: u64 = 24 * 60 * 60;
 /// The most profiles one report has, as the server takes it.
 pub const MOST_PROFILES: usize = 50;
+/// The most a report's profiles come to, as JSON: below the server's 4 MB
+/// (4,194,304 bytes), with room to spare. Past it, extensions are left out,
+/// those without a flag first, and the report is incomplete.
+pub const MOST_BYTES: usize = 4_000_000;
 
 /// The source every account's app uses unless it was given its own: the
 /// app's bridge sets it as the accounts open (ffi.rs).
@@ -158,8 +173,9 @@ fn os_computer_name() -> Option<String> {
 
 /// The report for this computer, for this person: each profile that goes
 /// in, by browser, a work profile with its name and any other as "another
-/// profile", with its extensions. Only work profiles' extensions are read
-/// unless `here.every_profile`.
+/// profile", with its extensions, and whether the read was complete. Only
+/// work profiles' extensions are read unless `here.every_profile`. Its
+/// count of reads (`revision`) is added as it's sent.
 pub fn report(here: &Here, email: &str, domains: &[String]) -> Value {
     let mut profiles: Vec<(bool, browsers::Profile)> = browsers::find_profiles(&here.home)
         .into_iter()
@@ -168,11 +184,15 @@ pub fn report(here: &Here, email: &str, domains: &[String]) -> Value {
         .collect();
     // Work profiles first, if there are ever more than the server takes.
     profiles.sort_by_key(|(work, _)| !*work);
+    let mut complete = profiles.len() <= MOST_PROFILES;
     profiles.truncate(MOST_PROFILES);
-    let sent: Vec<Value> = profiles
+    let mut sent: Vec<Value> = profiles
         .iter()
         .map(|(work, profile)| {
-            let extensions: Vec<Value> = browsers::read_extensions(profile)
+            let listing = browsers::read_extensions(profile);
+            complete &= listing.complete;
+            let extensions: Vec<Value> = listing
+                .extensions
                 .iter()
                 .map(|e| {
                     json!({
@@ -203,29 +223,113 @@ pub fn report(here: &Here, email: &str, domains: &[String]) -> Value {
             entry
         })
         .collect();
+    complete &= !fit(&mut sent, MOST_BYTES);
     let computer = here
         .computer
         .as_deref()
         .map(|c| one_line(c, 64))
         .filter(|c| !c.is_empty())
         .or_else(os_computer_name);
-    json!({ "computer": computer, "profiles": sent })
+    json!({ "computer": computer, "profiles": sent, "complete": complete })
 }
 
-/// What a report is, to tell whether it changed: the SHA-256 of its JSON.
-pub fn fingerprint(report: &Value) -> String {
-    Sha256::digest(report.to_string().as_bytes())
+/// The size of JSON as sent.
+fn size(values: &[Value]) -> usize {
+    serde_json::to_string(values).map_or(usize::MAX, |text| text.len())
+}
+
+/// Keeps the profiles within `most` bytes of JSON, leaving out extensions,
+/// those without a flag first, then those of later profiles (other
+/// profiles come after work ones), then larger ones; and if that's not
+/// enough, whole profiles from the end. True when anything was left out.
+pub fn fit(profiles: &mut Vec<Value>, most: usize) -> bool {
+    let mut total = size(profiles);
+    if total <= most {
+        return false;
+    }
+    // (has a flag, profile, size, extension), in the order they go.
+    let mut candidates: Vec<(bool, usize, usize, usize)> = Vec::new();
+    for (p, profile) in profiles.iter().enumerate() {
+        for (e, extension) in profile["extensions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            let flagged = extension["flags"].as_array().is_some_and(|f| !f.is_empty());
+            candidates.push((flagged, p, size(std::slice::from_ref(extension)) - 1, e));
+        }
+    }
+    candidates.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)).then(b.2.cmp(&a.2)));
+    let whole = profiles.clone();
+    let mut out: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); whole.len()];
+    let mut next = candidates.into_iter();
+    loop {
+        let mut more = false;
+        while total > most {
+            let Some((_, p, bytes, e)) = next.next() else {
+                break;
+            };
+            out[p].insert(e);
+            total = total.saturating_sub(bytes);
+            more = true;
+        }
+        *profiles = whole
+            .iter()
+            .zip(&out)
+            .map(|(profile, out)| {
+                let mut kept = profile.clone();
+                if let Some(extensions) = kept["extensions"].as_array_mut() {
+                    *extensions = extensions
+                        .iter()
+                        .enumerate()
+                        .filter(|(e, _)| !out.contains(e))
+                        .map(|(_, extension)| extension.clone())
+                        .collect();
+                }
+                kept
+            })
+            .collect();
+        total = size(profiles);
+        if total <= most || !more {
+            break;
+        }
+    }
+    while size(profiles) > most && profiles.pop().is_some() {}
+    true
+}
+
+/// What a report is, to tell whether it changed: the SHA-256 of its JSON
+/// and of the organizations it goes to, by id, so a report goes again when
+/// they change (the server keeps one only for the organizations it was sent
+/// for).
+pub fn fingerprint(report: &Value, seen_by: &[String]) -> String {
+    let mut seen_by = seen_by.to_vec();
+    seen_by.sort();
+    let both = json!({ "report": report, "seenBy": seen_by });
+    Sha256::digest(both.to_string().as_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
 }
 
+/// This read's count: the time in milliseconds, or one past the last count
+/// if the clock is behind it.
+pub fn next_revision(last: i64, now_millis: i64) -> i64 {
+    now_millis.max(last.saturating_add(1)).max(1)
+}
+
 /// Whether a report goes now: it differs from the last one sent from here
 /// (`last`, its fingerprint and when, in seconds since 1970), or that one is
-/// a day old.
+/// a day old, or its time is more than a day ahead of the clock (the clock
+/// was put back): a report never waits longer than a day.
 pub fn due(fingerprint: &str, last: Option<(String, u64)>, now: u64) -> bool {
     match last {
-        Some((sent, at)) => sent != fingerprint || now.saturating_sub(at) >= SEND_EVERY_SECS,
+        Some((sent, at)) => {
+            sent != fingerprint
+                || now.saturating_sub(at) >= SEND_EVERY_SECS
+                || at > now.saturating_add(SEND_EVERY_SECS)
+        }
         None => true,
     }
 }
@@ -241,8 +345,14 @@ mod tests {
         assert!(!due("a", Some(("a".into(), now - 60)), now));
         assert!(due("b", Some(("a".into(), now - 60)), now));
         assert!(due("a", Some(("a".into(), now - SEND_EVERY_SECS)), now));
-        // A clock that went back doesn't send it again and again.
+        // A clock that went back doesn't send it again and again, and one put
+        // back a year still sends it daily.
         assert!(!due("a", Some(("a".into(), now + 600)), now));
+        assert!(due(
+            "a",
+            Some(("a".into(), now + 365 * SEND_EVERY_SECS)),
+            now
+        ));
     }
 
     #[test]
@@ -264,12 +374,77 @@ mod tests {
     }
 
     #[test]
-    fn the_same_report_has_the_same_fingerprint() {
+    fn the_same_report_for_the_same_organizations_has_the_same_fingerprint() {
         let a = json!({ "computer": "PC", "profiles": [] });
         let b = json!({ "computer": "PC", "profiles": [] });
         let c = json!({ "computer": "PC2", "profiles": [] });
-        assert_eq!(fingerprint(&a), fingerprint(&b));
-        assert_ne!(fingerprint(&a), fingerprint(&c));
-        assert_eq!(fingerprint(&a).len(), 64);
+        let one = ["org-a".to_owned()];
+        let two = ["org-b".to_owned(), "org-a".to_owned()];
+        assert_eq!(fingerprint(&a, &one), fingerprint(&b, &one));
+        assert_ne!(fingerprint(&a, &one), fingerprint(&c, &one));
+        // Another organization sees it: it goes again.
+        assert_ne!(fingerprint(&a, &one), fingerprint(&a, &two));
+        assert_eq!(
+            fingerprint(&a, &two),
+            fingerprint(&a, &["org-a".to_owned(), "org-b".to_owned()])
+        );
+        assert_eq!(fingerprint(&a, &one).len(), 64);
+    }
+
+    #[test]
+    fn each_read_counts_past_the_last_even_with_a_clock_behind() {
+        assert_eq!(next_revision(0, 1_767_225_600_000), 1_767_225_600_000);
+        assert_eq!(
+            next_revision(1_767_225_600_000, 1_767_225_600_000),
+            1_767_225_600_001
+        );
+        // A year back: still one past the last.
+        assert_eq!(
+            next_revision(1_798_761_600_000, 1_767_225_600_000),
+            1_798_761_600_001
+        );
+        assert_eq!(next_revision(0, 0), 1);
+    }
+
+    fn extension(id: &str, flagged: bool, padding: usize) -> Value {
+        json!({
+            "id": id, "name": "x".repeat(padding), "version": "1", "source": "store",
+            "enabled": true, "permissions": [], "hosts": [],
+            "flags": if flagged { json!(["sideloaded"]) } else { json!([]) },
+        })
+    }
+
+    #[test]
+    fn a_report_past_its_size_leaves_out_unflagged_extensions_first() {
+        let mut profiles = vec![
+            json!({ "browser": "chrome", "work": true, "name": "Work", "extensions": [
+                extension("work-plain", false, 100), extension("work-flagged", true, 100),
+            ] }),
+            json!({ "browser": "chrome", "work": false, "extensions": [
+                extension("other-plain", false, 100), extension("other-flagged", true, 100),
+            ] }),
+        ];
+        let whole = profiles.clone();
+        assert!(!fit(&mut profiles, 10_000));
+        assert_eq!(profiles, whole);
+        let most = size(&whole) - 50;
+        assert!(fit(&mut profiles, most));
+        assert!(size(&profiles) <= most);
+        let ids: Vec<&str> = profiles
+            .iter()
+            .flat_map(|p| p["extensions"].as_array().unwrap())
+            .map(|e| e["id"].as_str().unwrap())
+            .collect();
+        // The other profile's plain one went first.
+        assert_eq!(ids, ["work-plain", "work-flagged", "other-flagged"]);
+        let most = size(&whole) - 400;
+        let mut profiles = whole.clone();
+        assert!(fit(&mut profiles, most));
+        let ids: Vec<&str> = profiles
+            .iter()
+            .flat_map(|p| p["extensions"].as_array().unwrap())
+            .map(|e| e["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["work-flagged", "other-flagged"]);
     }
 }

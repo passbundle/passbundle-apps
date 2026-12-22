@@ -147,7 +147,9 @@ fn lists_each_chromium_extension_with_where_it_came_from_and_its_flags_on_every_
         });
         fixture.chromium_extensions(&dir, &chromium_extensions());
         let profiles = find_profiles(&fixture.home);
-        let found = read_extensions(profile_in(&profiles, Browser::Chrome));
+        let listing = read_extensions(profile_in(&profiles, Browser::Chrome));
+        assert!(listing.complete, "{platform:?}");
+        let found = listing.extensions;
 
         // The browser's own and the theme are left out; sorted by id.
         let ids: Vec<&str> = found.iter().map(|e| e.id.as_str()).collect();
@@ -270,12 +272,12 @@ fn edge_and_brave_profiles_read_the_same_way_and_edges_own_store_counts() {
             )],
         );
         let profiles = find_profiles(&fixture.home);
-        let on_edge = read_extensions(profile_in(&profiles, Browser::Edge));
+        let on_edge = read_extensions(profile_in(&profiles, Browser::Edge)).extensions;
         assert_eq!(on_edge.len(), 1, "{platform:?}");
         // From Edge's store, by its update address; a password manager by its store id.
         assert_eq!(on_edge[0].source, Source::Store);
         assert_eq!(on_edge[0].flags, [Flag::PasswordManager]);
-        let on_brave = read_extensions(profile_in(&profiles, Browser::Brave));
+        let on_brave = read_extensions(profile_in(&profiles, Browser::Brave)).extensions;
         assert_eq!(
             on_brave.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
             [UBLOCK_LITE]
@@ -349,7 +351,9 @@ fn lists_each_firefox_add_on_on_every_platform() {
             ],
         );
         let profiles = find_profiles(&fixture.home);
-        let found = read_extensions(profile_in(&profiles, Browser::Firefox));
+        let listing = read_extensions(profile_in(&profiles, Browser::Firefox));
+        assert!(listing.complete, "{platform:?}");
+        let found = listing.extensions;
         let ids: Vec<&str> = found.iter().map(|e| e.id.as_str()).collect();
         assert_eq!(
             ids,
@@ -412,7 +416,10 @@ fn nothing_beyond_each_extensions_own_fields_is_read_and_nothing_changes() {
         );
         let before = snapshot(&fixture.root);
         let profiles = find_profiles(&fixture.home);
-        let read: Vec<Extension> = profiles.iter().flat_map(read_extensions).collect();
+        let read: Vec<Extension> = profiles
+            .iter()
+            .flat_map(|p| read_extensions(p).extensions)
+            .collect();
         assert!(read.len() > 2, "{platform:?}");
         let said = format!("{read:?}");
         for never in NEVER_READ {
@@ -433,8 +440,12 @@ fn nothing_beyond_each_extensions_own_fields_is_read_and_nothing_changes() {
     }
 }
 
+/// A profile with no extensions yet is a complete read of none. A file that
+/// can't be parsed is an incomplete read, never an empty list, and the
+/// other file's extensions still count; restored, it's whole again, and only
+/// an extension really gone is gone.
 #[test]
-fn a_profile_without_extensions_or_with_damaged_files_lists_none() {
+fn a_damaged_file_is_an_incomplete_read_never_an_empty_one() {
     let fixture = Fixture::new(Platform::this());
     let chrome = fixture.chromium(ChromiumProfile::new(Browser::Chrome, "Default", "Person 1"));
     let firefox = fixture.firefox(FirefoxProfile::new(
@@ -443,13 +454,63 @@ fn a_profile_without_extensions_or_with_damaged_files_lists_none() {
     ));
     let profiles = find_profiles(&fixture.home);
     for profile in &profiles {
-        assert!(read_extensions(profile).is_empty(), "{}", profile.id);
+        let listing = read_extensions(profile);
+        assert!(listing.complete, "{}", profile.id);
+        assert!(listing.extensions.is_empty(), "{}", profile.id);
     }
-    std::fs::write(chrome.join("Preferences"), "{ not json").unwrap();
+    fixture.chromium_extensions(
+        &chrome,
+        &[
+            ChromiumExtension::new(LASTPASS, "LastPass", "4.150.0").hosts(&["<all_urls>"]),
+            ChromiumExtension {
+                secure: true,
+                ..ChromiumExtension::new(SIDELOADED, "Coupon Helper", "3.0").location(2, false)
+            },
+        ],
+    );
+    let lastpass = || {
+        FirefoxAddOn::new("support@lastpass.com", "LastPass", "4.150.0")
+            .permissions(&["tabs"], &["<all_urls>"])
+    };
+    fixture.firefox_add_ons(&firefox, &[lastpass()]);
+    let ids = |listing: &crate::Listing| {
+        listing
+            .extensions
+            .iter()
+            .map(|e| e.id.clone())
+            .collect::<Vec<_>>()
+    };
+    let chrome_profile = profile_in(&profiles, Browser::Chrome);
+    let firefox_profile = profile_in(&profiles, Browser::Firefox);
+    let whole_chrome = read_extensions(chrome_profile);
+    assert!(whole_chrome.complete);
+    assert_eq!(ids(&whole_chrome).len(), 2);
+    let whole_firefox = read_extensions(firefox_profile);
+    assert!(whole_firefox.complete);
+    assert_eq!(ids(&whole_firefox), ["support@lastpass.com"]);
+
+    // Damaged: Firefox's one file, and one of Chrome's two.
+    let kept = std::fs::read(firefox.join("extensions.json")).unwrap();
     std::fs::write(firefox.join("extensions.json"), "[1, 2").unwrap();
-    for profile in &profiles {
-        assert!(read_extensions(profile).is_empty(), "{}", profile.id);
-    }
+    let preferences = std::fs::read(chrome.join("Preferences")).unwrap();
+    std::fs::write(chrome.join("Preferences"), "{ not json").unwrap();
+    let broken_firefox = read_extensions(firefox_profile);
+    assert!(!broken_firefox.complete);
+    let broken_chrome = read_extensions(chrome_profile);
+    assert!(!broken_chrome.complete);
+    assert_eq!(ids(&broken_chrome), [SIDELOADED]);
+
+    // Restored: whole again.
+    std::fs::write(firefox.join("extensions.json"), &kept).unwrap();
+    std::fs::write(chrome.join("Preferences"), &preferences).unwrap();
+    assert_eq!(read_extensions(firefox_profile), whole_firefox);
+    assert_eq!(read_extensions(chrome_profile), whole_chrome);
+
+    // Uninstalled: a complete read of none.
+    fixture.firefox_add_ons(&firefox, &[]);
+    let none = read_extensions(firefox_profile);
+    assert!(none.complete && none.extensions.is_empty());
+
     // An extension whose path points outside the profile's Extensions folder
     // isn't followed there.
     std::fs::write(
@@ -460,6 +521,7 @@ fn a_profile_without_extensions_or_with_damaged_files_lists_none() {
         .to_string(),
     )
     .unwrap();
+    std::fs::write(chrome.join("Secure Preferences"), "{}").unwrap();
     let elsewhere = fixture.root.join("elsewhere");
     std::fs::create_dir_all(&elsewhere).unwrap();
     std::fs::write(
@@ -467,7 +529,7 @@ fn a_profile_without_extensions_or_with_damaged_files_lists_none() {
         r#"{"name": "Not Read", "version": "6.6.6"}"#,
     )
     .unwrap();
-    let found = read_extensions(profile_in(&profiles, Browser::Chrome));
+    let found = read_extensions(chrome_profile).extensions;
     assert_eq!(found.len(), 1);
     // Known by its id, with nothing of the manifest it would have reached.
     assert_eq!(
@@ -475,6 +537,127 @@ fn a_profile_without_extensions_or_with_damaged_files_lists_none() {
         (LASTPASS, "")
     );
     assert_eq!(found[0].flags, [Flag::PasswordManager]);
+}
+
+/// What an extension was granted once (`granted_permissions`) is never
+/// read: without what it has now, only its manifest counts.
+#[test]
+fn what_an_extension_was_granted_once_is_never_read() {
+    let fixture = Fixture::new(Platform::this());
+    let chrome = fixture.chromium(ChromiumProfile::new(Browser::Chrome, "Default", "Person 1"));
+    fixture.chromium_extensions(
+        &chrome,
+        &[ChromiumExtension {
+            granted_only: Some((vec!["cookies".into()], vec!["<all_urls>".into()], vec![])),
+            ..ChromiumExtension::new(UBLOCK_LITE, "uBlock Origin Lite", "2025.1.1")
+                .permissions(&["storage"])
+        }],
+    );
+    let profiles = find_profiles(&fixture.home);
+    let found = read_extensions(profile_in(&profiles, Browser::Chrome)).extensions;
+    assert_eq!(found[0].permissions, ["storage"]);
+    assert!(found[0].hosts.is_empty());
+    assert!(found[0].flags.is_empty(), "{:?}", found[0]);
+}
+
+/// 200 hosts and every site, as Chrome and Firefox keep them: the flags
+/// come from all of them, the report keeps 200 with the one that reaches
+/// every site, and the read says it was cut.
+#[test]
+fn flags_come_from_everything_before_a_list_is_cut() {
+    let fixture = Fixture::new(Platform::this());
+    let mut hosts: Vec<String> = (0..200)
+        .map(|n| format!("http://a{n:03}.example.test/*"))
+        .collect();
+    hosts.push("https://*/*".into());
+    let hosts: Vec<&str> = hosts.iter().map(String::as_str).collect();
+    let chrome = fixture.chromium(ChromiumProfile::new(Browser::Chrome, "Default", "Person 1"));
+    fixture.chromium_extensions(
+        &chrome,
+        &[ChromiumExtension::new(DARK_READER, "Page Helper", "1.0")
+            .permissions(&["tabs"])
+            .hosts(&hosts)],
+    );
+    let firefox = fixture.firefox(FirefoxProfile::new(
+        "abcd1234.default-release",
+        "default-release",
+    ));
+    fixture.firefox_add_ons(
+        &firefox,
+        &[
+            FirefoxAddOn::new("helper@pages.example", "Page Helper", "1.0")
+                .permissions(&["tabs"], &hosts),
+        ],
+    );
+    for profile in find_profiles(&fixture.home) {
+        let listing = read_extensions(&profile);
+        assert!(!listing.complete, "{}", profile.id);
+        let found = &listing.extensions[0];
+        assert_eq!(
+            found.flags,
+            [Flag::AllSites, Flag::EveryPage],
+            "{}",
+            profile.id
+        );
+        assert_eq!(found.hosts.len(), 200, "{}", profile.id);
+        assert!(
+            found.hosts.iter().any(|h| h == "https://*/*"),
+            "{}",
+            profile.id
+        );
+    }
+}
+
+/// A profile's 300 extensions are a complete read; past that, 300 go,
+/// flagged ones first, and the read says it was cut.
+#[test]
+fn past_three_hundred_extensions_the_flagged_ones_stay_and_the_read_is_incomplete() {
+    let fixture = Fixture::new(Platform::this());
+    let firefox = fixture.firefox(FirefoxProfile::new(
+        "abcd1234.default-release",
+        "default-release",
+    ));
+    let plain = |n: usize| FirefoxAddOn::new(&format!("plain{n:03}@example.test"), "Plain", "1.0");
+    let mut add_ons: Vec<FirefoxAddOn> = (0..300).map(plain).collect();
+    fixture.firefox_add_ons(&firefox, &add_ons);
+    let profiles = find_profiles(&fixture.home);
+    let listing = read_extensions(&profiles[0]);
+    assert!(listing.complete);
+    assert_eq!(listing.extensions.len(), 300);
+
+    // A 301st, sorting last and flagged: it stays, and a plain one goes.
+    add_ons.push(FirefoxAddOn {
+        foreign_install: true,
+        ..FirefoxAddOn::new("zz-coupons@helper.example", "Coupon Helper", "3.0")
+    });
+    fixture.firefox_add_ons(&firefox, &add_ons);
+    let listing = read_extensions(&profiles[0]);
+    assert!(!listing.complete);
+    assert_eq!(listing.extensions.len(), 300);
+    assert_eq!(
+        listing.extensions.last().map(|e| e.id.as_str()),
+        Some("zz-coupons@helper.example")
+    );
+}
+
+/// Firefox keeps where an add-on's scripts run among its origins, not apart,
+/// so reaching every site alone doesn't make it read every page there: that
+/// takes an API that reads pages too.
+#[test]
+fn a_firefox_add_on_that_reaches_every_site_reads_every_page_only_with_an_api_for_it() {
+    let fixture = Fixture::new(Platform::this());
+    let firefox = fixture.firefox(FirefoxProfile::new(
+        "abcd1234.default-release",
+        "default-release",
+    ));
+    fixture.firefox_add_ons(
+        &firefox,
+        &[FirefoxAddOn::new("reach@example.test", "Reach", "1.0")
+            .permissions(&["storage"], &["<all_urls>"])],
+    );
+    let profiles = find_profiles(&fixture.home);
+    let found = read_extensions(&profiles[0]).extensions;
+    assert_eq!(found[0].flags, [Flag::AllSites]);
 }
 
 #[test]

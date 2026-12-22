@@ -379,24 +379,56 @@ impl Store {
     /// sent (extension_inventory.rs): its fingerprint, and when, in seconds
     /// since 1970.
     pub fn extension_inventory_sent(&self) -> Option<(String, u64)> {
-        let kept: serde_json::Value =
-            serde_json::from_str(&self.read("extension-inventory.json")?).ok()?;
+        let kept = self.extension_inventory_record()?;
         Some((
             kept["fingerprint"].as_str()?.to_owned(),
             kept["sentAt"].as_u64()?,
         ))
     }
 
-    pub fn save_extension_inventory_sent(&self, fingerprint: &str, at: u64) -> Result<()> {
+    /// The count of the last read of this computer's browser extensions
+    /// this account sent, or the newer one the server had; 0 before any.
+    pub fn extension_inventory_revision(&self) -> i64 {
+        self.extension_inventory_record()
+            .and_then(|kept| kept["revision"].as_i64())
+            .unwrap_or(0)
+    }
+
+    fn extension_inventory_record(&self) -> Option<serde_json::Value> {
+        serde_json::from_str(&self.read("extension-inventory.json")?).ok()
+    }
+
+    pub fn save_extension_inventory_sent(
+        &self,
+        fingerprint: &str,
+        at: u64,
+        revision: i64,
+    ) -> Result<()> {
         self.write(
             "extension-inventory.json",
-            &serde_json::json!({ "fingerprint": fingerprint, "sentAt": at }).to_string(),
+            &serde_json::json!({ "fingerprint": fingerprint, "sentAt": at, "revision": revision })
+                .to_string(),
         )
     }
 
-    /// Forgets it: the next report goes whatever it says.
+    /// Keeps a count to go on from, and forgets what was sent: the next
+    /// report goes whatever it says.
+    pub fn save_extension_inventory_revision(&self, revision: i64) -> Result<()> {
+        self.write(
+            "extension-inventory.json",
+            &serde_json::json!({ "revision": revision }).to_string(),
+        )
+    }
+
+    /// Forgets what was sent: the next report goes whatever it says. The
+    /// count goes on from where it was.
     pub fn forget_extension_inventory_sent(&self) {
-        self.remove("extension-inventory.json");
+        match self.extension_inventory_revision() {
+            0 => self.remove("extension-inventory.json"),
+            revision => {
+                let _ = self.save_extension_inventory_revision(revision);
+            }
+        }
     }
 
     /// Its folder; None for `Store::none`.

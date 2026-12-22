@@ -45,7 +45,7 @@ use std::path::PathBuf;
 use zeroize::Zeroizing;
 
 pub use choose::{choose, is_work, Choice, Rule};
-pub use extensions::{every_site, password_manager, Extension, Flag, Source};
+pub use extensions::{every_site, password_manager, Extension, Flag, Listing, Source};
 pub use home::Home;
 pub use keys::{KeyError, Keys, SystemKeys};
 
@@ -305,9 +305,10 @@ pub fn saving_on(profile: &Profile) -> Option<bool> {
 
 /// The browser extensions in this profile, sorted by id: each one's id,
 /// name, version, where it came from, whether it's on, its permissions and
-/// host access, and its flags (extensions.rs). Read only, from the profile's
-/// own files; the browser can be open.
-pub fn read_extensions(profile: &Profile) -> Vec<Extension> {
+/// host access, and its flags (extensions.rs), and whether the read was
+/// complete. Read only, from the profile's own files; the browser can be
+/// open.
+pub fn read_extensions(profile: &Profile) -> Listing {
     #[cfg(any(test, feature = "fixtures"))]
     fixtures::note_extensions_read(&profile.dir);
     extensions::read(profile)

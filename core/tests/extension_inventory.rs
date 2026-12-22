@@ -8,8 +8,10 @@
 //! Work and other profiles (another profile's name and email never sent),
 //! every profile on a computer the install command set up and work profiles
 //! only elsewhere (the others not even read), nothing sent while no
-//! organization sees it, sent once and again only when it changes or a day
-//! passes, across a restart, and a server without it asked no more.
+//! organization sees it, sent once and again only when it changes, the
+//! organizations that see it change, or a day passes, across a restart, a
+//! damaged file sent as an incomplete read, each read counted past the last
+//! one the server has, and a server without it asked no more.
 #![cfg(not(any(target_os = "android", target_os = "ios")))]
 
 use std::path::PathBuf;
@@ -21,7 +23,7 @@ use passbundle_browsers::fixtures::{
 };
 use passbundle_browsers::{Browser, Platform};
 use passbundle_core::app::App;
-use passbundle_core::extension_inventory::{Here, Source};
+use passbundle_core::extension_inventory::{report, Here, Source, MOST_PROFILES};
 use passbundle_core::secrets::{MemorySecretStore, SecretStore};
 use passbundle_core::store::{Settings, Store};
 use serde_json::{json, Value};
@@ -47,6 +49,8 @@ struct Said {
     seen_by: Option<Vec<(String, String)>>,
     /// Whether it keeps a report.
     keeps: bool,
+    /// The count of a newer read it says it has instead.
+    newer: Option<i64>,
     /// How many times `seen-by` was asked.
     asked: usize,
     /// Each report, as sent.
@@ -107,7 +111,12 @@ fn stand_in(said: Shared, personal: bool) -> String {
                 state.reports.push(serde_json::from_str(&body).unwrap());
                 (
                     200,
-                    json!({ "object": "keykeeperExtensionInventory", "kept": state.keeps, "alerts": 0 }),
+                    json!({
+                        "object": "keykeeperExtensionInventory",
+                        "kept": state.keeps,
+                        "newer": state.newer,
+                        "alerts": 0,
+                    }),
                 )
             } else {
                 (404, json!({}))
@@ -512,14 +521,160 @@ fn sent_once_and_again_only_when_it_changes_or_a_day_passes_even_after_a_restart
         .unwrap()
         .as_secs()
         - 24 * 60 * 60;
+    let revision = sample.store().extension_inventory_revision();
     sample
         .store()
-        .save_extension_inventory_sent(&fingerprint, day_ago)
+        .save_extension_inventory_sent(&fingerprint, day_ago, revision)
         .unwrap();
     app.watch_extensions(Some(source.clone()));
     app.sync().unwrap();
-    assert_eq!(reports(&shared).len(), 3);
-    assert_eq!(reports(&shared)[1], reports(&shared)[2]);
+    let sent = reports(&shared);
+    assert_eq!(sent.len(), 3);
+    let without_count = |r: &Value| {
+        let mut r = r.clone();
+        r.as_object_mut().unwrap().remove("revision");
+        r
+    };
+    assert_eq!(without_count(&sent[1]), without_count(&sent[2]));
+    // Each read counted past the last.
+    let counts: Vec<i64> = sent
+        .iter()
+        .map(|r| r["revision"].as_i64().unwrap())
+        .collect();
+    assert!(counts.windows(2).all(|w| w[0] < w[1]), "{counts:?}");
+    assert!(sent.iter().all(|r| r["complete"] == true));
+}
+
+/// Another organization comes to see the computer: the same read goes
+/// again, for both, since the server keeps one only for the organizations it
+/// was sent for.
+#[test]
+fn sent_again_when_the_organizations_that_see_it_change() {
+    let fixture = computer(Platform::Linux);
+    let source = looking_at(&fixture, true);
+    let shared = said(contoso(), true);
+    let sample = Sample::new(&stand_in(shared.clone(), false));
+    let mut app = sample.unlocked(&source);
+    app.sync().unwrap();
+    assert_eq!(reports(&shared).len(), 1);
+    shared.lock().unwrap().seen_by = Some(vec![
+        (ORG.to_owned(), "Contoso".to_owned()),
+        (
+            "1c2d3e4f-0000-4000-8000-00000000f00d".to_owned(),
+            "Fabrikam".to_owned(),
+        ),
+    ]);
+    app.watch_extensions(Some(source.clone()));
+    app.sync().unwrap();
+    assert_eq!(reports(&shared).len(), 2);
+    assert_eq!(
+        reports(&shared)[0]["profiles"],
+        reports(&shared)[1]["profiles"]
+    );
+}
+
+/// A file that can't be read makes the report say it's incomplete, never
+/// that the profile has no extensions; restored, the next look sends the
+/// whole read.
+#[test]
+fn a_damaged_file_is_sent_as_an_incomplete_read() {
+    let fixture = computer(Platform::Linux);
+    let source = looking_at(&fixture, true);
+    let shared = said(contoso(), true);
+    let sample = Sample::new(&stand_in(shared.clone(), false));
+    let mut app = sample.unlocked(&source);
+    app.sync().unwrap();
+    let firefox = fixture
+        .home
+        .home
+        .join(".mozilla")
+        .join("firefox")
+        .join("Profiles")
+        .join("abc.default-release");
+    let kept = std::fs::read(firefox.join("extensions.json")).unwrap();
+    std::fs::write(firefox.join("extensions.json"), "{ damaged").unwrap();
+    app.watch_extensions(Some(source.clone()));
+    app.sync().unwrap();
+    std::fs::write(firefox.join("extensions.json"), &kept).unwrap();
+    app.watch_extensions(Some(source.clone()));
+    app.sync().unwrap();
+    let sent = reports(&shared);
+    assert_eq!(sent.len(), 3);
+    assert_eq!(
+        sent.iter()
+            .map(|r| r["complete"].clone())
+            .collect::<Vec<_>>(),
+        [json!(true), json!(false), json!(true)]
+    );
+    let firefox_listed = |r: &Value| {
+        r["profiles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["browser"] == "firefox")
+            .unwrap()["extensions"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    assert_eq!(
+        sent.iter().map(firefox_listed).collect::<Vec<_>>(),
+        [1, 0, 1]
+    );
+}
+
+/// The server has a newer read from here than the one sent: the next look
+/// counts from the server's and sends again.
+#[test]
+fn a_newer_read_on_the_server_is_counted_from() {
+    let fixture = computer(Platform::Linux);
+    let source = looking_at(&fixture, true);
+    let shared = said(contoso(), true);
+    let far_ahead = 4_102_444_800_000; // 2100
+    shared.lock().unwrap().newer = Some(far_ahead);
+    let sample = Sample::new(&stand_in(shared.clone(), false));
+    let mut app = sample.unlocked(&source);
+    app.sync().unwrap();
+    assert!(sample.store().extension_inventory_sent().is_none());
+    assert_eq!(sample.store().extension_inventory_revision(), far_ahead);
+    shared.lock().unwrap().newer = None;
+    app.watch_extensions(Some(source.clone()));
+    app.sync().unwrap();
+    let sent = reports(&shared);
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[1]["revision"], json!(far_ahead + 1));
+    assert!(sample.store().extension_inventory_sent().is_some());
+}
+
+/// More profiles than a report takes: the work ones go first, and the read
+/// says it was cut.
+#[test]
+fn past_fifty_profiles_the_read_is_incomplete() {
+    let fixture = Fixture::new(Platform::Linux);
+    for n in 0..MOST_PROFILES {
+        fixture.chromium(ChromiumProfile::new(
+            Browser::Chrome,
+            &format!("Profile {n}"),
+            &format!("Person {n}"),
+        ));
+    }
+    let here = Here {
+        home: fixture.home.clone(),
+        every_profile: true,
+        computer: Some("TEST-PC".into()),
+    };
+    let fifty = report(&here, EMAIL, &[]);
+    assert_eq!(fifty["profiles"].as_array().unwrap().len(), MOST_PROFILES);
+    assert_eq!(fifty["complete"], true);
+    fixture.chromium(ChromiumProfile {
+        email: Some(EMAIL),
+        ..ChromiumProfile::new(Browser::Chrome, "Profile 99", "Work")
+    });
+    let more = report(&here, EMAIL, &[]);
+    let profiles = more["profiles"].as_array().unwrap();
+    assert_eq!(profiles.len(), MOST_PROFILES);
+    assert_eq!(more["complete"], false);
+    assert_eq!(profiles[0]["name"], "Work");
 }
 
 #[test]
