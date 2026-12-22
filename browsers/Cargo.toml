@@ -39,19 +39,24 @@ sha2 = "0.10"
 zeroize = { version = "1", features = ["derive"] }
 
 # Windows: the person's own key for Chromium's passwords, which Windows
-# keeps for them (DPAPI), and whether a browser has its profile open.
+# keeps for them (DPAPI), whether a browser has its profile open, and a
+# company's policies for the browsers.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
   "Win32_Foundation",
   "Win32_Security",
   "Win32_Security_Cryptography",
   "Win32_Storage_FileSystem",
+  "Win32_System_Registry",
 ] }
 
 # macOS: a Chromium browser's key in the person's login keychain, which macOS
 # asks them about first.
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3"
+# And the preferences a company's configuration profile forces on a browser.
+core-foundation = "0.10"
+core-foundation-sys = "0.8"
 
 # Linux: a Chromium browser's key in the desktop's keyring (the Secret
 # Service), over the session's D-Bus.
