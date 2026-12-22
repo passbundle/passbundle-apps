@@ -18,6 +18,9 @@ pub struct Home {
     /// Windows: `%APPDATA%` (Roaming), where Firefox and Opera keep theirs.
     /// Elsewhere the same as `app_data`.
     pub roaming: PathBuf,
+    /// A test's made-up computer: the folder that stands for all of it, so
+    /// that the real one's policies are never read. None for this computer.
+    pub(crate) made_up: Option<PathBuf>,
 }
 
 impl Home {
@@ -41,6 +44,7 @@ impl Home {
             home,
             app_data,
             roaming,
+            made_up: None,
         })
     }
 
@@ -64,6 +68,7 @@ impl Home {
             home,
             app_data,
             roaming,
+            made_up: Some(root.to_owned()),
         }
     }
 

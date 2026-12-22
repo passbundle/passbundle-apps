@@ -358,6 +358,8 @@ dependencies = [
  "aes-gcm",
  "base64",
  "cbc",
+ "core-foundation",
+ "core-foundation-sys",
  "dbus",
  "des",
  "dirs",

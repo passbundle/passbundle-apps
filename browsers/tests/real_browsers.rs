@@ -3,13 +3,17 @@
 //! (tools/real-browsers/seed.py and fakes.json) and sets PB_REAL_BROWSERS to
 //! that folder and PB_REAL_BROWSERS_FAKES to the fakes; without them this
 //! says so and passes. It never looks at anyone's own profiles. Then it turns
-//! their password saving off, which seed.py checks the browsers kept.
+//! their password saving off, which seed.py checks the browsers kept; and in
+//! Chrome profiles with an account's copy of the setting beside the
+//! computer's, it reads the one seed.py saw Chrome go by, and changes only
+//! what stays on this computer.
 
 use std::collections::BTreeSet;
 use std::path::Path;
 
 use passbundle_browsers::{
-    find_profiles, read_logins, turn_off_saving, Browser, Home, Platform, Read, SystemKeys, TurnOff,
+    find_profiles, read_logins, saving_on, turn_off_saving, Browser, Home, Platform, Read,
+    SystemKeys, TurnOff,
 };
 use serde_json::Value;
 
@@ -117,5 +121,32 @@ fn reads_what_real_chrome_and_firefox_saved_and_turns_their_saving_off() {
 
     for profile in [chrome, plain, primary] {
         assert_eq!(turn_off_saving(profile), TurnOff::Done, "{}", profile.id);
+    }
+
+    // seed.py's CHROME_COPIES, by folder, and whether Chrome said it saves:
+    // the account's copy says on, then off; the account has none; and the
+    // profile doesn't sync its settings.
+    for (folder, on, comes_to) in [
+        ("Profile 1", true, TurnOff::Shared),
+        ("Profile 2", false, TurnOff::AlreadyOff),
+        ("Profile 3", true, TurnOff::Done),
+        ("Profile 4", true, TurnOff::Done),
+    ] {
+        let profile = profiles
+            .iter()
+            .find(|p| p.browser == Browser::Chrome && p.id.ends_with(&format!("/{folder}")))
+            .unwrap_or_else(|| panic!("Chrome's profile {folder}"));
+        assert_eq!(saving_on(profile), Some(on), "{folder}");
+        let file = home.app_data.join("google-chrome").join(folder);
+        let file = file.join("Preferences");
+        let before = std::fs::read(&file).unwrap();
+        assert_eq!(turn_off_saving(profile), comes_to, "{folder}");
+        let changed = std::fs::read(&file).unwrap() != before;
+        assert_eq!(changed, comes_to == TurnOff::Done, "{folder}");
+        assert_eq!(
+            saving_on(profile),
+            Some(comes_to == TurnOff::Shared),
+            "{folder}"
+        );
     }
 }

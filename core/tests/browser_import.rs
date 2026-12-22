@@ -19,7 +19,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use passbundle_browsers::fixtures::{
     read_under, ChromiumProfile, Fake, FirefoxProfile, Fixture, Sealed, TestKeys,
 };
-use passbundle_browsers::{Browser, KeyError, Platform};
+use passbundle_browsers::{choose, find_profiles, Browser, KeyError, Platform};
 use passbundle_core::app::App;
 use passbundle_core::browser_import::{Outcome, Rule, TurnOff, Why};
 use passbundle_core::crypto::{EncString, SymmetricKey};
@@ -191,7 +191,6 @@ fn computer(platform: Platform) -> Fixture {
         ..ChromiumProfile::new(Browser::Chrome, "Default", "Person 1")
     });
     fixture.chromium(ChromiumProfile {
-        email: Some(EMAIL),
         logins: vec![
             // The sample vault's "Example Mail": already there.
             Fake::new(
@@ -210,7 +209,8 @@ fn computer(platform: Platform) -> Fixture {
             Fake::never_save("https://never.example.test/"),
             Fake::new("https://empty.example.test/", "ana", ""),
         ],
-        ..ChromiumProfile::new(Browser::Chrome, "Profile 1", "Work")
+        // Its account syncs Chrome's settings, and has none for saving.
+        ..ChromiumProfile::new(Browser::Chrome, "Profile 1", "Work").syncing(EMAIL, json!({}))
     });
     fixture.chromium(ChromiumProfile {
         email: Some("ana.home@mail.example.test"),
@@ -233,15 +233,24 @@ fn computer(platform: Platform) -> Fixture {
     fixture
 }
 
-/// The ids of the profiles the rules chose.
-fn chosen_by_rules(app: &App, fixture: &Fixture) -> Vec<String> {
-    app.browser_profiles(&fixture.home)
-        .unwrap()
-        .profiles
-        .into_iter()
-        .filter(|p| p.choice.chosen)
-        .map(|p| p.profile.id)
-        .collect()
+/// Contoso, the sample's organization, keeps items out of Personal. The
+/// sample's person owns it, so it doesn't bind them.
+fn contoso_keeps_items_out() -> Value {
+    json!([{
+        "id": "p1",
+        "organizationId": "8f9a7c1e-3b2d-4e5f-9a8b-7c6d5e4f3a2b",
+        "type": 5,
+        "enabled": true,
+        "data": null,
+    }])
+}
+
+/// The ids of the profiles the rules choose where a company is involved.
+fn chosen_by_rules(_: &App, fixture: &Fixture) -> Vec<String> {
+    let profiles = find_profiles(&fixture.home);
+    let choices = choose(&profiles, EMAIL, &[]);
+    let chosen = profiles.into_iter().zip(choices).filter(|(_, c)| c.chosen);
+    chosen.map(|(profile, _)| profile.id).collect()
 }
 
 /// Every import request's body, as sent.
@@ -284,7 +293,7 @@ fn no_passwords() -> HashMap<String, Zeroizing<String>> {
 #[test]
 fn the_rules_choose_each_browsers_profile_and_never_a_personal_one() {
     let (url, sent) = stand_in(json!([]));
-    let sample = Sample::new(&url, json!([]));
+    let sample = Sample::new(&url, contoso_keeps_items_out());
     let app = sample.unlocked();
     for platform in [Platform::Windows, Platform::Mac, Platform::Linux] {
         let fixture = computer(platform);
@@ -319,9 +328,27 @@ fn the_rules_choose_each_browsers_profile_and_never_a_personal_one() {
 }
 
 #[test]
+fn with_no_company_every_profile_is_chosen_whichever_account_its_signed_in_to() {
+    let (url, sent) = stand_in(json!([]));
+    let sample = Sample::new(&url, json!([]));
+    let app = sample.unlocked();
+    for platform in [Platform::Windows, Platform::Mac, Platform::Linux] {
+        let fixture = computer(platform);
+        let found = app.browser_profiles(&fixture.home).unwrap();
+        assert_eq!(found.profiles.len(), 4);
+        assert!(found.profiles.iter().all(|l| l.choice.chosen
+            && l.choice.rule == Some(Rule::EveryProfile)
+            && !l.choice.personal));
+        assert!(!found.ask);
+        assert!(read_under(&fixture.root).is_empty());
+    }
+    assert!(sent.lock().unwrap().is_empty());
+}
+
+#[test]
 fn an_organizations_domain_chooses_a_work_profile_signed_in_with_another_email() {
     let (url, _) = stand_in(json!([]));
-    let sample = Sample::new(&url, json!([]));
+    let sample = Sample::new(&url, contoso_keeps_items_out());
     // The sample's organization has set its email domain.
     let store = Store::new(&sample.dir);
     let mut sync: Value = serde_json::from_str(&store.sync().unwrap()).unwrap();
@@ -347,7 +374,7 @@ fn an_organizations_domain_chooses_a_work_profile_signed_in_with_another_email()
 #[test]
 fn with_no_profile_chosen_by_a_rule_the_person_is_asked() {
     let (url, _) = stand_in(json!([]));
-    let sample = Sample::new(&url, json!([]));
+    let sample = Sample::new(&url, contoso_keeps_items_out());
     let app = sample.unlocked();
     let fixture = Fixture::new(Platform::this());
     fixture.chromium(ChromiumProfile {
@@ -828,13 +855,7 @@ fn many_logins_go_in_batches() {
 
 #[test]
 fn an_organization_that_keeps_items_out_of_personal_stops_it_before_anything_is_read() {
-    let policy = json!([{
-        "id": "p1",
-        "organizationId": "8f9a7c1e-3b2d-4e5f-9a8b-7c6d5e4f3a2b",
-        "type": 5,
-        "enabled": true,
-        "data": null,
-    }]);
+    let policy = contoso_keeps_items_out();
     let (url, sent) = stand_in(policy.clone());
     let sample = Sample::new(&url, policy);
     // A member, whom it binds (owners and admins it doesn't).
@@ -920,4 +941,61 @@ fn a_locked_or_signed_out_app_reads_nothing() {
         Err(Error::SignedOut)
     ));
     assert!(read_under(&fixture.root).is_empty());
+}
+
+#[test]
+fn saving_that_the_profiles_account_decides_is_left_as_it_was() {
+    let (url, _) = stand_in(json!([]));
+    let sample = Sample::new(&url, json!([]));
+    let app = sample.unlocked();
+    let fixture = Fixture::new(Platform::this());
+    let work = fixture.chromium(
+        ChromiumProfile::new(Browser::Chrome, "Profile 1", "Work")
+            .syncing(EMAIL, json!({ "credentials_enable_service": true })),
+    );
+    let firefox = fixture.firefox(FirefoxProfile {
+        default: true,
+        prefs: "user_pref(\"services.sync.username\", \"ana.lopez@example.test\");\n",
+        ..FirefoxProfile::new("abc.default-release", "default-release")
+    });
+    let files =
+        || [work.join("Preferences"), firefox.join("prefs.js")].map(|f| std::fs::read(f).unwrap());
+    let before = files();
+    let chosen = chosen_by_rules(&app, &fixture);
+    assert_eq!(chosen.len(), 2);
+    let results = app.turn_off_browser_saving(&fixture.home, &chosen).unwrap();
+    assert_eq!(
+        results.iter().map(|(_, _, r)| *r).collect::<Vec<_>>(),
+        [TurnOff::Shared, TurnOff::Shared]
+    );
+    let found = app.browser_profiles(&fixture.home).unwrap();
+    assert!(found.profiles.iter().all(|l| l.saving_on == Some(true)));
+    assert_eq!(files(), before);
+}
+
+#[test]
+fn saving_a_companys_policy_decides_is_said_and_left() {
+    let (url, _) = stand_in(json!([]));
+    let sample = Sample::new(&url, json!([]));
+    let app = sample.unlocked();
+    for platform in [Platform::Windows, Platform::Mac, Platform::Linux] {
+        let fixture = computer(platform);
+        fixture.policies(Browser::Chrome, json!({ "PasswordManagerEnabled": false }));
+        fixture.policies(
+            Browser::Firefox,
+            json!({ "EnterprisePoliciesEnabled": true, "OfferToSaveLogins": true }),
+        );
+        let chosen = chosen_by_rules(&app, &fixture);
+        let results = app.turn_off_browser_saving(&fixture.home, &chosen).unwrap();
+        assert_eq!(
+            results.iter().map(|(_, _, r)| *r).collect::<Vec<_>>(),
+            [TurnOff::CompanyOff, TurnOff::CompanyOn],
+            "{platform:?}"
+        );
+        let found = app.browser_profiles(&fixture.home).unwrap();
+        for listed in found.profiles {
+            let on = listed.profile.browser == Browser::Firefox;
+            assert_eq!(listed.saving_on, Some(on));
+        }
+    }
 }
