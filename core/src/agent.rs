@@ -309,6 +309,9 @@ mod tests {
 
     /// A stand-in agent in this test program on a private socket: it reads
     /// the hello and the setup, then does what `answer` says with the setup.
+    /// Computers only: phones have no desktop agent, and no socket folder
+    /// tests can write to.
+    #[cfg(not(phone))]
     fn stand_in(
         name: &str,
         answer: impl FnOnce(&Value) -> Option<Value> + Send + 'static,
@@ -338,6 +341,7 @@ mod tests {
         (address, agent)
     }
 
+    #[cfg(not(phone))]
     #[test]
     fn an_agent_that_says_nothing_is_given_up_on() {
         let (address, agent) = stand_in("quiet-agent", |_| None);
@@ -351,6 +355,7 @@ mod tests {
         agent.join().unwrap();
     }
 
+    #[cfg(not(phone))]
     #[test]
     fn an_agent_that_turns_the_setup_down_is_heard_at_once() {
         // As the agent answers a setup whose clock is more than 10 seconds
