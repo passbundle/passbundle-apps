@@ -93,23 +93,41 @@ cd app
 # the app closed, and the file run again, once. A test that fails isn't run
 # again. Each test's own output (--reporter expanded): a summary alone says
 # nothing about one that didn't finish.
+#
+# On Android 10's emulator the app can also die before its first test
+# starts: the emulator's own GPU library (libOpenglSystemCommon.so) reuses
+# memory it has freed when a window's surface is made (docs/phones.md in
+# the meta repo, "Android 10's emulator"). Only there, a try whose app was
+# installed and died before any test started is run again too, once.
 log=$(mktemp)
+# Whether a test (or its setUpAll) started after the install: not the file
+# loading, nor the summary a run that died at loading ends with.
 started() {
   awk '/^Installing / { installed = 1; next }
-    installed && /^[0-9]+:[0-9][0-9] \+[0-9]/ && !/: loading / { found = 1; exit }
+    installed && /^[0-9]+:[0-9][0-9] \+[0-9]/ && !/: loading / && !/: Some tests failed\.$/ && !/: No tests ran\.?$/ { found = 1; exit }
     END { exit !found }' "$log"
 }
+android10_emulator() {
+  [ "$(a shell getprop ro.build.version.sdk | tr -d '\r')" = 29 ] && [ "$(a shell getprop ro.kernel.qemu | tr -d '\r')" = 1 ]
+}
+# try FILE [ARGS...]: one run of a test file. 124 asks run (below) for its
+# one more try; on that try ($last set) nothing asks for another.
+last=
 try() {
   : > "$log"
   set -m
   (flutter test "$@" -d "$serial" --reporter expanded 2>&1 | tee "$log") &
-  local test=$! installed=
+  local test=$! installed='' status=0
   set +m
   while kill -0 "$test" 2> /dev/null; do
     if [ -z "$installed" ]; then
       if grep -q '^Installing ' "$log"; then installed=$(date +%s); fi
     elif ! started && [ $(($(date +%s) - installed)) -ge 300 ]; then
-      echo "flutter test never reached the app; closing it and trying $1 again." >&2
+      if [ -n "$last" ]; then
+        echo "flutter test never reached the app again; closing it." >&2
+      else
+        echo "flutter test never reached the app; closing it and trying $1 again." >&2
+      fi
       # The try's whole process group: Flutter, and the tee it writes to.
       kill -- "-$test" 2> /dev/null || true
       wait "$test" 2> /dev/null || true
@@ -118,14 +136,22 @@ try() {
     fi
     sleep 5
   done
-  wait "$test"
+  wait "$test" || status=$?
+  if [ "$status" != 0 ] && [ -z "$last" ] && grep -q '^Installing ' "$log" && ! started && android10_emulator; then
+    echo "The app died before any test in $1 started, as it does now and then on Android 10's emulator, whose own GPU library (libOpenglSystemCommon.so) reuses memory it has freed; trying $1 once more." >&2
+    a shell am force-stop com.passbundle.app || true
+    return 124
+  fi
+  return "$status"
 }
 run() {
   local status=0
   try "$@" || status=$?
   if [ "$status" = 124 ]; then
     status=0
+    last=1
     try "$@" || status=$?
+    last=
   fi
   return "$status"
 }
