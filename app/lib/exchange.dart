@@ -9,6 +9,7 @@
 // is saved, as for a file. The items themselves never come to Dart.
 import 'package:flutter/material.dart';
 
+import 'accounts.dart';
 import 'core.dart';
 import 'theme.dart';
 
@@ -25,6 +26,10 @@ class Exchange extends ChangeNotifier {
   /// account's vault).
   bool signInFirst = false;
 
+  /// The account the person chose for it, where more than one is signed
+  /// in: its vault takes it without asking again.
+  String? chosen;
+
   /// An account was made just now: the next vault to open offers this, once.
   bool accountJustMade = false;
 
@@ -40,12 +45,14 @@ class Exchange extends ChangeNotifier {
   /// The phone says one arrived: tried afresh, whatever became of the last.
   Future<void> arrived() {
     signInFirst = false;
+    chosen = null;
     return check();
   }
 
   /// "Not now": the phone forgets it, and the items are never asked for.
   Future<void> forget() async {
     waiting = signInFirst = false;
+    chosen = null;
     notifyListeners();
     await Core.exchangeForget();
   }
@@ -57,6 +64,7 @@ class Exchange extends ChangeNotifier {
   @visibleForTesting
   void reset() {
     here = waiting = signInFirst = accountJustMade = false;
+    chosen = null;
   }
 }
 
@@ -91,6 +99,78 @@ class ExchangeSteps extends StatelessWidget {
         ),
     ],
   );
+}
+
+/// How many accounts are signed in here, not counting vaults that are on
+/// this device only: as the core last listed them, without waiting on it.
+int signedInAccounts() => Core.signedIn.length;
+
+/// Which account another app's passwords go in, asked before they're taken
+/// (the phone gives them only once): every signed-in account, locked ones
+/// too, the one shown first. Its id, or null for "Not now", which forgets
+/// them.
+Future<String?> chooseExchangeAccount(
+  BuildContext context,
+  AccountsMenu menu,
+) async {
+  final accounts =
+      [
+        for (final a in menu.accounts)
+          if (!a.local) a,
+      ]..sort(
+        (a, b) => (b.id == menu.shown ? 1 : 0) - (a.id == menu.shown ? 1 : 0),
+      );
+  final chosen = await showDialog<String>(
+    context: context,
+    barrierDismissible: false,
+    builder: (context) => SimpleDialog(
+      title: const Text('Bring them into which account?'),
+      children: [
+        for (final a in accounts)
+          SimpleDialogOption(
+            key: ValueKey('exchange-account-${a.id}'),
+            onPressed: () => Navigator.pop(context, a.id),
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+            child: Row(
+              children: [
+                AccountDot(entry: a, size: 12),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(a.label, overflow: TextOverflow.ellipsis),
+                      Text(
+                        a.unlocked ? a.email : '${a.email}, locked',
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: context.colors.muted,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+          child: Align(
+            alignment: Alignment.centerRight,
+            child: TextButton(
+              key: const ValueKey('exchange-account-not-now'),
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Not now'),
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
+  if (chosen == null) await exchange.forget();
+  return chosen;
 }
 
 /// What the notice over a screen says while another app's items wait and no

@@ -10,4 +10,7 @@ uint8_t *pb_user_key(const char *account, size_t *len);
 // it holds, to save as an import, or the words to show. With no document,
 // only whether the account can take one: unlocked, and signed in still. Free the answer with pb_free.
 char *pb_import_exchange(const char *account, const uint8_t *document, size_t len);
+// An account's state: {"state": "unlocked", ...}, from what's on this device. Free it with pb_free.
+char *pb_state(const char *account);
 char *pb_import_cancel(const char *account);
+char *pb_import_save(const char *account, const char *to);

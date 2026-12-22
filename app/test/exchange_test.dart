@@ -221,7 +221,7 @@ void main() {
       );
       expect(
         find.text(
-          '17 items come in: 6 logins, 3 notes, 1 card, 6 identities, 1 SSH key.',
+          '18 items come in: 7 logins, 3 notes, 1 card, 6 identities, 1 SSH key.',
         ),
         findsOneWidget,
       );
@@ -253,7 +253,7 @@ void main() {
 
       await tester.tap(find.byKey(go));
       await pumpUntil(tester, find.byKey(const ValueKey('import-done')));
-      expect(find.text('17 items came in.'), findsOneWidget);
+      expect(find.text('18 items came in.'), findsOneWidget);
       // No file to delete: what's true is that the other app has them still.
       expect(find.textContaining('plain text'), findsNothing);
       expect(
@@ -344,12 +344,16 @@ void main() {
         ),
         findsOneWidget,
       );
-      // And the next one comes in.
+      // And the next one comes in, naming the account it goes in.
       await phone.arrive(tester, vectors());
       await pumpUntil(tester, find.byKey(go));
       await tester.pumpAndSettle();
       expect(phone.reads, 2);
       expect(find.byKey(go), findsOneWidget);
+      expect(
+        find.text('From Passwords, into ana.lopez@example.test'),
+        findsOneWidget,
+      );
 
       // One that arrives while this is asked about waits its turn.
       await phone.arrive(tester, vectors());
@@ -523,9 +527,86 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(notice), findsNothing);
       expect(phone.reads, 1);
-      expect(find.textContaining('17 items come in'), findsOneWidget);
+      expect(find.textContaining('18 items come in'), findsOneWidget);
       await tester.tap(find.text('Cancel'));
       await tester.pumpAndSettle();
+    },
+  );
+
+  testWidgets(
+    'what came in is in iOS\'s suggestions at once, and a dialog that goes leaves nothing in the core',
+    (tester) async {
+      phoneSize(tester);
+      final phone = ExchangeStandIn(tester);
+      await signedIn(tester);
+      final before = phone.iphone!.suggested;
+      await phone.arrive(tester, vectors());
+      await pumpUntil(tester, find.byKey(go));
+      await tester.tap(find.byKey(go));
+      await pumpUntil(tester, find.byKey(const ValueKey('import-done')));
+      await tester.tap(find.text('Done'));
+      await tester.pumpAndSettle();
+      expect(phone.iphone!.suggested, greaterThan(before));
+
+      // Read, then the dialog goes without Cancel (another account shown,
+      // say): nothing stays to be saved.
+      await phone.arrive(tester, vectors());
+      await pumpUntil(tester, find.byKey(go));
+      await tester.pumpAndSettle();
+      Navigator.of(tester.element(find.byKey(go))).pop();
+      await tester.pumpAndSettle();
+      final saved = (await tester.runAsync(() => Core.importSave('personal')))!;
+      expect(saved.ok, isFalse);
+      expect(saved.error, startsWith('Choose a file to import first'));
+    },
+  );
+
+  testWidgets(
+    'with two accounts it asks which, before anything is taken: the one chosen takes it, and Not now forgets it',
+    (tester) async {
+      phoneSize(tester);
+      final [work, home] = openAccounts();
+      final phone = ExchangeStandIn(tester, document: vectors());
+      await tester.pumpWidget(const PassBundleApp());
+      await tester.pumpAndSettle();
+      expect(Core.account, work);
+      await unlock(tester);
+      await pumpUntil(tester, find.text('Bring them into which account?'));
+      await tester.pumpAndSettle();
+      // Both, the locked one too; nothing asked of the phone yet.
+      expect(find.byKey(ValueKey('exchange-account-$work')), findsOneWidget);
+      expect(find.textContaining('home.example.test, locked'), findsOneWidget);
+      expect(phone.tries, 0);
+      await tester.tap(find.byKey(ValueKey('exchange-account-$home')));
+      await tester.pumpAndSettle();
+      // The other account, to unlock first; then its vault takes it.
+      expect(Core.account, home);
+      expect(find.byKey(notice), findsOneWidget);
+      expect(phone.tries, 0);
+      await unlock(tester);
+      // Asked of the core for that account only: it's signed out on the
+      // sample's server, so it waits for a sign-in, and says so.
+      await pumpUntil(
+        tester,
+        find.text(
+          'Another app\'s passwords are waiting. You\'ve been signed out, so sign in again to bring them in.',
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(Core.account, home);
+      expect(find.text('Bring them into which account?'), findsNothing);
+      expect(phone.tries, 1);
+      expect(phone.reads, 0);
+
+      // Another, and Not now.
+      await phone.arrive(tester, vectors());
+      await pumpUntil(tester, find.text('Bring them into which account?'));
+      await tester.tap(find.byKey(const ValueKey('exchange-account-not-now')));
+      await tester.pumpAndSettle();
+      expect(phone.forgets, 1);
+      expect(phone.document, isNull);
+      expect(phone.tries, 1);
+      expect(find.byKey(notice), findsNothing);
     },
   );
 }

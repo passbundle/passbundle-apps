@@ -3488,11 +3488,8 @@ pub unsafe extern "C" fn pb_import_exchange(
     len: usize,
 ) -> *mut c_char {
     let account = text(account);
-    let document: &[u8] = if document.is_null() {
-        &[]
-    } else {
-        std::slice::from_raw_parts(document, len)
-    };
+    // Copied once, into what wipes itself, as every pointer with a length.
+    let document = password_bytes(document, len);
     with_app_waiting_or(&account, NotLocal::NotYet, |app| {
         if app.vault().is_none() {
             return json!({
@@ -3507,7 +3504,7 @@ pub unsafe extern "C" fn pb_import_exchange(
                 Err(e) => failed(e),
             };
         }
-        match app.read_exchange(document) {
+        match app.read_exchange(&document) {
             Ok(()) => import_summary(app),
             Err(e) => failed(e),
         }

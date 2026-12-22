@@ -462,6 +462,13 @@ void main() {
       expect(find.byKey(const ValueKey('import-to-personal')), findsNothing);
       expect(find.text('Contoso › IT'), findsOneWidget);
       expect(find.text('Contoso keeps items out of Personal.'), findsOneWidget);
+      // No shared folder until the person picks one.
+      FilledButton importButton() =>
+          tester.widget<FilledButton>(find.byKey(const ValueKey('import-go')));
+      expect(importButton().onPressed, isNull);
+      await tester.tap(find.text('Contoso › IT'));
+      await tester.pump();
+      expect(importButton().onPressed, isNotNull);
     },
   );
 

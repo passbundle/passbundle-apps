@@ -16,12 +16,15 @@ final class ExchangeTests: XCTestCase {
     let token = UUID()
     var items: () throws -> Data
     var asked: [UUID] = []
+    /// What happens while iOS hands the items over.
+    var meanwhile: (@MainActor () async -> Void)?
 
     init(_ items: @escaping () throws -> Data) { self.items = items }
 
     func document(for token: UUID) async throws -> Data {
       asked.append(token)
       guard token == self.token, asked.count == 1 else { throw CocoaError(.userCancelled) }
+      await meanwhile?()
       return try items()
     }
   }
@@ -100,7 +103,7 @@ final class ExchangeTests: XCTestCase {
     XCTAssertEqual(source.asked, [source.token])
     XCTAssertFalse(exchange.waiting)
     XCTAssertEqual(answer["from"] as? String, "Passwords")
-    XCTAssertEqual(count(answer, "login"), 6)
+    XCTAssertEqual(count(answer, "login"), 7)
     XCTAssertEqual(count(answer, "sshKey"), 1)
     XCTAssertEqual(answer["passkeys"] as? Int, 4)
     // Only counts, and names of folders: nothing anyone could sign in with.
@@ -143,6 +146,60 @@ final class ExchangeTests: XCTestCase {
     exchange.take(source.token)
     let answer = await exchange.read(into: Self.account)
     XCTAssertTrue((answer["error"] as? String ?? "").hasPrefix("PassBundle couldn't read"))
+  }
+
+  /// The core holds nothing to import: saving says so before anything else.
+  private func nothingPending() -> Bool {
+    let answer = Shared.answer(pb_import_save(Self.account, "personal")) as? [String: Any]
+    return (answer?["error"] as? String ?? "").hasPrefix("Choose a file to import first")
+  }
+
+  func testNotNowWhileTheItemsComeLeavesNothingInTheCore() async throws {
+    try unlock()
+    let document = try XCTUnwrap((vectors()["documents"] as? [String: [String: Any]])?["apple"]?["document"])
+    let source = Source { try JSONSerialization.data(withJSONObject: document) }
+    let exchange = Exchange(source: source)
+    source.meanwhile = { exchange.forget() }
+    exchange.take(source.token)
+    let answer = await exchange.read(into: Self.account)
+    XCTAssertEqual(answer["ok"] as? Bool, false)
+    XCTAssertEqual(answer["error"] as? String, Exchange.gone)
+    XCTAssertFalse(exchange.waiting)
+    // A summary would have come back had the core read them.
+    XCTAssertNil(answer["kinds"])
+    XCTAssertTrue(nothingPending())
+  }
+
+  func testLockedWhileTheItemsComeLeavesNothingInTheCore() async throws {
+    try unlock()
+    let document = try XCTUnwrap((vectors()["documents"] as? [String: [String: Any]])?["apple"]?["document"])
+    let source = Source { try JSONSerialization.data(withJSONObject: document) }
+    let exchange = Exchange(source: source)
+    let folder = try XCTUnwrap(Shared.filesDir())
+    // Every account locks, as when the phone locks.
+    source.meanwhile = {
+      _ = Shared.answer(pb_autofill_close())
+      _ = Shared.answer(pb_autofill_open(folder))
+    }
+    exchange.take(source.token)
+    let answer = await exchange.read(into: Self.account)
+    XCTAssertEqual(answer["error"] as? String, Exchange.lockedMeanwhile)
+    XCTAssertNil(answer["kinds"])
+  }
+
+  func testOneReadAtATime() async throws {
+    try unlock()
+    let document = try XCTUnwrap((vectors()["documents"] as? [String: [String: Any]])?["apple"]?["document"])
+    let source = Source { try JSONSerialization.data(withJSONObject: document) }
+    let exchange = Exchange(source: source)
+    var second: [String: Any] = [:]
+    source.meanwhile = { second = await exchange.read(into: Self.account) }
+    exchange.take(source.token)
+    let first = await exchange.read(into: Self.account)
+    XCTAssertEqual(first["ok"] as? Bool, true, "\(first["error"] ?? "")")
+    XCTAssertEqual(second["error"] as? String, Exchange.busy)
+    XCTAssertEqual(source.asked.count, 1)
+    _ = Shared.answer(pb_import_cancel(Self.account))
   }
 
   func testAPhoneThatCantHasNothingWaiting() async {

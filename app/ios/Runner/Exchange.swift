@@ -32,6 +32,11 @@ final class Exchange {
 
   private let source: ExchangeSource?
   private var token: UUID?
+  /// Moves on with each hand-off taken and each "Not now", so a read that
+  /// began before either knows its items aren't wanted any more.
+  private var generation = 0
+  /// A read is under way: another waits for it to end.
+  private var reading = false
 
   /// Told when a hand-off arrives while the app runs.
   var arrived: (() -> Void)?
@@ -53,33 +58,72 @@ final class Exchange {
 
   func take(_ token: UUID) {
     self.token = token
+    generation += 1
     arrived?()
   }
 
-  /// "Not now": the items are never asked for.
+  /// "Not now": the items are never asked for, and any that a read under way
+  /// gets are let go, wiped, without the core reading them.
   func forget() {
     token = nil
+    generation += 1
   }
 
   /// Reads the hand-off that waits into an account: what the core found in it
   /// (`pb_import_exchange`), to save or give up like a file's, or the words
   /// to show. While the account is locked, or its session has ended, the
   /// token goes on waiting.
+  ///
+  /// After each wait it looks again: a "Not now" or a newer hand-off since,
+  /// or the account locked, and nothing more is done. Items that came all the
+  /// same are wiped without the core reading them.
   func read(into account: String) async -> [String: Any] {
+    guard !reading else { return Self.refused(Self.busy) }
     guard let source, token != nil else { return Self.refused(Self.gone) }
+    reading = true
+    defer { reading = false }
+    let began = generation
     // Asked before the token is used: it works only once.
     let open = await Self.core(account, nil)
     guard open["ok"] as? Bool == true else { return open }
-    guard let token else { return Self.refused(Self.gone) }
+    guard generation == began, let token else { return Self.refused(Self.gone) }
+    guard await Self.unlocked(account), generation == began else { return Self.refused(Self.locked) }
     self.token = nil
     // Straight into what wipes it: a name for it here would keep the bytes.
     guard let document = try? await HandedOver(source.document(for: token)), document.count > 0 else {
       return Self.refused(Self.gone)
     }
+    guard generation == began else {
+      document.wipe()
+      return Self.refused(Self.gone)
+    }
+    guard await Self.unlocked(account), generation == began else {
+      document.wipe()
+      return Self.refused(Self.lockedMeanwhile)
+    }
     return await Self.core(account, document)
   }
 
   static let gone = "The other app's items aren't there anymore. Start again in that app."
+  static let busy = "PassBundle is already bringing them in."
+  static let locked = "Unlock PassBundle first, then bring them in."
+  static let lockedMeanwhile = "PassBundle locked before the other app's items came in, so they weren't kept. Start again in that app."
+
+  /// Whether the account is open now, from the core, without the server.
+  nonisolated private static func unlocked(_ account: String) async -> Bool {
+    await withCheckedContinuation { done in
+      DispatchQueue.global(qos: .userInitiated).async {
+        var open = false
+        if let text = pb_state(account) {
+          defer { pb_free(text) }
+          let json = Data(bytes: text, count: strlen(text))
+          let state = try? JSONSerialization.jsonObject(with: json) as? [String: Any]
+          open = state?["state"] as? String == "unlocked"
+        }
+        done.resume(returning: open)
+      }
+    }
+  }
 
   nonisolated private static func refused(_ words: String) -> [String: Any] {
     ["ok": false, "error": words]

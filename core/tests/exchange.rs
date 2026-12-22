@@ -492,8 +492,15 @@ fn what_brings_something_new_comes_in_to_compare() {
     let (url, _) = stand_in(vec![]);
     let sample = Sample::new(&url, &[], |_| {});
     let mut app = sample.unlocked();
-    let passkey = |n: usize| vectors()["passkeys"][n]["credential"].clone();
     let site = &["https://shop.example.test/in"][..];
+    let harbor = vectors()["passkeys"][0]["credential"].clone();
+    // The vectors' passkey, for this login's site and account.
+    let passkey = {
+        let mut passkey = harbor.clone();
+        passkey["rpId"] = json!("shop.example.test");
+        passkey["username"] = json!("ana");
+        passkey
+    };
     let code = |secret: &str| json!({ "type": "totp", "secret": secret, "period": 30, "digits": 6, "algorithm": "sha1" });
     let first = document(vec![item(
         "Shop",
@@ -530,7 +537,7 @@ fn what_brings_something_new_comes_in_to_compare() {
     for more in [
         vec![basic("ana", "other")],
         vec![basic("ana", "pw"), code("GEZDGNBVGY3TQOJQ")],
-        vec![basic("ana", "pw"), passkey(0)],
+        vec![basic("ana", "pw"), passkey],
         vec![
             basic("ana", "pw"),
             json!({ "type": "note", "content": text("new") }),
@@ -538,6 +545,11 @@ fn what_brings_something_new_comes_in_to_compare() {
     ] {
         assert_eq!(sorted(&app, one(more)), (1, vec![0], json!({})));
     }
+    // A passkey for another site is a login of its own, and new.
+    assert_eq!(
+        sorted(&app, one(vec![basic("ana", "pw"), harbor.clone()])),
+        (1, vec![], json!({ "alreadyThere": 1 }))
+    );
     let wider = item(
         "Shop",
         &["https://shop.example.test", "https://new.example.test"],
@@ -545,7 +557,7 @@ fn what_brings_something_new_comes_in_to_compare() {
     );
     assert_eq!(sorted(&app, vec![wider]), (1, vec![0], json!({})));
     // A passkey by itself has no password to compare, and comes in.
-    let alone = vec![item("Harbor", &[], vec![passkey(0)])];
+    let alone = vec![item("Harbor", &[], vec![harbor])];
     assert_eq!(sorted(&app, alone.clone()), (1, vec![], json!({})));
     // Twice in the same hand-off: once.
     let twice = [alone.clone(), alone].concat();
@@ -738,4 +750,321 @@ fn giving_it_up_or_locking_forgets_it() {
         app.read_exchange(doc.as_bytes()),
         Err(Error::SignedOut)
     ));
+}
+
+// ---------------------------------------------------------------------------
+// What a review found (December 21, 2026), each with its test.
+
+/// Split items count against the limit, and copying a title or websites
+/// into each is paid for; a tag is a name, never a path of folders.
+#[test]
+fn split_credentials_and_slash_tags_stay_within_the_item_and_folder_limits() {
+    let (_sample, app) = app();
+    let one = r#"{"type":"basic-auth","username":{"fieldType":"string","value":"a"}}"#;
+    let creds = vec![one; exchange::MOST_ITEMS + 1].join(",");
+    let split = format!(
+        r#"{{"version":{{"major":1,"minor":0}},"accounts":[{{"id":"AA","items":[{{"id":"AQ","title":"One","credentials":[{creds}]}}]}}]}}"#
+    );
+    assert!(refusal(&app, split.as_bytes()).contains("100,000 items"));
+
+    // A long title copied into each of many logins: more than the document.
+    let creds = vec![one; 1_000].join(",");
+    let title = "t".repeat(70_000);
+    let copied = format!(
+        r#"{{"version":{{"major":1,"minor":0}},"accounts":[{{"id":"AA","items":[{{"id":"AQ","title":"{title}","credentials":[{creds}]}}]}}]}}"#
+    );
+    assert!(copied.len() < 200_000);
+    assert!(refusal(&app, copied.as_bytes()).contains("64 MB"));
+
+    let mut tagged = item("Receipt", &[], vec![basic("ana", "pw")]);
+    tagged["tags"] = json!(["banking/taxes/2026", "a\\b"]);
+    let parsed = read(&app, &document(vec![tagged]));
+    assert_eq!(parsed.folders, ["banking-taxes-2026"]);
+    assert_eq!(
+        parsed.items[0].notes.as_deref().map(String::as_str),
+        Some("Tags: a-b")
+    );
+    let mut deep = item("Deep", &[], vec![basic("ana", "pw")]);
+    deep["tags"] = json!(["a/".repeat(9_000)]);
+    let parsed = read(&app, &document(vec![deep]));
+    assert_eq!(parsed.folders.len(), 1);
+    assert_eq!(parsed.folders[0].chars().count(), 200);
+    assert!(parsed.folders[0].starts_with("a-a-"));
+}
+
+/// The whole credential is compared, never only its ID; a passkey joins a
+/// login only for its account and site, whose address it always has.
+#[test]
+fn whole_credentials_are_compared_and_passkeys_join_only_their_own_login() {
+    let (_sample, app) = app();
+    let real = vectors()["passkeys"][0]["credential"].clone();
+    let mut poisoned = vectors()["passkeys"][1]["credential"].clone();
+    poisoned["rpId"] = json!("evil.test");
+    poisoned["userHandle"] = json!("");
+    poisoned["key"] = vectors()["documents"]["standard"]["document"]["accounts"][0]["items"][1]
+        ["credentials"][2]["key"]
+        .clone();
+    let first = item("Harbor", &["https://harbor-books.test"], vec![poisoned]);
+    let second = item("Harbor", &["https://harbor-books.test"], vec![real.clone()]);
+    let parsed = read(&app, &document(vec![first, second]));
+    assert_eq!(parsed.items.len(), 2, "{:?}", left_out(&parsed));
+
+    // Addresses with no host are each their own site.
+    let one = item(
+        "Router",
+        &["file:///Users/ana/router.html"],
+        vec![basic("admin", "same")],
+    );
+    let two = item(
+        "NAS",
+        &["file:///Users/ana/nas.html"],
+        vec![basic("admin", "same")],
+    );
+    assert_eq!(read(&app, &document(vec![one, two])).items.len(), 2);
+
+    // A site's ID in capitals is read in lowercase, and its address is added.
+    let mut upper = real.clone();
+    upper["rpId"] = json!("Harbor-Books.TEST");
+    let merged = item("Harbor", &[], vec![basic("ana@example.test", "pw"), upper]);
+    let parsed = read(&app, &document(vec![merged]));
+    assert_eq!(parsed.items.len(), 1);
+    assert_eq!(parsed.items[0].passkeys.len(), 1);
+    assert_eq!(
+        parsed.items[0].uris,
+        [("https://harbor-books.test".to_owned(), None)]
+    );
+
+    // Another account's, or another site's: a login of its own.
+    for (username, urls) in [
+        ("bea", &["https://harbor-books.test"][..]),
+        ("ana@example.test", &["https://two.example.test"][..]),
+    ] {
+        let other = item("Harbor", urls, vec![basic(username, "pw"), real.clone()]);
+        let parsed = read(&app, &document(vec![other]));
+        assert_eq!(parsed.items.len(), 2, "{username}");
+        assert!(parsed.items[0].passkeys.is_empty());
+        let own = &parsed.items[1];
+        assert_eq!(own.username.as_deref(), Some("ana@example.test"));
+        assert!(own
+            .uris
+            .iter()
+            .any(|(u, _)| u == "https://harbor-books.test"));
+    }
+    // A login with no username takes the passkey's.
+    let nameless = item(
+        "Harbor",
+        &["https://shop.harbor-books.test"],
+        vec![basic("", "pw"), real],
+    );
+    let parsed = read(&app, &document(vec![nameless]));
+    assert_eq!(parsed.items.len(), 1);
+    assert_eq!(
+        parsed.items[0].username.as_deref(),
+        Some("ana@example.test")
+    );
+}
+
+/// One the person has that can't sign, or an SSH key without its private
+/// half, never makes the one coming in look like it's there already.
+#[test]
+fn a_saved_key_that_cant_be_used_never_hides_one_that_can() {
+    let server = StandIn::start(vec![], &[]);
+    let sample = Sample::new(&server.url, &[], |_| {});
+    let mut app = sample.unlocked();
+    let real = vectors()["passkeys"][0]["credential"].clone();
+    let ssh = vectors()["documents"]["apple"]["document"]["accounts"][0]["items"][9]["credentials"]
+        [0]
+    .clone();
+    assert_eq!(ssh["type"], "ssh-key");
+    let doc = document(vec![
+        item("Harbor", &["https://harbor-books.test"], vec![real]),
+        item("Deploy key", &[], vec![ssh]),
+    ])
+    .to_string();
+    app.read_exchange(doc.as_bytes()).unwrap();
+    app.save_import(&Destination::Personal).unwrap();
+    app.read_exchange(doc.as_bytes()).unwrap();
+    assert_eq!(
+        left_out(app.pending_import().unwrap()),
+        json!({ "alreadyThere": 2 })
+    );
+    app.cancel_import();
+
+    // What the server keeps loses its private halves.
+    let key = user_key();
+    for c in server.sync.lock().unwrap()["ciphers"]
+        .as_array_mut()
+        .unwrap()
+    {
+        if c["login"]["fido2Credentials"].is_array() && c["organizationId"].is_null() {
+            let not_a_key = key.encrypt_str("not a key").to_string();
+            c["login"]["fido2Credentials"][0]["keyValue"] = not_a_key.into();
+        }
+        if c["sshKey"].is_object() {
+            c["sshKey"]["privateKey"] = Value::Null;
+        }
+    }
+    app.sync().unwrap();
+    app.read_exchange(doc.as_bytes()).unwrap();
+    let again = app.pending_import().unwrap();
+    assert_eq!(again.items.len(), 2, "{:?}", left_out(again));
+}
+
+/// A field marked secret stays a hidden field, however long or however
+/// many lines; a long plain one is still a line of the notes.
+#[test]
+fn a_secret_field_stays_hidden_however_long() {
+    let (_sample, app) = app();
+    let phrase = "witch collapse practice feed\nshame open despair creek\nroad again ice least";
+    let token = "s".repeat(250);
+    let plain = "p".repeat(250);
+    let custom = json!({
+        "type": "custom-fields",
+        "fields": [
+            { "label": "Recovery phrase", "fieldType": "concealed-string", "value": phrase },
+            { "label": "API secret", "fieldType": "concealed-string", "value": token },
+            { "label": "Something new", "fieldType": "from-later", "value": "line\nline" },
+            { "label": "Long plain", "fieldType": "string", "value": plain },
+        ],
+    });
+    let parsed = read(
+        &app,
+        &document(vec![item("Wallet", &[], vec![basic("ana", "pw"), custom])]),
+    );
+    let made = &parsed.items[0];
+    let fields: Vec<(&str, &str, u8)> = made
+        .fields
+        .iter()
+        .map(|f| {
+            (
+                f.name.as_deref().unwrap(),
+                f.value.as_deref().unwrap().as_str(),
+                f.kind,
+            )
+        })
+        .collect();
+    assert_eq!(
+        fields,
+        [
+            ("Recovery phrase", phrase, 1),
+            ("API secret", token.as_str(), 1),
+            ("Something new", "line\nline", 1),
+        ]
+    );
+    assert_eq!(
+        made.notes.as_deref().map(String::as_str),
+        Some(format!("Long plain: {plain}").as_str())
+    );
+}
+
+/// Long notes go on in plain fields, so the server takes every request.
+#[test]
+fn long_notes_go_on_in_fields_the_server_takes() {
+    let (url, asked) = stand_in(vec![]);
+    let sample = Sample::new(&url, &[], |_| {});
+    let mut app = sample.unlocked();
+    let long_note = "recovery-line-0123456789\n".repeat(320);
+    let doc = document(vec![
+        item(
+            "Login A",
+            &["https://a.example.test"],
+            vec![basic("ana", "pw")],
+        ),
+        item(
+            "Long Note",
+            &[],
+            vec![json!({ "type": "note", "content": text(&long_note) })],
+        ),
+    ]);
+    app.read_exchange(doc.to_string().as_bytes()).unwrap();
+    app.save_import(&Destination::Personal).unwrap();
+    let bodies = sent(&asked, "POST /api/ciphers/import");
+    let note = &bodies[0]["ciphers"][1];
+    assert!(note["notes"].as_str().unwrap().len() <= 10_000);
+    let key = user_key();
+    let mut whole = open(&key, &note["notes"]);
+    for f in note["fields"].as_array().unwrap() {
+        assert_eq!(open(&key, &f["name"]), "Notes (2)");
+        assert_eq!(f["type"], 0);
+        whole.push_str(&open(&key, &f["value"]));
+    }
+    assert_eq!(whole, long_note.trim_end());
+}
+
+/// What the server wouldn't take is found before anything is sent, and
+/// requests are kept to a size it takes.
+#[test]
+fn what_the_server_wouldnt_take_is_found_before_anything_is_sent() {
+    // A file's note longer than the server keeps: refused, nothing sent.
+    let (url, asked) = stand_in(vec![]);
+    let sample = Sample::new(&url, &[], |_| {});
+    let mut app = sample.unlocked();
+    let path = sample.path("export.json");
+    let file = json!({
+        "encrypted": false,
+        "folders": [{ "id": "f1", "name": "Made-up folder" }],
+        "items": [
+            { "type": 1, "name": "A", "folderId": "f1", "login": { "username": "ana", "password": "pw" } },
+            { "type": 2, "name": "Long", "notes": "n".repeat(9_000), "secureNote": { "type": 0 } },
+        ],
+    });
+    std::fs::write(&path, file.to_string()).unwrap();
+    app.read_import(Format::Json, &path, None).unwrap();
+    let why = app
+        .save_import(&Destination::Personal)
+        .unwrap_err()
+        .to_string();
+    assert!(why.contains("longer than your server keeps"), "{why}");
+    assert!(asked
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|(p, _)| !p.starts_with("POST")));
+    assert_eq!(app.pending_import().unwrap().items.len(), 2);
+
+    // Three items of 4 MB each: two requests, never one of 12 MB.
+    let (url, asked) = stand_in(vec![]);
+    let sample = Sample::new(&url, &[], |_| {});
+    let mut app = sample.unlocked();
+    let big = |n: usize| {
+        item(
+            &format!("Big {n}"),
+            &[],
+            vec![json!({ "type": "custom-fields", "fields": [
+                { "label": "Blob", "fieldType": "concealed-string", "value": "b".repeat(3_000_000) },
+            ]})],
+        )
+    };
+    let doc = document((0..3).map(big).collect());
+    app.read_exchange(doc.to_string().as_bytes()).unwrap();
+    assert_eq!(app.save_import(&Destination::Personal).unwrap().added, 3);
+    let bodies = sent(&asked, "POST /api/ciphers/import");
+    assert_eq!(bodies.len(), 2);
+    for body in &bodies {
+        assert!(body.to_string().len() < 20 * 1024 * 1024);
+    }
+
+    // One item larger than a request may be: refused, nothing sent.
+    let (url, asked) = stand_in(vec![]);
+    let sample = Sample::new(&url, &[], |_| {});
+    let mut app = sample.unlocked();
+    let huge = item(
+        "Huge",
+        &[],
+        vec![json!({ "type": "custom-fields", "fields": [
+            { "label": "Blob", "fieldType": "concealed-string", "value": "b".repeat(9_000_000) },
+        ]})],
+    );
+    app.read_exchange(document(vec![huge]).to_string().as_bytes())
+        .unwrap();
+    let why = app
+        .save_import(&Destination::Personal)
+        .unwrap_err()
+        .to_string();
+    assert!(why.contains("larger than your server takes"), "{why}");
+    assert!(asked
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|(p, _)| !p.starts_with("POST")));
 }

@@ -1151,11 +1151,20 @@ fn key_value(item: &mut Item, notes: &mut String, key: &str, v: &str, kind: u8) 
         if !notes.is_empty() && !notes.ends_with('\n') {
             notes.push('\n');
         }
-        let lines: Vec<&str> = v
+        // Written straight into the notes: no other copy of the value.
+        notes.push_str(key);
+        notes.push_str(": ");
+        for (at, line) in v
             .split("\r\n")
             .flat_map(|l| l.split(['\r', '\n']))
-            .collect();
-        notes.push_str(&format!("{key}: {}\n", lines.join("\n")));
+            .enumerate()
+        {
+            if at > 0 {
+                notes.push('\n');
+            }
+            notes.push_str(line);
+        }
+        notes.push('\n');
     } else {
         item.fields.push(Field {
             name: Some(key.to_owned()),

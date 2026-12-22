@@ -886,7 +886,11 @@ class _SettingsListState extends State<SettingsList> {
                       ? 'From the Passwords app, PassBundle, a browser, 1Password, or LastPass'
                       : 'From PassBundle, a browser, 1Password, or LastPass',
                 ),
-                onTap: () => showImport(context, server: webVault),
+                onTap: () => showImport(
+                  context,
+                  server: webVault,
+                  into: widget.email,
+                ),
               ),
               ListTile(
                 key: const ValueKey('export'),

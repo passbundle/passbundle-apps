@@ -44,6 +44,8 @@ void pb_free(char *ptr);
 // it holds, to save as an import, or the words to show. With no document,
 // only whether the account can take one: unlocked, and signed in still. Free the answer with pb_free.
 char *pb_import_exchange(const char *account, const uint8_t *document, size_t len);
+// An account's state: {"state": "unlocked", ...}, from what's on this device. Free it with pb_free.
+char *pb_state(const char *account);
 
 // What iOS may suggest above the keyboard, from every unlocked account:
 // [{account, id, username, domain}], never a password (free it with pb_free).

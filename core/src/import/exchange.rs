@@ -46,6 +46,12 @@ pub const MOST_VALUES: usize = 5_000_000;
 pub const MOST_ACCOUNTS: usize = 100;
 pub const MOST_ITEMS: usize = 100_000;
 pub const MOST_FOLDERS: usize = 10_000;
+/// The longest a folder's name may be, in characters; longer is cut.
+const LONGEST_FOLDER_NAME: usize = 200;
+/// Notes up to this many bytes: past it, the rest goes in plain fields,
+/// "Notes (2)" and on. The server takes notes up to 10,000 characters
+/// encrypted, which is about 7,440 bytes of text.
+pub const MOST_NOTE_BYTES: usize = 7_000;
 /// How many logins for one site and username an item is compared with: past
 /// these it comes in, so a document of nothing else can't take hours.
 const MOST_ALIKE: usize = 200;
@@ -317,24 +323,39 @@ type ItemId = (Vec<u8>, Vec<u8>);
 /// The document's folders, each by its path, with which items are in which.
 #[derive(Default)]
 struct Folders {
+    /// Each folder by its path, the ones it's inside too.
     at: HashMap<String, usize>,
-    of: HashMap<ItemId, Vec<String>>,
+    /// The collections each item is in, by their place in `Parsed::folders`.
+    of: HashMap<ItemId, Vec<usize>>,
 }
 
 impl Folders {
-    /// The folder at this path, and the ones it's inside, made once.
+    /// The folder at this path, and the ones it's inside, each made once
+    /// and counted against `MOST_FOLDERS` before it's made. A path is made
+    /// of names `inside` gave, which have no slash of their own.
     fn folder(&mut self, parsed: &mut Parsed, path: &str) -> Result<Option<usize>> {
+        if path.is_empty() {
+            return Ok(None);
+        }
         if let Some(at) = self.at.get(path) {
             return Ok(Some(*at));
         }
-        let Some(at) = parsed.folder(path) else {
-            return Ok(None);
-        };
-        if parsed.folders.len() > MOST_FOLDERS {
-            return Err(TOO_MUCH);
+        let mut at = None;
+        let ends = path.match_indices('/').map(|(end, _)| end);
+        for end in ends.chain([path.len()]) {
+            let prefix = &path[..end];
+            if let Some(known) = self.at.get(prefix) {
+                at = Some(*known);
+                continue;
+            }
+            if parsed.folders.len() >= MOST_FOLDERS {
+                return Err(TOO_MUCH);
+            }
+            parsed.folders.push(prefix.to_owned());
+            self.at.insert(prefix.to_owned(), parsed.folders.len() - 1);
+            at = Some(parsed.folders.len() - 1);
         }
-        self.at.insert(path.to_owned(), at);
-        Ok(Some(at))
+        Ok(at)
     }
 
     /// A collection, inside `parent`, and the ones in it: as deep as the
@@ -352,19 +373,16 @@ impl Folders {
             return Ok(());
         };
         let path = inside(parent, &collection.text("title").unwrap_or_default());
-        self.folder(parsed, &path)?;
+        let folder = self.folder(parsed, &path)?;
         for raw in collection.list("items") {
-            let Some(link) = Object::of(raw, &seen) else {
+            let (Some(link), Some(folder)) = (Object::of(raw, &seen), folder) else {
                 continue;
             };
-            let Some(item) = link.id("item").filter(|_| !path.is_empty()) else {
+            let Some(item) = link.id("item") else {
                 continue;
             };
             let account = link.id("account").unwrap_or_else(|| account.to_vec());
-            self.of
-                .entry((account, item))
-                .or_default()
-                .push(path.clone());
+            self.of.entry((account, item)).or_default().push(folder);
         }
         // The standard's name, and Apple's.
         for name in ["subCollections", "subcollections"] {
@@ -380,9 +398,15 @@ impl Folders {
     }
 }
 
-/// A folder's path inside another: a slash in its own name would nest it.
+/// A folder's path inside another: a slash in its own name would nest it,
+/// and a name is at most `LONGEST_FOLDER_NAME` characters.
 fn inside(parent: &str, name: &str) -> String {
-    let name = name.replace(['/', '\\'], "-");
+    let name: String = name
+        .trim_matches(js_space)
+        .chars()
+        .take(LONGEST_FOLDER_NAME)
+        .map(|c| if matches!(c, '/' | '\\') { '-' } else { c })
+        .collect();
     let name = name.trim_matches(js_space);
     match (parent.is_empty(), name.is_empty()) {
         (true, _) => name.to_owned(),
@@ -480,10 +504,29 @@ pub(super) fn read(document: &[u8]) -> Result<Parsed> {
         account.shared();
     }
     note(&mut parsed, &seen);
+    let mut copies = Copies(MOST_BYTES);
     for (raw, account, around) in all {
-        item(&mut parsed, &mut folders, raw, account, &around)?;
+        item(
+            &mut parsed,
+            &mut folders,
+            &mut copies,
+            raw,
+            account,
+            &around,
+        )?;
     }
     Ok(parsed)
+}
+
+/// What copying an item's title and websites into each item it's split
+/// into may take, for the whole document: as much as the document itself.
+struct Copies(usize);
+
+impl Copies {
+    fn spend(&mut self, bytes: usize) -> Result<()> {
+        self.0 = self.0.checked_sub(bytes).ok_or(TOO_MUCH)?;
+        Ok(())
+    }
 }
 
 /// What one of the format's items holds, put together into ours: one for
@@ -537,6 +580,7 @@ const YES_OR_NO: u8 = 2;
 fn item(
     parsed: &mut Parsed,
     folders: &mut Folders,
+    copies: &mut Copies,
     raw: &str,
     account: Vec<u8>,
     around: &str,
@@ -566,8 +610,14 @@ fn item(
         websites.retain(|(uri, _)| given.insert(uri.clone()));
     }
 
+    // Each credential makes one item at most, and the notes or a website
+    // one more: counted before anything is made.
+    let credentials = src.list("credentials");
+    if parsed.items.len() + credentials.len() + 1 > MOST_ITEMS {
+        return Err(TOO_MUCH);
+    }
     let mut making = Making::default();
-    for raw in src.list("credentials") {
+    for raw in credentials {
         match Object::of(raw, &seen) {
             Some(credential) => {
                 if let Some(why) =
@@ -588,7 +638,7 @@ fn item(
     making.counted |= seen.unread.get();
     note(parsed, &seen);
 
-    let mut made = making.together(&title, websites, subtitle);
+    let mut made = making.together(&title, websites, subtitle, copies)?;
     let Some(first) = made.first_mut() else {
         if !making.counted {
             parsed.leave_out(LeftOut::Empty);
@@ -597,41 +647,90 @@ fn item(
     };
 
     // Its folder: its first collection, or else its first tag. The others
-    // are a line of its notes.
-    let mut places = src
+    // are a line of its notes. A tag is a name like a collection's: a slash
+    // in it doesn't make folders.
+    let collections = src
         .id("id")
         .and_then(|id| folders.of.get(&(account, id)).cloned())
         .unwrap_or_default();
-    let collected = !places.is_empty();
+    let mut tags: Vec<String> = Vec::new();
     for tag in src.texts("tags") {
-        let tag = tag.trim_matches(js_space);
-        if !places.iter().any(|p| p == tag) {
-            places.push(tag.to_owned());
+        let tag = inside("", &tag);
+        if !tag.is_empty() && !tags.contains(&tag) {
+            tags.push(tag);
         }
     }
-    let path = match places.first() {
-        // A collection's path has its account's folder already.
-        Some(collection) if collected => collection.clone(),
-        Some(tag) if around.is_empty() => tag.clone(),
-        Some(tag) => format!("{around}/{tag}"),
-        None => around.to_owned(),
+    let folder = match (collections.first(), tags.first()) {
+        (Some(collection), _) => Some(*collection),
+        (None, Some(tag)) => folders.folder(parsed, &inside(around, tag))?,
+        (None, None) => folders.folder(parsed, around)?,
     };
-    if places.len() > 1 {
+    let mut others: Vec<&str> = Vec::new();
+    for at in collections.iter().skip(1) {
+        others.push(&parsed.folders[*at]);
+    }
+    let skip = usize::from(collections.is_empty());
+    for tag in tags.iter().skip(skip) {
+        if !others.contains(&tag.as_str()) {
+            others.push(tag);
+        }
+    }
+    others.retain(|o| folder.is_none_or(|f| parsed.folders[f] != *o));
+    if !others.is_empty() {
+        copies.spend(others.iter().map(|o| o.len() + 2).sum())?;
         let mut notes = first.notes.take().unwrap_or_default();
         if !notes.is_empty() {
             notes.push('\n');
         }
-        notes.push_str(&format!("Tags: {}", places[1..].join(", ")));
+        notes.push_str("Tags: ");
+        notes.push_str(&others.join(", "));
         first.notes = Some(notes);
     }
-    let folder = folders.folder(parsed, &path)?;
+    if parsed.items.len() + made.len() > MOST_ITEMS {
+        return Err(TOO_MUCH);
+    }
     for mut item in made {
         item.folder = folder;
         item.favorite = favorite;
         clean(&mut item);
+        spill_notes(&mut item);
         parsed.items.push(item);
     }
     Ok(())
+}
+
+/// Notes past `MOST_NOTE_BYTES` go on in plain fields, "Notes (2)" and on,
+/// each at most that long, cut between characters: the server refuses a
+/// whole request with an item whose notes are longer than it keeps.
+fn spill_notes(item: &mut Item) {
+    let Some(notes) = item.notes.as_mut() else {
+        return;
+    };
+    let cut = |text: &str, at: usize| {
+        let mut at = at.min(text.len());
+        while !text.is_char_boundary(at) {
+            at -= 1;
+        }
+        at
+    };
+    let mut from = cut(notes, MOST_NOTE_BYTES);
+    if from == notes.len() {
+        return;
+    }
+    let mut part = 2;
+    while from < notes.len() {
+        let to = cut(notes, from + MOST_NOTE_BYTES);
+        item.fields.push(Field {
+            name: Some(format!("Notes ({part})")),
+            value: Some(z(&notes[from..to])),
+            kind: TEXT,
+            linked_id: None,
+        });
+        part += 1;
+        from = to;
+    }
+    let keep = cut(notes, MOST_NOTE_BYTES);
+    notes.truncate(keep);
 }
 
 impl Making {
@@ -725,6 +824,9 @@ impl Making {
     }
 
     /// A custom field: a value is a secret unless its type says it's plain.
+    /// A secret stays a hidden field however long it is or however many
+    /// lines it has, moved here as it was read, never copied; only a plain
+    /// one that's long or on more than one line is a line of the notes.
     fn custom(&mut self, field: Editable, section: Option<&str>) {
         let kind = match field.kind.as_str() {
             "boolean" if matches!(field.value.as_str(), "true" | "false") => YES_OR_NO,
@@ -740,6 +842,10 @@ impl Making {
             _ => HIDDEN,
         };
         let name = field.label.as_deref().or(section).unwrap_or("");
+        if kind == HIDDEN {
+            put(&mut self.fields, name, Some(field.value), HIDDEN);
+            return;
+        }
         key_value(
             &mut self.fields,
             &mut self.field_notes,
@@ -749,8 +855,8 @@ impl Making {
         );
     }
 
-    /// The login an account's passkey or code goes in: its own, by username,
-    /// or else the first, when `free`.
+    /// The login a one-time code goes in: its own, by username, or else the
+    /// first, when `free`.
     fn login_for(&mut self, username: &str, free: impl Fn(&Item) -> bool) -> Option<&mut Item> {
         let same = |item: &Item| {
             item.username
@@ -765,35 +871,71 @@ impl Making {
         self.logins.get_mut(at)
     }
 
-    /// The items it makes, the one with its notes and fields first.
+    /// The login a passkey goes in: one with no passkey yet, for the same
+    /// account (the same username, or one of them has none), and for the
+    /// passkey's site (no websites, or one of them is on it), the one with
+    /// its username first. None: it's a login of its own.
+    fn login_for_passkey(&self, username: &str, site: &str) -> Option<usize> {
+        let same = |item: &Item| {
+            item.username
+                .as_deref()
+                .is_some_and(|u| u.trim().eq_ignore_ascii_case(username.trim()))
+        };
+        let fits = |item: &Item| {
+            item.passkeys.is_empty()
+                && (blank(username) || item.username.as_deref().is_none_or(blank) || same(item))
+                && (item.uris.is_empty() || item.uris.iter().any(|(u, _)| on_site(u, site)))
+        };
+        let logins = &self.logins;
+        logins
+            .iter()
+            .position(|i| fits(i) && same(i))
+            .or_else(|| logins.iter().position(fits))
+    }
+
+    /// The items it makes, the one with its notes and fields first. Each
+    /// copy of the item's title and websites into another is paid for from
+    /// `copies`.
     fn together(
         &mut self,
         title: &str,
         websites: Vec<(String, Option<u8>)>,
         subtitle: Option<Zeroizing<String>>,
-    ) -> Vec<Item> {
+        copies: &mut Copies,
+    ) -> Result<Vec<Item>> {
+        let size: usize = websites.iter().map(|(u, _)| u.len()).sum();
         for item in &mut self.logins {
+            copies.spend(size)?;
             item.uris = websites.clone();
         }
         for (passkey, username) in std::mem::take(&mut self.passkeys) {
-            if let Some(item) = self.login_for(&username, |i| i.passkeys.is_empty()) {
-                item.passkeys.push(passkey);
-                continue;
-            }
-            let mut item = login();
-            if self.logins.is_empty() {
-                item.uris = websites.clone();
-            }
             let site = passkey_site(&passkey).to_owned();
-            let there = item.uris.iter().any(|(uri, _)| {
-                hostname(uri).is_some_and(|h| h == site || h.ends_with(&format!(".{site}")))
-            });
-            if !there {
-                item.uris.push((format!("https://{site}"), None));
+            let at = match self.login_for_passkey(&username, &site) {
+                Some(at) => at,
+                None => {
+                    let mut item = login();
+                    // A passkey alone: its item's websites are its own.
+                    if self.logins.is_empty() {
+                        copies.spend(size)?;
+                        item.uris = websites.clone();
+                    }
+                    self.logins.push(item);
+                    self.logins.len() - 1
+                }
+            };
+            let item = &mut self.logins[at];
+            let address = format!("https://{site}");
+            if !item
+                .uris
+                .iter()
+                .any(|(u, _)| u.trim_end_matches('/') == address)
+            {
+                item.uris.push((address, None));
             }
-            item.username = Some(username).filter(|u| !blank(u));
+            if item.username.as_deref().is_none_or(blank) && !blank(&username) {
+                item.username = Some(username);
+            }
             item.passkeys.push(passkey);
-            self.logins.push(item);
         }
         for (code, username) in std::mem::take(&mut self.codes) {
             if self
@@ -808,6 +950,7 @@ impl Making {
                 Some(item) => item.totp = Some(code),
                 None => {
                     let mut item = login();
+                    copies.spend(size)?;
                     item.uris = websites.clone();
                     item.totp = Some(code);
                     self.logins.push(item);
@@ -825,6 +968,7 @@ impl Making {
                 ),
                 None => {
                     let mut item = login();
+                    copies.spend(size)?;
                     item.uris = websites.clone();
                     item.password = Some(password);
                     self.logins.push(item);
@@ -862,10 +1006,10 @@ impl Making {
             let mut item = login();
             item.uris = websites;
             made.push(item);
-            return named(made, title);
+            return named(made, title, copies);
         }
         let Some(first) = made.first_mut() else {
-            return made;
+            return Ok(made);
         };
         if !notes.is_empty() || !more.is_empty() {
             let between = if notes.is_empty() || more.is_empty() {
@@ -881,6 +1025,7 @@ impl Making {
         }
         first.fields.extend(fields);
         if !signs_in {
+            copies.spend(size)?;
             for (uri, _) in &websites {
                 put(first, "Website", Some(z(uri)), TEXT);
             }
@@ -901,13 +1046,21 @@ impl Making {
                 put(&mut made[0], "Subtitle", Some(subtitle), TEXT);
             }
         }
-        named(made, title)
+        named(made, title, copies)
     }
 }
 
-/// Names the items after the format's item, or else its first website.
-fn named(mut made: Vec<Item>, title: &str) -> Vec<Item> {
+/// Whether an address is on a site, as WebAuthn has a site's ID: its host,
+/// or a host under it.
+fn on_site(uri: &str, site: &str) -> bool {
+    hostname(uri).is_some_and(|h| h == site || h.ends_with(&format!(".{site}")))
+}
+
+/// Names the items after the format's item, or else its first website,
+/// each copy paid for from `copies`.
+fn named(mut made: Vec<Item>, title: &str, copies: &mut Copies) -> Result<Vec<Item>> {
     for item in &mut made {
+        copies.spend(title.len())?;
         item.name = if blank(title) {
             item.uris
                 .first()
@@ -917,7 +1070,7 @@ fn named(mut made: Vec<Item>, title: &str) -> Vec<Item> {
             title.to_owned()
         };
     }
-    made
+    Ok(made)
 }
 
 /// Whether an item that isn't a login has no values at all.
@@ -942,11 +1095,18 @@ fn holds_secrets(raw: &str) -> bool {
     })
 }
 
-/// A site's ID: a host name, as WebAuthn has it.
+/// A site's ID: a host name in lowercase, as WebAuthn has it, and never an
+/// IP address (a last label of digits alone).
 fn is_site(rp_id: &str) -> bool {
+    let labels: Vec<&str> = rp_id.split('.').collect();
     (1..=253).contains(&rp_id.len())
-        && rp_id.split('.').all(|label| {
+        && !labels
+            .last()
+            .is_some_and(|l| l.bytes().all(|b| b.is_ascii_digit()))
+        && labels.iter().all(|label| {
             (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
                 && label
                     .bytes()
                     .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
@@ -970,7 +1130,10 @@ fn passkey(c: &Object, created: Option<&str>) -> Option<(Passkey, String)> {
     let credential_id = c
         .bytes("credentialId")
         .filter(|id| (1..=1023).contains(&id.len()))?;
-    let rp_id = c.text("rpId").filter(|site| is_site(site))?;
+    let rp_id = c
+        .text("rpId")
+        .map(|site| Zeroizing::new(site.trim().to_ascii_lowercase()))
+        .filter(|site| is_site(site))?;
     let user_handle = match c.raw("userHandle") {
         Some(_) => Some(c.bytes("userHandle")?).filter(|handle| !handle.is_empty()),
         None => None,
@@ -1382,6 +1545,59 @@ struct Compared {
     holds: Holds,
 }
 
+/// A passkey's whole credential, as comparing reads it: its ID and its
+/// account's handle as bytes, its site, and its key in the vault's own form,
+/// or None for one that can't sign.
+struct PasskeyParts {
+    id: Vec<u8>,
+    site: String,
+    handle: Vec<u8>,
+    key: Option<Zeroizing<String>>,
+}
+
+impl PasskeyParts {
+    /// The key in the vault's own form, whichever form it was kept in.
+    fn key(stored: &str) -> Option<Zeroizing<String>> {
+        crate::passkey::Key::from_stored(stored)
+            .and_then(|key| key.to_stored())
+            .ok()
+    }
+
+    fn coming(passkey: &Passkey) -> PasskeyParts {
+        let value = |name: &str| {
+            passkey
+                .values
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, v)| v.as_str())
+        };
+        PasskeyParts {
+            id: value("credentialId")
+                .and_then(|id| crate::passkey::credential_id(id).ok())
+                .unwrap_or_default(),
+            site: value("rpId").unwrap_or("").to_owned(),
+            handle: value("userHandle")
+                .and_then(crate::passkey::base64_either)
+                .unwrap_or_default(),
+            key: value("keyValue").and_then(PasskeyParts::key),
+        }
+    }
+
+    fn saved(passkey: &vault::Passkey) -> PasskeyParts {
+        PasskeyParts {
+            id: crate::passkey::credential_id(&passkey.credential_id)
+                .unwrap_or_else(|_| passkey.credential_id.as_bytes().to_vec()),
+            site: passkey.rp_id.to_ascii_lowercase(),
+            handle: passkey
+                .user_handle
+                .as_deref()
+                .and_then(crate::passkey::base64_either)
+                .unwrap_or_default(),
+            key: passkey.key().ok().and_then(|key| key.to_stored().ok()),
+        }
+    }
+}
+
 /// The parts of an item, ours in the vault or one coming in, that comparing
 /// reads.
 struct Parts<'a> {
@@ -1391,12 +1607,12 @@ struct Parts<'a> {
     uris: Vec<&'a str>,
     password: Option<&'a str>,
     totp: Option<&'a str>,
-    passkey: Option<&'a str>,
+    passkey: Option<PasskeyParts>,
     notes: Option<&'a str>,
     fields: Vec<(&'a str, &'a str)>,
     card: Option<&'a Card>,
     identity: Option<&'a Identity>,
-    fingerprint: Option<&'a str>,
+    ssh_key: Option<&'a SshKey>,
 }
 
 impl<'a> Parts<'a> {
@@ -1408,10 +1624,7 @@ impl<'a> Parts<'a> {
             uris: item.uris.iter().map(|(u, _)| u.as_str()).collect(),
             password: item.password.as_deref().map(String::as_str),
             totp: item.totp.as_deref().map(String::as_str),
-            passkey: item.passkeys.first().and_then(|p| {
-                let id = p.values.iter().find(|(name, _)| *name == "credentialId");
-                id.map(|(_, value)| value.as_str())
-            }),
+            passkey: item.passkeys.first().map(PasskeyParts::coming),
             notes: item.notes.as_deref().map(String::as_str),
             fields: item
                 .fields
@@ -1425,7 +1638,7 @@ impl<'a> Parts<'a> {
                 .collect(),
             card: item.card.as_ref(),
             identity: item.identity.as_ref(),
-            fingerprint: item.ssh_key.as_ref().and_then(|k| k.fingerprint.as_deref()),
+            ssh_key: item.ssh_key.as_ref(),
         }
     }
 
@@ -1437,7 +1650,7 @@ impl<'a> Parts<'a> {
             uris: item.uris.iter().map(String::as_str).collect(),
             password: item.password.as_deref().map(String::as_str),
             totp: item.totp.as_deref().map(String::as_str),
-            passkey: item.passkey.as_ref().map(|p| p.credential_id.as_str()),
+            passkey: item.passkey.as_ref().map(PasskeyParts::saved),
             notes: item.notes.as_deref().map(String::as_str),
             fields: item
                 .fields
@@ -1446,7 +1659,7 @@ impl<'a> Parts<'a> {
                 .collect(),
             card: item.card.as_ref(),
             identity: item.identity.as_ref(),
-            fingerprint: item.ssh_key.as_ref().and_then(|k| k.fingerprint.as_deref()),
+            ssh_key: item.ssh_key.as_ref(),
         }
     }
 
@@ -1462,10 +1675,14 @@ impl<'a> Parts<'a> {
         };
         let mut keys = Vec::new();
         if self.kind == ItemKind::Login {
+            // An address with no host (file:///, an app's own) is its own site.
             let mut sites: Vec<String> = self
                 .uris
                 .iter()
-                .map(|u| site_of(Some(u), self.name))
+                .map(|u| match site_of(Some(u), self.name) {
+                    site if site.is_empty() => u.trim().to_lowercase(),
+                    site => site,
+                })
                 .collect();
             if sites.is_empty() {
                 sites.push(site_of(None, self.name));
@@ -1489,10 +1706,31 @@ impl<'a> Parts<'a> {
                 Err(_) => holds("code", totp.trim().as_bytes()),
             }
         }
-        if let Some(id) = self.passkey {
-            match crate::passkey::credential_id(id) {
-                Ok(bytes) => holds("passkey", &bytes),
-                Err(_) => holds("passkey", id.as_bytes()),
+        // The whole credential: one with the same ID and another key, site,
+        // or account, or one that can't sign, is never the same.
+        if let Some(passkey) = &self.passkey {
+            holds("passkey id", &passkey.id);
+            holds("passkey site", passkey.site.as_bytes());
+            holds("passkey handle", &passkey.handle);
+            match &passkey.key {
+                Some(key) => holds("passkey key", key.as_bytes()),
+                None => holds("passkey that can't sign", &passkey.id),
+            }
+        }
+        // An SSH key's private half too, not only what's worked out from it.
+        if let Some(key) = self.ssh_key {
+            for (what, value) in [
+                (
+                    "ssh private key",
+                    key.private_key.as_deref().map(String::as_str),
+                ),
+                ("ssh public key", key.public_key.as_deref()),
+                ("ssh fingerprint", key.fingerprint.as_deref()),
+            ] {
+                match value.filter(|v| !blank(v)) {
+                    Some(value) => holds(what, value.as_bytes()),
+                    None => holds(&format!("no {what}"), b""),
+                }
             }
         }
         if let Some(notes) = self.notes.filter(|n| !blank(n)) {
@@ -1507,7 +1745,6 @@ impl<'a> Parts<'a> {
         for (what, all) in [
             ("card", self.card.map(card_values)),
             ("identity", self.identity.map(identity_values)),
-            ("ssh key", self.fingerprint.map(|f| vec![Some(f)])),
         ] {
             for (at, value) in all.into_iter().flatten().enumerate() {
                 if let Some(value) = value.filter(|v| !blank(v)) {
@@ -1614,6 +1851,38 @@ mod tests {
     }
 
     #[test]
+    fn notes_past_their_limit_go_on_in_plain_fields_cut_between_characters() {
+        let mut item = login();
+        // Two bytes each: 7,000 bytes is 3,500 of them, and no cut splits one.
+        item.notes = Some(z(&"é".repeat(8_000)));
+        spill_notes(&mut item);
+        let notes = item.notes.as_deref().unwrap();
+        assert_eq!(notes.len(), MOST_NOTE_BYTES);
+        let parts: Vec<(&str, usize)> = item
+            .fields
+            .iter()
+            .map(|f| {
+                (
+                    f.name.as_deref().unwrap(),
+                    f.value.as_deref().unwrap().len(),
+                )
+            })
+            .collect();
+        assert_eq!(parts, [("Notes (2)", 7_000), ("Notes (3)", 2_000)]);
+        assert!(item.fields.iter().all(|f| f.kind == TEXT));
+        let mut whole = notes.to_string();
+        for f in &item.fields {
+            whole.push_str(f.value.as_deref().unwrap());
+        }
+        assert_eq!(whole, "é".repeat(8_000));
+        // Up to the limit, nothing moves.
+        let mut item = login();
+        item.notes = Some(z(&"x".repeat(MOST_NOTE_BYTES)));
+        spill_notes(&mut item);
+        assert!(item.fields.is_empty());
+    }
+
+    #[test]
     fn the_limits_are_measured_before_anything_is_parsed() {
         let nested = |deep: usize| format!("{}{}", "[".repeat(deep), "]".repeat(deep));
         assert!(measure(nested(MOST_NESTED).as_bytes()).is_ok());
@@ -1644,10 +1913,19 @@ mod tests {
         assert!(social_security("078051120", Some("us")));
         assert!(!social_security("078051120", None));
         assert!(!social_security("078-05-1120", Some("NL")));
-        for site in ["example.test", "localhost", "a-b.example.test"] {
+        for site in [
+            "example.test",
+            "localhost",
+            "a-b.example.test",
+            "1password.test",
+        ] {
             assert!(is_site(site), "{site}");
         }
         for not in [
+            "127.0.0.1",
+            "-a.test",
+            "a-.test",
+            "Harbor.test",
             "",
             ".",
             "a..b",
@@ -1662,5 +1940,6 @@ mod tests {
         assert_eq!(inside("Work", " a/b "), "Work/a-b");
         assert_eq!(inside("Work", ""), "Work");
         assert_eq!(inside("", "Home"), "Home");
+        assert_eq!(inside("", &"a/".repeat(9_000)).len(), LONGEST_FOLDER_NAME);
     }
 }

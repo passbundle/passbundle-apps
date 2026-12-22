@@ -1245,11 +1245,20 @@ class VaultScreenState extends State<VaultScreen> {
   /// Importing a file (transfer.dart), [format] chosen to begin with; the
   /// vault shows what came in.
   Future<void> importFile([String? format]) =>
-      showImport(context, format: format, server: widget.server);
+      showImport(
+        context,
+        format: format,
+        server: widget.server,
+        into: widget.email,
+      );
+
+  /// Asking which account another app's passwords go in, now.
+  bool askingWhich = false;
 
   /// Bringing in what another app on the phone handed over (exchange.dart),
   /// into this account. An import that's open already takes it itself, or it
-  /// waits for that one to close.
+  /// waits for that one to close. With more than one account signed in, it
+  /// asks which one first.
   Future<void> takeExchange() async {
     if (!mounted || widget.local || !exchange.waiting) return;
     if (exchange.signInFirst) {
@@ -1257,7 +1266,27 @@ class VaultScreenState extends State<VaultScreen> {
       if (!signedOut) setState(() => signedOut = true);
       return;
     }
-    if (importOpen) return;
+    if (importOpen || askingWhich) return;
+    // With more than one account here, which one, before they're taken.
+    final menu = widget.menu;
+    if (menu != null &&
+        exchange.chosen != Core.account &&
+        signedInAccounts() > 1) {
+      askingWhich = true;
+      final String? chosen;
+      try {
+        chosen = await chooseExchangeAccount(context, menu);
+      } finally {
+        askingWhich = false;
+      }
+      if (chosen == null || !mounted) return;
+      exchange.chosen = chosen;
+      if (chosen != Core.account) {
+        // That account's vault takes them, once it's open.
+        widget.onOpenIn?.call(chosen, const VaultStart());
+        return;
+      }
+    }
     await showImport(
       context,
       exchange: true,

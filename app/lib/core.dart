@@ -666,14 +666,27 @@ class Core {
   /// Whether [id] (the one shown, without one) is a local vault's.
   static bool isLocal([String? id]) => locals.contains(id ?? account);
 
-  /// Keeps [locals] as an answer listing the accounts says, and answers it.
+  /// The ids here that are accounts signed in to a server, not local
+  /// vaults, as the core last listed them: read without asking the core,
+  /// which may be busy with a sync.
+  static final signedIn = <String>{};
+
+  /// Keeps [locals] and [signedIn] as an answer listing the accounts says,
+  /// and answers it.
   static T _listed<T>(T answer) {
     if (answer is Map && answer['accounts'] is List) {
+      final all = (answer['accounts'] as List).whereType<Map>();
       locals
         ..clear()
         ..addAll([
-          for (final a in answer['accounts'] as List)
-            if (a is Map && a['local'] == true) a['id'] as String,
+          for (final a in all)
+            if (a['local'] == true) a['id'] as String,
+        ]);
+      signedIn
+        ..clear()
+        ..addAll([
+          for (final a in all)
+            if (a['local'] != true) a['id'] as String,
         ]);
     }
     return answer;
@@ -2499,7 +2512,10 @@ class Core {
   );
 
   /// Forgets the file read last, wiping what it held.
-  void importCancel() => _with([account], (p) => _answer(_importCancel(p[0])));
+  /// With [of], an account other than the one shown (one an import dialog
+  /// was opened for).
+  void importCancel([String? of]) =>
+      _with([of ?? account], (p) => _answer(_importCancel(p[0])));
 
   /// On an iPhone, what another app hands over (Exchange.swift,
   /// exchange.dart): `{here, waiting}`.

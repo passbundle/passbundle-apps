@@ -355,6 +355,8 @@ impl App {
         match to {
             Destination::Personal => {
                 let left = pending.sending.prepare(vault, &pending.items, None)?;
+                // Checked whole before the first request, folders included.
+                let requests = pending.sending.requests(None, &left, BATCH)?;
                 // Each folder the items go in, as the file names them, then
                 // the one to compare in.
                 let mut names = pending.folders.clone();
@@ -398,7 +400,8 @@ impl App {
                     pending.sending.requests += 1;
                     folder.id = Some(server.create_folder(session, &folder.name)?);
                 }
-                for batch in left.chunks(BATCH) {
+                for batch in &requests {
+                    let batch = batch.as_slice();
                     let ciphers = pending.sending.batch(None, batch)?;
                     // The folders these items go in.
                     let mut used: Vec<usize> =
@@ -437,7 +440,8 @@ impl App {
                 };
                 let encrypted_name = vault.encrypt_collection_name(org, name)?;
                 let left = pending.sending.prepare(vault, &pending.items, Some(org))?;
-                for batch in left.chunks(BATCH) {
+                for batch in &pending.sending.requests(Some(org), &left, BATCH)? {
+                    let batch = batch.as_slice();
                     let ciphers = pending.sending.batch(Some(org), batch)?;
                     pending.sending.requests += 1;
                     pending.sending.unsure = Some(to.clone());

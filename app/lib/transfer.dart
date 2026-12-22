@@ -48,7 +48,8 @@ bool importOpen = false;
 /// Imports a file, in a dialog: [format] chosen to begin with (a browser's,
 /// from the browser import's "Import with its own Export"), and [server]
 /// for the formats the web vault imports. With [exchange], what another app
-/// handed over, [into] the account of that email. True if anything came in.
+/// handed over. [into] is the email of the account it goes in, said with
+/// what another app hands over. True if anything came in.
 Future<bool> showImport(
   BuildContext context, {
   String? format,
@@ -68,7 +69,12 @@ Future<bool> showImport(
         ),
       ) ==
       true;
-  if (came) vaultChanged.value++;
+  if (came) {
+    vaultChanged.value++;
+    // What iOS suggests above the keyboard and in its passkey sheet: what
+    // came in, now (nothing elsewhere).
+    Core.suggest();
+  }
   return came;
 }
 
@@ -473,7 +479,8 @@ class ImportDialog extends StatefulWidget {
   /// Opened for what another app handed over (exchange.dart).
   final bool exchange;
 
-  /// The email of the account it comes into, said when nobody here chose it.
+  /// The email of the account it comes into, said with what another app
+  /// hands over.
   final String? into;
 
   @override
@@ -493,6 +500,15 @@ class _ImportDialogState extends State<ImportDialog> {
   String? to;
   int added = 0;
 
+  /// The account it's for, as it was when the dialog opened.
+  final account = Core.account;
+
+  /// A read is on its way to the core now.
+  bool reading = false;
+
+  /// The core may hold what was read, until it's saved or forgotten.
+  bool held = false;
+
   @override
   void initState() {
     super.initState();
@@ -508,6 +524,10 @@ class _ImportDialogState extends State<ImportDialog> {
   void dispose() {
     phone.exchange.removeListener(exchangeArrived);
     importOpen = false;
+    // Nothing read stays in the core once the dialog has gone, however it
+    // went (locking, another account shown, or Cancel). A read still on its
+    // way is forgotten as it comes back.
+    if (held && !reading) Core().importCancel(account);
     // One that arrived while this had something else to ask about.
     if (phone.exchange.waiting) scheduleMicrotask(phone.exchange.again);
     password.dispose();
@@ -526,12 +546,18 @@ class _ImportDialogState extends State<ImportDialog> {
   /// over: they're what this import is for now. Not over a file that's being
   /// asked about.
   void exchangeArrived() {
-    if (!closing &&
-        phone.exchange.waiting &&
-        !phone.exchange.signInFirst &&
-        stage == _Stage.choosing) {
-      takeExchange();
+    if (closing ||
+        !phone.exchange.waiting ||
+        phone.exchange.signInFirst ||
+        stage != _Stage.choosing) {
+      return;
     }
+    // With more than one account, the vault asks which, then takes them.
+    if (phone.signedInAccounts() > 1) {
+      close();
+      return;
+    }
+    takeExchange();
   }
 
   /// Reads what another app handed over, and shows it as a file's.
@@ -543,7 +569,15 @@ class _ImportDialogState extends State<ImportDialog> {
       stage = _Stage.reading;
       error = null;
     });
+    reading = true;
     final answer = await whileBusy(Core.exchangeRead);
+    reading = false;
+    if (!mounted) {
+      // Gone meanwhile: what was read doesn't stay.
+      if (answer.ok) Core().importCancel(account);
+      return;
+    }
+    held = answer.ok;
     // Signed out on the server: nothing was asked for, and it waits.
     if (!answer.ok && answer.signedOut) phone.exchange.signInFirst = true;
     // It's used, or waits on if the vault locked meanwhile.
@@ -598,10 +632,17 @@ class _ImportDialogState extends State<ImportDialog> {
     final at = path;
     if (at == null) return;
     setState(() => stage = _Stage.reading);
+    reading = true;
     final answer = await whileBusy(
       () => Core.importRead(format, at, filePassword),
     );
-    if (!mounted) return;
+    reading = false;
+    if (!mounted) {
+      // Gone meanwhile: what was read doesn't stay.
+      if (answer.ok) Core().importCancel(account);
+      return;
+    }
+    held = answer.ok;
     if (!answer.ok) {
       setState(() {
         stage = _Stage.choosing;
@@ -627,16 +668,11 @@ class _ImportDialogState extends State<ImportDialog> {
   /// What came in, before anything is saved, and where it may go.
   void showSummary(Answer answer) {
     final personal = answer.body['personal'] == true;
-    final folders = ((answer.body['sharedFolders'] as List?) ?? const [])
-        .cast<Map<String, dynamic>>();
     setState(() {
       summary = answer.body;
       wrongPassword = false;
-      to = personal
-          ? 'personal'
-          : folders.isEmpty
-          ? null
-          : 'folder:${folders.first['id']}';
+      // A shared folder only once the person picks it.
+      to = personal ? 'personal' : null;
       stage = _Stage.summary;
     });
   }
@@ -677,7 +713,8 @@ class _ImportDialogState extends State<ImportDialog> {
 
   void cancel() {
     if (stage == _Stage.summary || stage == _Stage.password) {
-      Core().importCancel();
+      Core().importCancel(account);
+      held = false;
     }
     Core.forgetPicked();
     close();
