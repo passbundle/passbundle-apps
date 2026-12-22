@@ -363,12 +363,16 @@ impl Store {
     }
 
     /// `master_password_check`, or an error when the file is there and
-    /// couldn't be read, rather than taking it for none.
+    /// couldn't be read, or isn't what this writes (cut short, say), rather
+    /// than taking it for none.
     pub fn read_master_password_check(&self) -> std::io::Result<MasterPasswordCheck> {
-        Ok(self
-            .read_existing(MASTER_PASSWORD_CHECK)?
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default())
+        self.read_existing(MASTER_PASSWORD_CHECK)?.map_or(
+            Ok(MasterPasswordCheck::default()),
+            |text| {
+                serde_json::from_str(&text)
+                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+            },
+        )
     }
 
     pub fn save_master_password_check(&self, check: &MasterPasswordCheck) -> Result<()> {

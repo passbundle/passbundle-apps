@@ -790,7 +790,8 @@ fn the_app_keeps_the_vault_locks_unlocks_offline_and_signs_out() {
 /// and email, past the app stopping and another account signed in to
 /// meanwhile, and the account's next sign-in with its master password asks
 /// it, and only that account's. An account the server turns down leaves
-/// nothing waiting.
+/// nothing waiting, and making the same one again, turned down, leaves the
+/// first's waiting.
 #[test]
 fn a_check_waiting_from_making_an_account_is_asked_at_its_next_sign_in_only() {
     use passbundle_core::accounts::Accounts;
@@ -823,8 +824,17 @@ fn a_check_waiting_from_making_an_account_is_asked_at_its_next_sign_in_only() {
         .is_none());
     assert!(PendingChecks::open(Store::new(&dir)).contains(&kept_url, &made));
 
-    // Then the account it was made for: its sign-in asks, once.
+    // Made again at the same server and address before its first sign-in
+    // here, its check unmade too: turned down, as the server has it, and the
+    // first's still waits, once.
+    let duplicate = NewAccount::make(&made, None, PASSWORD).unwrap();
+    assert!(accounts.register(&url, &duplicate, PASSWORD, true).is_err());
     drop(accounts);
+    assert!(PendingChecks::open(Store::new(&dir)).contains(&kept_url, &made));
+    let kept = std::fs::read_to_string(dir.join("master-password-checks.json")).unwrap();
+    assert_eq!(kept.matches(made.as_str()).count(), 1, "{kept}");
+
+    // Then the account it was made for: its sign-in asks, once.
     let mut accounts = Accounts::open(&dir, secrets.clone());
     assert_eq!(accounts.sign_in(&url, &made, PASSWORD).unwrap(), Step::Done);
     let m = accounts.active().unwrap().to_owned();

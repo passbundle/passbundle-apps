@@ -1394,15 +1394,17 @@ impl Accounts {
         }
         self.give_up_others(&id);
         let (kept_server, kept_email) = as_kept(server, &account.email);
-        if unchecked {
-            if let Some(pending) = &self.pending_checks {
-                pending.add(&kept_server, &kept_email);
-            }
-        }
+        // Whether this added the check: one that already waited (an account
+        // made here before with this address) is never this one to take back.
+        let added = unchecked
+            && self
+                .pending_checks
+                .as_ref()
+                .is_some_and(|pending| pending.add(&kept_server, &kept_email));
         let app = self.app(&id).expect("routed to one");
         let made = app.register(server, account, password);
         // Turned down by the server: there's no account to ask about.
-        if unchecked && !(made.is_ok() || matches!(made, Err(Error::AccountMade { .. }))) {
+        if added && !(made.is_ok() || matches!(made, Err(Error::AccountMade { .. }))) {
             if let Some(pending) = &self.pending_checks {
                 pending.remove(&kept_server, &kept_email);
             }

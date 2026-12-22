@@ -4,7 +4,7 @@
 //! the account's server and email in the app's folder
 //! (`master-password-checks.json`), never anything of the password. Making an
 //! account adds one before the server has it (taken back if the server turns
-//! it down); the account's next sign-in or unlock with its master password,
+//! it down, unless it was already waiting); the account's next sign-in or unlock with its master password,
 //! after two-step login too, takes it over as the account's own
 //! (`MasterPasswordCheck`) and asks. So a first sign-in that fails, the app
 //! stopping before it's done, or another account signed in to meanwhile
@@ -61,17 +61,21 @@ impl PendingChecks {
         PendingChecks(Arc::new(Mutex::new(inner)))
     }
 
-    /// The account made here with this server and email waits for its check.
-    pub fn add(&self, server: &str, email: &str) {
+    /// The account made here with this server and email waits for its
+    /// check. Whether this added it: false when it was already waiting, so
+    /// only an adding of its own is ever taken back.
+    pub fn add(&self, server: &str, email: &str) -> bool {
         self.change(|kept| {
             let waiting = Waiting {
                 server: server.to_owned(),
                 email: email.to_owned(),
             };
-            if !kept.waiting.contains(&waiting) {
-                kept.waiting.push(waiting);
+            if kept.waiting.contains(&waiting) {
+                return false;
             }
-        });
+            kept.waiting.push(waiting);
+            true
+        })
     }
 
     /// It doesn't any more: taken over by the account, or never made.
@@ -92,25 +96,30 @@ impl PendingChecks {
             .any(|w| w.server == server && w.email == email)
     }
 
-    fn change(&self, change: impl FnOnce(&mut Kept)) {
+    fn change<R>(&self, change: impl FnOnce(&mut Kept) -> R) -> R {
         let mut inner = self.0.lock().unwrap_or_else(|e| e.into_inner());
         inner.refresh();
-        change(&mut inner.kept);
+        let changed = change(&mut inner.kept);
         inner.unsaved = true;
         inner.save();
+        changed
     }
 }
 
 impl Inner {
     /// Reads the file again where it couldn't be read before, keeping what's
-    /// in memory too, and writes again what the disk didn't take.
+    /// in memory too, and writes again what the disk didn't take. A file
+    /// that isn't what this writes (cut short, say) counts as unread.
     fn refresh(&mut self) {
         if self.unread {
-            match self.device.read_existing(FILE) {
-                Ok(text) => {
-                    let on_disk: Kept = text
-                        .and_then(|t| serde_json::from_str(&t).ok())
-                        .unwrap_or_default();
+            let read = self.device.read_existing(FILE).and_then(|text| {
+                text.map_or(Ok(Kept::default()), |t| {
+                    serde_json::from_str::<Kept>(&t)
+                        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+                })
+            });
+            match read {
+                Ok(on_disk) => {
                     for waiting in on_disk.waiting {
                         if !self.kept.waiting.contains(&waiting) {
                             self.kept.waiting.push(waiting);
@@ -155,8 +164,8 @@ mod tests {
         let dir = folder();
         let pending = PendingChecks::open(Store::new(&dir));
         assert!(!pending.contains("https://a.test", "ana@example.test"));
-        pending.add("https://a.test", "ana@example.test");
-        pending.add("https://a.test", "ana@example.test");
+        assert!(pending.add("https://a.test", "ana@example.test"));
+        assert!(!pending.add("https://a.test", "ana@example.test"));
         // Another app opening the folder, as after a restart.
         let again = PendingChecks::open(Store::new(&dir));
         assert!(again.contains("https://a.test", "ana@example.test"));
@@ -200,6 +209,29 @@ mod tests {
         assert!(pending.contains("https://a.test", "ana@example.test"));
         // Still the folder that was there: nothing was written over it.
         assert!(dir.join(FILE).is_dir());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_damaged_file_is_never_written_over_either() {
+        let dir = folder();
+        let pending = PendingChecks::open(Store::new(&dir));
+        pending.add("https://a.test", "ana@example.test");
+        let whole = std::fs::read_to_string(dir.join(FILE)).unwrap();
+        // Cut short, as by a crash or a full disk mid-write elsewhere.
+        let cut = &whole[..whole.len() / 2];
+        std::fs::write(dir.join(FILE), cut).unwrap();
+        let damaged = PendingChecks::open(Store::new(&dir));
+        assert!(damaged.add("https://a.test", "bo@example.test"));
+        assert!(damaged.contains("https://a.test", "bo@example.test"));
+        assert_eq!(std::fs::read_to_string(dir.join(FILE)).unwrap(), cut);
+        // Mended: what's there and what waited in memory, both.
+        std::fs::write(dir.join(FILE), &whole).unwrap();
+        assert!(damaged.contains("https://a.test", "ana@example.test"));
+        assert!(damaged.contains("https://a.test", "bo@example.test"));
+        let again = PendingChecks::open(Store::new(&dir));
+        assert!(again.contains("https://a.test", "ana@example.test"));
+        assert!(again.contains("https://a.test", "bo@example.test"));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -310,15 +310,20 @@ pub struct App {
     /// Which unlock `unchecked_master_password` is for: an answer that comes
     /// back for an earlier one is let go.
     check_generation: u64,
-    /// The master password a sign-in or an unlock is under way with, as its
-    /// hash: once it's done, a check that waits is asked
-    /// (`entered_with_master_password`). Forgotten when the vault locks.
+    /// The master password a sign-in is under way with, as its hash, from
+    /// its first step going through until it's done: then a check that
+    /// waits is asked (`entered_with_master_password`). Forgotten when the
+    /// vault locks, the sign-in is called off, or it fails after that.
     entering_with: Option<crate::pwned_passwords::Hash>,
     /// The check as the disk last had it, or as it's been changed since:
     /// what the disk wouldn't take is kept here and written again
     /// (`check_unsaved`), and a file that couldn't be read leaves this.
     master_password_check: Option<crate::store::MasterPasswordCheck>,
     check_unsaved: bool,
+    /// The account (server, email) whose check made on this device
+    /// (pending_checks.rs) became its own here, until the disk has its own:
+    /// then the device's goes.
+    check_taken_over: Option<(String, String)>,
     /// Checks for accounts made on this device that aren't signed in yet
     /// (pending_checks.rs), shared by every account here.
     pending_checks: Option<crate::pending_checks::PendingChecks>,
@@ -477,6 +482,7 @@ impl App {
             unchecked_master_password: None,
             check_generation: 0,
             entering_with: None,
+            check_taken_over: None,
             master_password_check: None,
             check_unsaved: false,
             pending_checks: None,
@@ -543,6 +549,7 @@ impl App {
     pub fn cancel_sign_in(&mut self) {
         self.pending = None;
         self.asking = None;
+        self.entering_with = None;
         self.forget_sso();
         self.settings = self.store.settings();
         self.server = self
@@ -662,7 +669,8 @@ impl App {
         password: &str,
     ) -> Result<Step> {
         self.lock();
-        self.entering_with = Some(crate::pwned_passwords::Hash::of(password));
+        // Kept only once the first step goes through.
+        let entering = crate::pwned_passwords::Hash::of(password);
         let (kept_server, kept_email) = (
             server_url.trim().trim_end_matches('/').to_owned(),
             normalize_email(email),
@@ -674,6 +682,7 @@ impl App {
             .secrets
             .get_secret(Secret::DeviceToken, &kept_server, &kept_email);
         let signed_in = server.sign_in_remembered(prelogin, email, password, remembered)?;
+        self.entering_with = Some(entering);
         self.settings = Some(Settings {
             server: kept_server,
             email: kept_email,
@@ -1199,6 +1208,9 @@ impl App {
     }
 
     fn signed_in(&mut self, mut session: Session) -> Result<Step> {
+        // Here only while this goes through: anything below that fails
+        // leaves nothing of the master password behind.
+        let entering = self.entering_with.take();
         let settings = self.settings.as_ref().expect("set before signing in");
         // What the server gave this device to show next time: kept before
         // anything else, so a sign-in that stops part way still has it.
@@ -1219,7 +1231,7 @@ impl App {
         self.autolock = AutoLock::new(Instant::now(), SystemTime::now());
         // With the master password (not a device's approval or single
         // sign-on without one): a check that waits is asked now.
-        self.entered_with_master_password();
+        self.entered_with_master_password(entering);
         Ok(Step::Done)
     }
 
@@ -1235,8 +1247,7 @@ impl App {
         if !self.beside {
             crate::pin::clear_tries(&self.store);
         }
-        self.entering_with = Some(crate::pwned_passwords::Hash::of(password));
-        self.entered_with_master_password();
+        self.entered_with_master_password(Some(crate::pwned_passwords::Hash::of(password)));
         Ok(())
     }
 
@@ -1253,6 +1264,7 @@ impl App {
         if self.check_unsaved {
             if let Some(check) = self.master_password_check {
                 self.check_unsaved = self.store.save_master_password_check(&check).is_err();
+                self.check_saved();
                 return check;
             }
         }
@@ -1270,6 +1282,25 @@ impl App {
     fn set_check_state(&mut self, check: crate::store::MasterPasswordCheck) {
         self.master_password_check = Some(check);
         self.check_unsaved = self.store.save_master_password_check(&check).is_err();
+        self.check_saved();
+    }
+
+    /// Once the disk has the account's own check, the device's check taken
+    /// over for it (`check_taken_over`) goes, so it's never taken over again.
+    fn check_saved(&mut self) {
+        if self.check_unsaved {
+            return;
+        }
+        let Some(taken) = self.check_taken_over.take() else {
+            return;
+        };
+        let still = self
+            .settings
+            .as_ref()
+            .is_some_and(|s| s.server == taken.0 && s.email == taken.1);
+        if let (true, Some(pending)) = (still, &self.pending_checks) {
+            pending.remove(&taken.0, &taken.1);
+        }
     }
 
     /// A master password set here that couldn't be checked against leaked
@@ -1290,8 +1321,8 @@ impl App {
     /// check made on this device for this account before it was here
     /// (pending_checks.rs) becomes its own, and one that waits is asked once
     /// in this unlock (`master_password_to_check`).
-    fn entered_with_master_password(&mut self) {
-        let Some(hash) = self.entering_with.take() else {
+    fn entered_with_master_password(&mut self, hash: Option<crate::pwned_passwords::Hash>) {
+        let Some(hash) = hash else {
             return;
         };
         if self.beside {
@@ -1303,14 +1334,17 @@ impl App {
             .map(|s| (s.server.clone(), s.email.clone()));
         let mut check = self.check_state();
         let pending = self.pending_checks.clone();
-        if let (Some((server, email)), Some(pending)) = (&account, &pending) {
-            if pending.contains(server, email) {
+        if let (Some(account), Some(pending)) = (account, &pending) {
+            // Taken over once: what's been answered since, even only in
+            // memory, isn't made to wait again.
+            if self.check_taken_over.as_ref() != Some(&account)
+                && pending.contains(&account.0, &account.1)
+            {
                 check.unchecked = true;
+                // The device's goes once the account's own is kept
+                // (`check_saved`), now or when the disk takes it.
+                self.check_taken_over = Some(account);
                 self.set_check_state(check);
-                // Taken over only once the account's own is kept.
-                if !self.check_unsaved {
-                    pending.remove(server, email);
-                }
             }
         }
         if check.unchecked {
@@ -4222,6 +4256,61 @@ mod device_token_tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// The master password's hash, kept from a sign-in's first step for the
+    /// check that may wait (`entered_with_master_password`), never outlives a
+    /// sign-in that doesn't go through: turned down, called off, or failing
+    /// at its first sync. A wrong code at the second step keeps it for the
+    /// next try of that step.
+    #[test]
+    fn nothing_of_the_master_password_stays_after_a_sign_in_that_doesnt_go_through() {
+        const REFUSED: &str =
+            r#"{"error":"invalid_grant","error_description":"invalid_username_or_password"}"#;
+        const WRONG_CODE: &str = r#"{"error":"invalid_grant","error_description":"Two-step token is invalid. Try again.","ErrorModel":{"Message":"Two-step token is invalid. Try again.","Object":"error"}}"#;
+        let email = "ana@example.test";
+        let password = "correct horse battery";
+        let dir = std::env::temp_dir().join(format!("pb-entering-{}", uuid::Uuid::new_v4()));
+        let mut app = App::open(
+            Store::new(&dir),
+            Box::new(Arc::new(MemorySecretStore::default())),
+        );
+
+        let (url, _) = stand_in(vec![(400, REFUSED)]);
+        assert!(app.sign_in(&url, email, password).is_err());
+        assert!(app.entering_with.is_none());
+
+        let (url, _) = stand_in(vec![(400, TWO_STEP)]);
+        assert!(matches!(
+            app.sign_in(&url, email, password).unwrap(),
+            Step::TwoFactor(_)
+        ));
+        assert!(app.entering_with.is_some());
+        app.cancel_sign_in();
+        assert!(app.entering_with.is_none());
+
+        let (url, sent) = stand_in(vec![(400, TWO_STEP), (400, WRONG_CODE)]);
+        assert!(matches!(
+            app.sign_in(&url, email, password).unwrap(),
+            Step::TwoFactor(_)
+        ));
+        assert!(app.finish_sign_in(0, "123456", false).is_err());
+        assert_eq!(sent.lock().unwrap().len(), 2);
+        assert!(app.signing_in() && app.entering_with.is_some());
+
+        // The second step went through; the vault couldn't come down.
+        let (url, _) = stand_in(vec![]);
+        app.server = Some(Server::new(&url, Device::this_one("device-1")).unwrap());
+        let session = Session {
+            access_token: Zeroizing::new("access".into()),
+            refresh_token: Zeroizing::new("refresh".into()),
+            expires_at: u64::MAX,
+            user_key: SymmetricKey::generate(),
+            device_token: None,
+        };
+        assert!(app.signed_in(session).is_err());
+        assert!(app.entering_with.is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn a_number_that_isnt_two_digits_is_refused_before_anything_is_sent() {
         let mut app = App::nobody();
@@ -4371,19 +4460,92 @@ mod master_password_check_tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// A file that's there but can't be read isn't taken for none.
+    /// A file that's there but can't be read, or is cut short, isn't taken
+    /// for none.
     #[test]
     fn a_check_that_cant_be_read_keeps_what_was_known() {
-        let dir =
-            std::env::temp_dir().join(format!("pb-core-unread-{}", uuid::Uuid::new_v4().simple()));
-        let mut app = App::open(Store::new(&dir), Box::new(MemorySecretStore::default()));
-        app.master_password_unchecked("password password");
+        for damage in ["a folder", "cut short"] {
+            let dir = std::env::temp_dir()
+                .join(format!("pb-core-unread-{}", uuid::Uuid::new_v4().simple()));
+            let file = dir.join("master-password-check.json");
+            let mut app = App::open(Store::new(&dir), Box::new(MemorySecretStore::default()));
+            app.master_password_unchecked("password password");
+            let (_, asked) = app.master_password_to_check().unwrap();
+            app.master_password_checked(Ok(3), asked);
+            assert!(app.master_password_leaked());
+            let whole = std::fs::read_to_string(&file).unwrap();
+            std::fs::remove_file(&file).unwrap();
+            if damage == "a folder" {
+                std::fs::create_dir(&file).unwrap();
+            } else {
+                std::fs::write(&file, &whole[..whole.len() / 2]).unwrap();
+            }
+            assert!(app.master_password_leaked(), "{damage}");
+            assert!(
+                Store::new(&dir).read_master_password_check().is_err(),
+                "{damage}"
+            );
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// A check made on this device for an account before it was here, taken
+    /// over at its sign-in while the disk wouldn't take the account's own:
+    /// once it does, the device's goes, so a match said and put away is
+    /// never asked about or said again, after a restart too.
+    #[test]
+    fn a_check_taken_over_while_the_disk_wont_take_it_is_finished_once_it_does() {
+        let root =
+            std::env::temp_dir().join(format!("pb-core-taken-{}", uuid::Uuid::new_v4().simple()));
+        let (account, device) = (root.join("account"), root.join("device"));
+        let (server, email) = ("https://vault.example.test", "ana@example.test");
+        let password = "seven owls hum softly at dawn";
+        let open = || {
+            let mut app = App::open(Store::new(&account), Box::new(MemorySecretStore::default()));
+            app.use_pending_checks(crate::pending_checks::PendingChecks::open(Store::new(
+                &device,
+            )));
+            app.settings = Some(Settings {
+                server: server.into(),
+                email: email.into(),
+                kdf: 0,
+                kdf_iterations: 600_000,
+                kdf_memory: None,
+                kdf_parallelism: None,
+                device_identifier: "device-1".into(),
+            });
+            app
+        };
+        let waiting = || {
+            crate::pending_checks::PendingChecks::open(Store::new(&device)).contains(server, email)
+        };
+        crate::pending_checks::PendingChecks::open(Store::new(&device)).add(server, email);
+
+        // Signed in while the account's own check can't be written.
+        let in_the_way = account.join("master-password-check.json.partial");
+        std::fs::create_dir_all(in_the_way.join("in-the-way")).unwrap();
+        let mut app = open();
+        app.entered_with_master_password(Some(crate::pwned_passwords::Hash::of(password)));
+        assert!(waiting());
         let (_, asked) = app.master_password_to_check().unwrap();
-        app.master_password_checked(Ok(3), asked);
+
+        // The disk takes it before the service answers: the next look
+        // writes it, and the device's is done with.
+        std::fs::remove_dir_all(&in_the_way).unwrap();
+        assert!(!app.master_password_leaked());
+        assert!(!waiting());
+        app.master_password_checked(Ok(5), asked);
         assert!(app.master_password_leaked());
-        std::fs::remove_file(dir.join("master-password-check.json")).unwrap();
-        std::fs::create_dir(dir.join("master-password-check.json")).unwrap();
-        assert!(app.master_password_leaked());
-        let _ = std::fs::remove_dir_all(dir);
+        app.master_password_leaked_said();
+
+        // The next unlock, and after a restart: nothing asked, nothing said.
+        app.lock();
+        app.entered_with_master_password(Some(crate::pwned_passwords::Hash::of(password)));
+        assert!(app.master_password_to_check().is_none());
+        let mut again = open();
+        again.entered_with_master_password(Some(crate::pwned_passwords::Hash::of(password)));
+        assert!(again.master_password_to_check().is_none());
+        assert!(!again.master_password_leaked());
+        let _ = std::fs::remove_dir_all(root);
     }
 }
