@@ -373,8 +373,18 @@ jobs:
           persist-credentials: false
       - name: Each copy is the meta repo's
         run: |
-          for name in attachments-send-v1.json core-v1.json desktop-update-v1.json device-approval-v2.json device-signin-v2.json fill-rules-v1.json local-vault-v1.json mac-local-v1.json pin-unlock-v1.json recovery-at-unlock-v1.json security-key-pin-v1.json vault-export-v1.json; do
+          for name in attachments-send-v1.json core-v1.json desktop-update-v1.json device-approval-v1.json device-signin-v1.json fill-rules-v1.json local-vault-v1.json mac-local-v1.json pin-unlock-v1.json recovery-at-unlock-v1.json security-key-pin-v1.json vault-export-v1.json; do
             cmp "core/tests/vectors/$name" "meta/docs/vectors/$name"
+          done
+          # Sign-in approvals, version 2 (piece 4 of "Quantum-safe
+          # encryption"): compared once the meta repo's branch has them, so
+          # this and the meta repo's change can merge in either order.
+          for name in device-approval-v2.json device-signin-v2.json; do
+            if [ -e "meta/docs/vectors/$name" ]; then
+              cmp "core/tests/vectors/$name" "meta/docs/vectors/$name"
+            else
+              echo "No $name on the meta repo's branch yet."
+            fi
           done
           cmp release-signature/tests/vectors/signed-releases-v2.json meta/docs/vectors/signed-releases-v2.json
 
