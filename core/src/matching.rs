@@ -129,6 +129,22 @@ pub fn matches(item: &Item, target: &Target) -> bool {
             .any(|(at, uri)| fits(uri, item.uri_matches.get(at).copied().flatten(), target))
 }
 
+/// Whether a login for the target was saved for it over HTTPS: a website of
+/// its that fits says `https://`, and none says `http://`. The phones ask
+/// before they fill it on a page that came without HTTPS, as the browser
+/// extension does: anyone on the network can read or change such a page.
+pub fn saved_for_https(item: &Item, target: &Target) -> bool {
+    let saved_as = |scheme: &str| {
+        item.uris.iter().enumerate().any(|(at, uri)| {
+            let uri = uri.trim();
+            uri.get(..scheme.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
+                && fits(uri, item.uri_matches.get(at).copied().flatten(), target)
+        })
+    };
+    saved_as("https://") && !saved_as("http://")
+}
+
 /// Whether the item is a card or an identity in use, of that kind: autofill
 /// offers those anywhere (docs/phones.md, "Autofill").
 pub fn fills_anywhere(item: &Item, kind: ItemKind) -> bool {
@@ -646,6 +662,37 @@ mod tests {
         );
         assert!(!site("https://example.com", None, "example.org"));
         assert!(!site("https://example.com.evil.test", None, "example.com"));
+    }
+
+    #[test]
+    fn a_login_saved_over_https_says_so_for_its_own_site() {
+        let page = Target::Website("www.example.com");
+        let saved = |uris: &[(&str, Option<u8>)]| saved_for_https(&login(uris), &page);
+        assert!(saved(&[("https://example.com/login", None)]));
+        assert!(saved(&[(" HTTPS://www.example.com", Some(HOST))]));
+        // Saved for the page as it is, too: nothing to ask.
+        assert!(!saved(&[
+            ("https://example.com", None),
+            ("http://example.com", None)
+        ]));
+        assert!(!saved(&[("http://example.com", None)]));
+        assert!(!saved(&[("example.com", None)]));
+        // Another site's website says nothing about this one.
+        assert!(!saved(&[
+            ("example.com", None),
+            ("https://example.org", None)
+        ]));
+        assert!(saved(&[
+            ("https://example.com", None),
+            ("http://example.org", None)
+        ]));
+        assert!(!saved(&[("https://example.com", Some(5))]));
+        assert!(!saved(&[("https", None), ("héttps://example.com", None)]));
+        let app = Target::App("com.example.app");
+        assert!(!saved_for_https(
+            &login(&[("androidapp://com.example.app", None)]),
+            &app
+        ));
     }
 
     #[test]

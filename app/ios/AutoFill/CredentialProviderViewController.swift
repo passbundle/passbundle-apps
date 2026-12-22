@@ -55,7 +55,9 @@ class CredentialProviderViewController: ASCredentialProviderViewController {
 
   /// The logins for the website someone is signing in to.
   override func prepareCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier]) {
-    provider.start(domains: serviceIdentifiers.compactMap(Provider.domain), picked: nil)
+    provider.start(
+      domains: serviceIdentifiers.compactMap(Provider.domain), picked: nil,
+      unsecured: serviceIdentifiers.contains(where: Provider.isUnsecured))
   }
 
   /// A site asking for a passkey (and maybe a password): its passkeys from
@@ -69,7 +71,9 @@ class CredentialProviderViewController: ASCredentialProviderViewController {
       rpId: requestParameters.relyingPartyIdentifier,
       clientDataHash: requestParameters.clientDataHash,
       allowed: requestParameters.allowedCredentials)
-    provider.start(domains: serviceIdentifiers.compactMap(Provider.domain), picked: nil)
+    provider.start(
+      domains: serviceIdentifiers.compactMap(Provider.domain), picked: nil,
+      unsecured: serviceIdentifiers.contains(where: Provider.isUnsecured))
   }
 
   /// A suggestion picked from iOS's own list: never filled or signed without
@@ -94,7 +98,7 @@ class CredentialProviderViewController: ASCredentialProviderViewController {
     let identity = credentialRequest.credentialIdentity
     provider.start(
       domains: [Provider.domain(identity.serviceIdentifier)].compactMap { $0 },
-      picked: identity.recordIdentifier)
+      picked: identity.recordIdentifier, unsecured: Provider.isUnsecured(identity.serviceIdentifier))
   }
 
   /// A site making a passkey: saved, once the person says so, in place of
@@ -192,8 +196,9 @@ final class Provider: ObservableObject {
     /// A login that asks for the master password again, before it fills or
     /// signs (docs/core.md, "Asking for the master password again").
     case reprompt(Login)
-    /// A login found by search, picked for a site that isn't its own: it
-    /// fills once the person says so.
+    /// A login found by search, picked for a site that isn't its own, or
+    /// one saved for HTTPS, on a page that came without it: it fills once
+    /// the person says so.
     case elsewhere(Elsewhere)
     /// Saving a new passkey, once the person says so.
     case saving
@@ -246,6 +251,8 @@ final class Provider: ObservableObject {
     let username: String
     /// Asks for the master password again before it fills.
     var asks = false
+    /// Saved for the site over HTTPS (core/src/matching.rs, `saved_for_https`).
+    var https = false
     /// A passkey, rather than a password to fill.
     var passkey = false
     /// Where a new passkey can go: it has the site's passkey for this
@@ -271,13 +278,21 @@ final class Provider: ObservableObject {
     /// doesn't fill here: never, or one that needs the page's whole address
     /// (core/src/matching.rs).
     let sameSite: Bool
+    /// The login is this site's own, but was saved for it over HTTPS, and
+    /// the page came without.
+    var unsecured = false
 
     var title: String {
+      if unsecured { return "This page isn't secure" }
       if saved.isEmpty { return "Login has no site saved" }
       return sameSite ? "Login doesn't match" : "Site doesn't match"
     }
 
     var words: String {
+      if unsecured {
+        return "It opened over HTTP, so other people on the network could see or change what you send. "
+          + "This login was saved for a secure (HTTPS) page."
+      }
       let verify = "Verify you're on a trusted site before autofilling."
       if saved.isEmpty { return "This login has no website saved yet. \(verify)" }
       if sameSite { return "This site doesn't match your saved login details. \(verify)" }
@@ -337,6 +352,8 @@ final class Provider: ObservableObject {
   /// This request's number, from `start` until it ends (`Requests`).
   private var request: Int?
   private var domains: [String] = []
+  /// The page came over plain HTTP, as iOS says it.
+  private var unsecured = false
   /// A suggestion picked above the keyboard: `<account>/<item>`.
   private var picked: (account: String, item: String)?
   private var matching: [Login] = []
@@ -365,6 +382,13 @@ final class Provider: ObservableObject {
     }
   }
 
+  /// Whether a service identifier is a page that came over plain HTTP. An
+  /// app's, or a suggestion's above the keyboard, is only a domain: iOS says
+  /// nothing of its page.
+  static func isUnsecured(_ service: ASCredentialServiceIdentifier) -> Bool {
+    service.type == .URL && URL(string: service.identifier)?.scheme?.lowercased() == "http"
+  }
+
   /// With more than one account: what an account's logins are labeled with.
   func label(_ account: String) -> String? {
     guard accounts.count > 1 else { return nil }
@@ -378,7 +402,7 @@ final class Provider: ObservableObject {
   /// Opens the kept accounts, all locked, and asks to unlock the one the
   /// app shows (or a picked suggestion's): Face ID or Touch ID at once where
   /// it's on, else its master password.
-  func start(domains: [String], picked: String?) {
+  func start(domains: [String], picked: String?, unsecured: Bool = false) {
     finished = false
     confirmed = []
     verified = []
@@ -390,6 +414,7 @@ final class Provider: ObservableObject {
     chose = false
     replaceAgreed = nil
     self.domains = domains
+    self.unsecured = unsecured
     self.picked = picked.flatMap { record in
       let parts = record.split(separator: "/", maxSplits: 1).map(String.init)
       return parts.count == 2 ? (parts[0], parts[1]) : nil
@@ -625,7 +650,8 @@ final class Provider: ObservableObject {
     guard let account = item["account"] as? String, let id = item["id"] as? String else { return nil }
     return Login(
       account: account, item: id, name: item["name"] as? String ?? "",
-      username: item[username] as? String ?? "", asks: item["reprompt"] as? Bool ?? false)
+      username: item[username] as? String ?? "", asks: item["reprompt"] as? Bool ?? false,
+      https: item["https"] as? Bool ?? false)
   }
 
   /// The website's logins, or, while searching, every unlocked account's
@@ -662,16 +688,17 @@ final class Provider: ObservableObject {
 
   /// Fills a login: its username and password, from its own account's core
   /// only now. One that asks for the master password again asks first. Then
-  /// one that isn't the site's own (search found it) asks whether to fill it
-  /// here, as the browser extension does, unless the person just said so
-  /// (`anyway`).
+  /// one that isn't the site's own (search found it), or was saved for HTTPS
+  /// where the page came without it, asks whether to fill it here, as the
+  /// browser extension does, unless the person just said so (`anyway`).
   func pick(_ login: Login, anyway: Bool = false) {
     if login.asks && !confirmed.contains(login.id) {
       note = nil
       screen = .reprompt(login)
       return
     }
-    if !anyway && !matching.contains(where: { $0.id == login.id }) {
+    let own = matching.first { $0.id == login.id }
+    if !anyway && (own == nil || (unsecured && own?.https == true)) {
       note = nil
       screen = .elsewhere(elsewhere(login))
       return
@@ -690,14 +717,19 @@ final class Provider: ObservableObject {
     finish(.password(credential))
   }
 
-  /// What to show before a login fills on a site that isn't its own: the
-  /// websites saved in it, from its own account, and the site iOS asked for.
+  /// What to show before a login fills on a site that isn't its own, or on
+  /// its own without HTTPS: the websites saved in it, from its own account, and the site iOS asked for.
   private func elsewhere(_ login: Login) -> Elsewhere {
     let item = Shared.answer(pb_item(login.account, login.item)) as? [String: Any]
     let websites = item?["uris"] as? [String] ?? (item?["website"] as? String).map { [$0] } ?? []
     let saved = websites.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
       .map(Self.host)
     let sites = domains.map { $0.lowercased() }
+    if matching.contains(where: { $0.id == login.id }) {
+      // The same site, so only how the page came is worth showing.
+      return Elsewhere(
+        login: login, saved: [], current: sites.first.map { "http://\($0)" }, sameSite: true, unsecured: true)
+    }
     return Elsewhere(
       login: login, saved: saved, current: sites.first, sameSite: saved.contains(where: sites.contains))
   }
@@ -1154,7 +1186,8 @@ struct ProviderView: View {
   }
 
   /// A login found by search, for a site that isn't its own: the browser
-  /// extension's "Site doesn't match", in its words. Cancel, above, ends the
+  /// extension's "Site doesn't match", in its words; or one saved for HTTPS,
+  /// on a page that came without it. Cancel, above, ends the
   /// request, as everywhere here.
   private func elsewhere(_ asked: Provider.Elsewhere) -> some View {
     Form {

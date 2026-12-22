@@ -29,7 +29,13 @@ pub enum Status {
 /// How the agent's prompts name the app ("Unlock PassBundle in the PassBundle app").
 const CALLER: &str = "the PassBundle app";
 /// Both sides drop a message more than 10 seconds from their clock.
-const VALID_MS: i64 = 10_000;
+const VALID_MS: u64 = 10_000;
+
+fn is_fresh(message: &Value, now: i64) -> bool {
+    message["timestamp"]
+        .as_i64()
+        .is_some_and(|t| now.abs_diff(t) <= VALID_MS)
+}
 
 fn now_ms() -> i64 {
     SystemTime::now()
@@ -173,10 +179,7 @@ impl Agent {
             let text = EncString::parse(enc)?.decrypt_string(&self.session)?;
             let inner: Value = serde_json::from_str(&text)
                 .map_err(|_| Error::Damaged("an answer from the agent"))?;
-            let fresh = inner["timestamp"]
-                .as_i64()
-                .is_some_and(|t| (now_ms() - t).abs() <= VALID_MS);
-            if inner["messageId"] != id || !fresh {
+            if inner["messageId"] != id || !is_fresh(&inner, now_ms()) {
                 return Err(Error::Refused(
                     "an answer from the agent was stale or for another request",
                 ));
@@ -263,6 +266,24 @@ impl Agent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_answer_from_about_now_is_fresh() {
+        const NOW: i64 = 1_760_000_000_000;
+        for near in [NOW - 10_000, NOW, NOW + 10_000] {
+            assert!(is_fresh(&json!({ "timestamp": near }), NOW), "{near}");
+        }
+        for far in [
+            NOW - 10_001,
+            NOW + 10_001,
+            NOW + i64::MIN,
+            i64::MIN,
+            i64::MAX,
+        ] {
+            assert!(!is_fresh(&json!({ "timestamp": far }), NOW), "{far}");
+        }
+        assert!(!is_fresh(&json!({}), NOW));
+    }
 
     /// The protocol's vectors (agent/tests/vectors/native-messaging.json),
     /// which upstream's own crypto also checks: the core's half of the channel

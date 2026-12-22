@@ -18,6 +18,7 @@ import android.service.autofill.Validators
 import android.view.autofill.AutofillId
 import android.view.autofill.AutofillValue
 import android.widget.RemoteViews
+import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicInteger
@@ -487,7 +488,9 @@ object Responses {
      * one), a code alone, or a card's or an identity's parts. On a web page,
      * the item's fill rules come first (`ruled`): the fields they keep
      * empty stay so, and Roles.kt finds the fields for the rest without
-     * them; what they fill is theirs. Null when there's nothing to fill.
+     * them; what they fill is theirs. A password an organization hides from
+     * the person goes only into a field that hides it too. Null when there's
+     * nothing to fill.
      */
     fun filled(context: Context, fields: Fields, account: String, item: String, kind: Kind): Dataset? {
         fun text(what: String): String? {
@@ -541,7 +544,14 @@ object Responses {
             Kind.LOGIN, Kind.CODE -> {
                 if (kind == Kind.LOGIN) {
                     free(screen.username)?.let { id -> part("username")?.let { set(id, AutofillValue.forText(it)) } }
-                    free(screen.password)?.let { id -> part("password")?.let { set(id, AutofillValue.forText(it)) } }
+                    free(screen.password)?.let { id ->
+                        // One an organization hides from the person never goes where they'd read it.
+                        if (screen.showsPassword && Core.hidesValue(account, item, "password")) {
+                            Toast.makeText(context, Unlocking.HIDDEN_PASSWORD, Toast.LENGTH_LONG).show()
+                        } else {
+                            part("password")?.let { set(id, AutofillValue.forText(it)) }
+                        }
+                    }
                 }
                 free(screen.code)?.let { id -> part("totp")?.let { set(id, AutofillValue.forText(it)) } }
             }

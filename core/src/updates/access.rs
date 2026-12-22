@@ -226,6 +226,8 @@ mod imp {
         "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
     /// An access-allowed entry (ACCESS_ALLOWED_ACE_TYPE).
     const ALLOWED: u8 = 0;
+    /// An access-denied one (ACCESS_DENIED_ACE_TYPE), which lets no one in.
+    const DENIED: u8 = 1;
     /// What lets someone put something in a folder, or take it away, or
     /// change who may: adding files or folders, deleting what's in it or it,
     /// changing its access list or owner, and the generic rights that
@@ -324,6 +326,13 @@ mod imp {
                     return None;
                 }
                 let allowed = unsafe { &*(ace as *const ACCESS_ALLOWED_ACE) };
+                // Conditional, object, and compound entries could let anyone
+                // in, and aren't read here, as the update task's aren't
+                // (agent/src/machine.rs): nothing makes one on this folder.
+                if !matches!(allowed.Header.AceType, ALLOWED | DENIED) {
+                    others = true;
+                    continue;
+                }
                 // Entries only for what's made inside it don't apply to it.
                 if allowed.Header.AceType != ALLOWED
                     || u32::from(allowed.Header.AceFlags) & INHERIT_ONLY_ACE != 0
