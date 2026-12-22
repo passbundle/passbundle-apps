@@ -151,6 +151,10 @@ why = "Tests: a stand-in for Pwned Passwords, and a port with nothing on it, on 
 uses = ["tiny_http (tests)"]
 why = "Tests: a stand-in for the server, on this computer."
 
+["core/tests/activity.rs"]
+uses = ["std::net::TcpListener"]
+why = "Tests of what the apps report: a port on this computer, loopback only, that nothing answers once let go, so a send fails as offline. The stand-in for the server is support/stand_in.rs."
+
 ["core/tests/argon_memory.rs"]
 uses = ["tiny_http"]
 why = "Tests: a stand-in for the server, on this computer."

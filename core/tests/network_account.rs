@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use passbundle_core::activity::Event;
 use passbundle_core::app::{App, Step as SignInStep};
 use passbundle_core::asset_links;
 use passbundle_core::crypto::EncString;
@@ -86,7 +87,7 @@ fn paths() -> BTreeSet<Vec<String>> {
         .filter(|line| !line.trim_start().starts_with("//"))
         .flat_map(|line| line.split('"').skip(1).step_by(2))
         .filter(|text| {
-            ["/api/", "/identity/", "/icons/"]
+            ["/api/", "/identity/", "/icons/", "/events/"]
                 .iter()
                 .any(|start| text.starts_with(start))
         })
@@ -115,6 +116,11 @@ fn path_of(asked: &str, paths: &BTreeSet<Vec<String>>) -> Option<Vec<String>> {
         })
         .min_by_key(|path| path.iter().filter(|part| *part == "{}").count())
         .cloned()
+}
+
+/// An event about an item, as the apps send them (activity.rs).
+fn viewed() -> Event {
+    Event::new(1107, Some(MAIL), Some(ORG), "2026-12-17T10:00:00.000Z")
 }
 
 /// Signs in to the stand-in as the app does, and the rest of what the app
@@ -228,6 +234,7 @@ fn call_everything(server: &Server, session: &mut Session, password: &str) {
     let _ = server.register_push(&token, "https://push.example.test", "key", "auth");
     let _ = server.unregister_push(&token);
     let _ = server.pending_sign_in_requests(&token);
+    let _ = server.collect_events(&token, &[viewed()]);
     let _ = server.sign_in_request(session, "request-1");
     let _ = server.answer_sign_in_request(session, "request-1", None);
     let _ = server.waiting_new_devices(&token);
@@ -701,6 +708,7 @@ fn no_request_an_account_makes_follows_a_redirect() {
         "requests",
         server.pending_sign_in_requests(&token).map(|_| ()),
     );
+    redirected("events", server.collect_events(&token, &[viewed()]));
     redirected(
         "request",
         server

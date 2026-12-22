@@ -4,9 +4,13 @@
 //! a recovery code, and a security key), sync, saving, editing, refusing an
 //! edit to a stale copy, trash, refreshing the session, and an
 //! organization's items. Set PB_TEST_SERVER to the server's URL; without it,
-//! these tests say so and pass. The security key test (with the test-hooks
-//! feature, for its software key) needs a server named localhost, since
-//! WebAuthn takes only a domain: PB_TEST_SERVER_LOCALHOST. The new-device
+//! these tests say so and pass, unless PB_TEST_SERVERS_REQUIRED is set (CI's
+//! "Core against a real server" sets it, as it starts every server named
+//! here): then each fails, naming the variable that's missing, so a server
+//! that didn't start can't pass for one that was tested. The security key
+//! test (with the test-hooks feature, for its software key) needs a server
+//! named localhost, since WebAuthn takes only a domain:
+//! PB_TEST_SERVER_LOCALHOST. The new-device
 //! check's test needs a server with the check on, which the others have
 //! off (they sign in on new devices throughout): PB_TEST_SERVER_NEW_DEVICE
 //! (`NEW_DEVICE_CHECK=true tools/test-server.sh ...`). The test of new
@@ -28,7 +32,8 @@
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use passbundle_core::app::{App, State, Step};
-use passbundle_core::crypto::{encrypt_for, PrivateKey, SymmetricKey};
+use passbundle_core::crypto::{PrivateKey, SymmetricKey};
+use passbundle_core::hybrid::{wrap_key, HybridKey, Purpose};
 use passbundle_core::kdf::{Kdf, MasterKey};
 use passbundle_core::secrets::MemorySecretStore;
 use passbundle_core::server::{Device, Server, Session, SignIn, TwoFactor};
@@ -41,11 +46,29 @@ use zeroize::Zeroizing;
 
 const PASSWORD: &str = "correct horse battery staple 2";
 
+/// The test server's URL in the variable `name`, or None for a test to skip
+/// `what`, said on stderr. Where PB_TEST_SERVERS_REQUIRED is set (CI's job
+/// that starts every server these tests use), a missing one fails the test
+/// instead: a setup step that broke would otherwise let it pass having tested
+/// nothing.
+fn test_server(name: &str, what: &str) -> Option<String> {
+    if let Ok(url) = std::env::var(name) {
+        return Some(url);
+    }
+    let required = std::env::var_os("PB_TEST_SERVERS_REQUIRED").is_some_and(|v| !v.is_empty());
+    assert!(
+        !required,
+        "{name} isn't set, and PB_TEST_SERVERS_REQUIRED says this run starts every test server: the step that should have set it didn't, so {what} would have tested nothing."
+    );
+    eprintln!("{name} isn't set; skipping {what}.");
+    None
+}
+
 fn server() -> Option<Server> {
-    let Ok(url) = std::env::var("PB_TEST_SERVER") else {
-        eprintln!("PB_TEST_SERVER isn't set; skipping the server tests (tools/test-server.sh starts one).");
-        return None;
-    };
+    let url = test_server(
+        "PB_TEST_SERVER",
+        "the server tests (tools/test-server.sh starts one)",
+    )?;
     Some(Server::new(&url, Device::this_one(&Device::new_identifier())).unwrap())
 }
 
@@ -211,10 +234,15 @@ fn an_organizations_items_open_with_its_key() {
     let mut session = sign_in(&server, &email);
     let vault = open(&server, &mut session);
 
-    // A new organization, as an app makes one: its key sealed to the owner's
-    // public key (RSA, type 4), its own key pair, and a first collection.
+    // A new organization, as an app makes one: its id, its key wrapped to
+    // the owner's quantum-safe key (`pq1.`), its own key pairs, and a first
+    // collection. The vault opens its items from that wrap.
     let org_key = SymmetricKey::generate();
     let org_private = PrivateKey::generate().unwrap();
+    // Its id, its quantum-safe key pair, and its key wrapped to the owner's
+    // quantum-safe key for that id, as an app makes them.
+    let org_id = uuid::Uuid::new_v4().to_string();
+    let org_hybrid = HybridKey::generate();
     let created = server
         .raw(
             &mut session,
@@ -224,16 +252,26 @@ fn an_organizations_items_open_with_its_key() {
                 "name": "Contoso",
                 "billingEmail": email,
                 "collectionName": org_key.encrypt_str("IT").to_string(),
-                "key": encrypt_for(&vault.public_key_der().unwrap(), &org_key.to_bytes()).unwrap().to_string(),
+                "keykeeperId": &org_id,
+                "key": wrap_key(
+                    vault.hybrid_public_key().unwrap(),
+                    Purpose::OrganizationKey,
+                    &[org_id.as_str(), vault.user_id.as_str()],
+                    &org_key,
+                )
+                .unwrap(),
                 "keys": {
                     "publicKey": STANDARD.encode(org_private.public_key_der()),
                     "encryptedPrivateKey": org_key.encrypt(&org_private.to_pkcs8_der()).to_string(),
                 },
+                "keykeeperKemPublicKey": org_hybrid.public_key_base64(),
+                "keykeeperKemPrivateKey": org_hybrid.seal_private_form(&org_key).to_string(),
                 "planType": 0,
             })),
         )
         .unwrap();
-    let org_id = created["id"].as_str().unwrap().to_owned();
+    // The server keeps the id the app made.
+    assert_eq!(created["id"].as_str(), Some(org_id.as_str()));
 
     let vault = open(&server, &mut session);
     assert_eq!(vault.organizations[&org_id], "Contoso");
@@ -511,10 +549,10 @@ fn add_soft_key(
 
 #[cfg(feature = "test-hooks")]
 fn localhost_server() -> Option<(Server, String)> {
-    let Ok(url) = std::env::var("PB_TEST_SERVER_LOCALHOST") else {
-        eprintln!("PB_TEST_SERVER_LOCALHOST isn't set; skipping the security key test (tools/test-server.sh <bin> <port> <dir> localhost starts one).");
-        return None;
-    };
+    let url = test_server(
+        "PB_TEST_SERVER_LOCALHOST",
+        "the security key test (tools/test-server.sh <bin> <port> <dir> localhost starts one)",
+    )?;
     let server = Server::new(&url, Device::this_one(&Device::new_identifier())).unwrap();
     Some((server, url))
 }
@@ -1870,11 +1908,12 @@ fn a_server_says_it_takes_no_new_accounts_and_refuses_one_with_why() {
         assert_eq!(server.takes_new_accounts(), Ok(Some(true)));
     }
     let other = |name: &str, how: &str| {
-        let url = std::env::var(name).ok();
-        if url.is_none() {
-            eprintln!("{name} isn't set; skipping that part of the test of new accounts ({how} tools/test-server.sh starts one).");
-        }
-        url
+        test_server(
+            name,
+            &format!(
+                "that part of the test of new accounts ({how} tools/test-server.sh starts one)"
+            ),
+        )
     };
     let dir = std::env::temp_dir().join(format!("pb-core-none-{}", uuid::Uuid::new_v4().simple()));
     let mut app = App::open(Store::new(&dir), Box::new(MemorySecretStore::default()));
@@ -1999,13 +2038,17 @@ fn signed_in_app(url: &str, email: &str) -> App {
     app
 }
 
-/// A new organization, as an app makes one (its key sealed to the owner's
-/// public key, its own key pair, and a first shared folder, "IT"): its id
-/// and key.
+/// A new organization, as an app makes one (its id, its key wrapped to the
+/// owner's quantum-safe key, its own key pairs, and a first shared folder,
+/// "IT"): its id and key.
 fn new_organization(server: &Server, session: &mut Session, email: &str) -> (String, SymmetricKey) {
     let vault = open(server, session);
     let org_key = SymmetricKey::generate();
     let org_private = PrivateKey::generate().unwrap();
+    // Its id, its quantum-safe key pair, and its key wrapped to the owner's
+    // quantum-safe key for that id, as an app makes them.
+    let org_id = uuid::Uuid::new_v4().to_string();
+    let org_hybrid = HybridKey::generate();
     let created = server
         .raw(
             session,
@@ -2015,16 +2058,26 @@ fn new_organization(server: &Server, session: &mut Session, email: &str) -> (Str
                 "name": "Contoso",
                 "billingEmail": email,
                 "collectionName": org_key.encrypt_str("IT").to_string(),
-                "key": encrypt_for(&vault.public_key_der().unwrap(), &org_key.to_bytes()).unwrap().to_string(),
+                "keykeeperId": &org_id,
+                "key": wrap_key(
+                    vault.hybrid_public_key().unwrap(),
+                    Purpose::OrganizationKey,
+                    &[org_id.as_str(), vault.user_id.as_str()],
+                    &org_key,
+                )
+                .unwrap(),
                 "keys": {
                     "publicKey": STANDARD.encode(org_private.public_key_der()),
                     "encryptedPrivateKey": org_key.encrypt(&org_private.to_pkcs8_der()).to_string(),
                 },
+                "keykeeperKemPublicKey": org_hybrid.public_key_base64(),
+                "keykeeperKemPrivateKey": org_hybrid.seal_private_form(&org_key).to_string(),
                 "planType": 0,
             })),
         )
         .unwrap();
-    (created["id"].as_str().unwrap().to_owned(), org_key)
+    assert_eq!(created["id"].as_str(), Some(org_id.as_str()));
+    (org_id, org_key)
 }
 
 /// Templates (src/templates.rs): an item the web vault made from one (its
@@ -2287,7 +2340,7 @@ fn a_shared_folders_permissions_hold_in_the_app() {
         )
         .unwrap();
     let public = STANDARD
-        .decode(public["publicKey"].as_str().unwrap())
+        .decode(public["keykeeperKemPublicKey"].as_str().unwrap())
         .unwrap();
     server
         .raw(
@@ -2297,7 +2350,13 @@ fn a_shared_folders_permissions_hold_in_the_app() {
                 "/api/organizations/{org_id}/users/{}/confirm",
                 joined["id"].as_str().unwrap()
             ),
-            Some(json!({ "key": encrypt_for(&public, &org_key.to_bytes()).unwrap().to_string() })),
+            Some(json!({ "key": wrap_key(
+                &public,
+                Purpose::OrganizationKey,
+                &[&*org_id, joined["userId"].as_str().unwrap()],
+                &org_key,
+            )
+            .unwrap() })),
         )
         .unwrap();
 
@@ -3103,8 +3162,10 @@ fn a_new_device_waits_for_its_number_from_another_and_is_known_after() {
     use passbundle_core::new_device::{Answered, Email, Status};
     use passbundle_core::secrets::{Secret, SecretStore};
     use std::sync::Arc;
-    let Ok(url) = std::env::var("PB_TEST_SERVER_NEW_DEVICE") else {
-        eprintln!("PB_TEST_SERVER_NEW_DEVICE isn't set; skipping the new-device check's test (NEW_DEVICE_CHECK=true tools/test-server.sh starts one).");
+    let Some(url) = test_server(
+        "PB_TEST_SERVER_NEW_DEVICE",
+        "the new-device check's test (NEW_DEVICE_CHECK=true tools/test-server.sh starts one)",
+    ) else {
         return;
     };
     let server = Server::new(&url, Device::this_one(&Device::new_identifier())).unwrap();
@@ -3763,7 +3824,7 @@ fn join(
         )
         .unwrap();
     let public = STANDARD
-        .decode(public["publicKey"].as_str().unwrap())
+        .decode(public["keykeeperKemPublicKey"].as_str().unwrap())
         .unwrap();
     server
         .raw(
@@ -3773,7 +3834,13 @@ fn join(
                 "/api/organizations/{org_id}/users/{}/confirm",
                 joined["id"].as_str().unwrap()
             ),
-            Some(json!({ "key": encrypt_for(&public, &org_key.to_bytes()).unwrap().to_string() })),
+            Some(json!({ "key": wrap_key(
+                &public,
+                Purpose::OrganizationKey,
+                &[org_id, joined["userId"].as_str().unwrap()],
+                org_key,
+            )
+            .unwrap() })),
         )
         .unwrap();
 }
@@ -3915,8 +3982,10 @@ fn an_organizations_item_takes_files_from_those_who_may_edit_it() {
 /// its own words and leaves nothing attached.
 #[test]
 fn a_server_without_room_for_a_file_says_so_in_plain_words() {
-    let Ok(url) = std::env::var("PB_TEST_SERVER_LITTLE_ROOM") else {
-        eprintln!("PB_TEST_SERVER_LITTLE_ROOM isn't set; skipping the test of a server without room for files.");
+    let Some(url) = test_server(
+        "PB_TEST_SERVER_LITTLE_ROOM",
+        "the test of a server without room for files",
+    ) else {
         return;
     };
     let server = Server::new(&url, Device::this_one(&Device::new_identifier())).unwrap();
@@ -4297,7 +4366,7 @@ fn the_send_policies_bind_members_and_not_the_owner() {
         )
         .unwrap();
     let public = STANDARD
-        .decode(public["publicKey"].as_str().unwrap())
+        .decode(public["keykeeperKemPublicKey"].as_str().unwrap())
         .unwrap();
     server
         .raw(
@@ -4307,7 +4376,13 @@ fn the_send_policies_bind_members_and_not_the_owner() {
                 "/api/organizations/{org_id}/users/{}/confirm",
                 joined["id"].as_str().unwrap()
             ),
-            Some(json!({ "key": encrypt_for(&public, &org_key.to_bytes()).unwrap().to_string() })),
+            Some(json!({ "key": wrap_key(
+                &public,
+                Purpose::OrganizationKey,
+                &[&*org_id, joined["userId"].as_str().unwrap()],
+                &org_key,
+            )
+            .unwrap() })),
         )
         .unwrap();
 
@@ -4644,8 +4719,10 @@ fn a_file_send_that_fails_or_is_canceled_leaves_no_send() {
 fn a_server_without_room_for_a_sends_file_says_so_before_it_goes() {
     use passbundle_core::send::{self, SendKind};
 
-    let Ok(url) = std::env::var("PB_TEST_SERVER_LITTLE_ROOM") else {
-        eprintln!("PB_TEST_SERVER_LITTLE_ROOM isn't set; skipping the test of a server without room for a Send's file.");
+    let Some(url) = test_server(
+        "PB_TEST_SERVER_LITTLE_ROOM",
+        "the test of a server without room for a Send's file",
+    ) else {
         return;
     };
     let server = Server::new(&url, Device::this_one(&Device::new_identifier())).unwrap();
@@ -4702,10 +4779,10 @@ fn a_server_without_room_for_a_sends_file_says_so_before_it_goes() {
 fn where_plans_are_enforced_a_free_account_hears_the_servers_sentence_for_a_file_send() {
     use passbundle_core::send::{self, SendDraft, SendKind};
 
-    let Ok(url) = std::env::var("PB_TEST_SERVER_PLANS") else {
-        eprintln!(
-            "PB_TEST_SERVER_PLANS isn't set; skipping the test of a server that enforces plans."
-        );
+    let Some(url) = test_server(
+        "PB_TEST_SERVER_PLANS",
+        "the test of a server that enforces plans",
+    ) else {
         return;
     };
     let server = Server::new(&url, Device::this_one(&Device::new_identifier())).unwrap();
@@ -4739,10 +4816,10 @@ fn where_plans_are_enforced_a_free_account_hears_the_servers_sentence_for_a_file
 /// as it always has.
 #[test]
 fn where_plans_are_enforced_a_free_accounts_codes_dont_show_and_their_keys_stay() {
-    let Ok(url) = std::env::var("PB_TEST_SERVER_PLANS") else {
-        eprintln!(
-            "PB_TEST_SERVER_PLANS isn't set; skipping the test of a server that enforces plans."
-        );
+    let Some(url) = test_server(
+        "PB_TEST_SERVER_PLANS",
+        "the test of a server that enforces plans",
+    ) else {
         return;
     };
     let draft = ItemDraft {
@@ -4780,7 +4857,10 @@ fn where_plans_are_enforced_a_free_accounts_codes_dont_show_and_their_keys_stay(
     );
     assert!(app.value(&id, "password").is_ok());
 
-    let Ok(plain) = std::env::var("PB_TEST_SERVER") else {
+    let Some(plain) = test_server(
+        "PB_TEST_SERVER",
+        "the same login on a server that doesn't enforce plans",
+    ) else {
         return;
     };
     let (app, id) = saved(&plain, "codes-as-always");
@@ -5258,15 +5338,11 @@ fn an_import_whose_answers_are_lost_is_saved_once() {
 // desktop and phone apps"), against the API tests' stand-in for Entra.
 
 /// The stand-in for Entra and the server that uses it, or None (the tests
-/// say so and pass).
+/// say so and pass, unless PB_TEST_SERVERS_REQUIRED is set).
 fn sso_servers() -> Option<(Server, String, String)> {
-    let (Ok(url), Ok(entra)) = (
-        std::env::var("PB_TEST_SERVER_SSO"),
-        std::env::var("PB_TEST_ENTRA"),
-    ) else {
-        eprintln!("PB_TEST_SERVER_SSO or PB_TEST_ENTRA isn't set; skipping the single sign-on tests (the meta repo's e2e/entra-standin.mjs, and SSO_ENTRA_AUTHORITY=<it> tools/test-server.sh, start them).");
-        return None;
-    };
+    let what = "the single sign-on tests (the meta repo's e2e/entra-standin.mjs, and SSO_ENTRA_AUTHORITY=<it> tools/test-server.sh, start them)";
+    let url = test_server("PB_TEST_SERVER_SSO", what)?;
+    let entra = test_server("PB_TEST_ENTRA", what)?;
     let server = Server::new(&url, Device::this_one(&Device::new_identifier())).unwrap();
     Some((server, url, entra))
 }

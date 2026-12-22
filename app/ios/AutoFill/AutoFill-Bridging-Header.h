@@ -31,6 +31,10 @@ char *pb_item(const char *account, const char *id);
 // A login's "username" or "password" to fill, as UTF-8; null if there's none.
 // Free it with pb_free_secret, which wipes it.
 uint8_t *pb_fill_secret(const char *account, const char *id, const char *what, size_t *len);
+// Tells an organization's event log that a login of its was filled ("filled"),
+// noted beside the app for the app to send: {ok, noted}; nothing for the
+// person's own logins.
+char *pb_activity(const char *account, const char *id, const char *what);
 void pb_free_secret(uint8_t *bytes, size_t len);
 // Opens an account's kept vault with the user key from its Keychain item, or
 // compares it with the open vault's to approve a sign-in (the app's): "" or

@@ -22,7 +22,11 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # A newer push to a pull request replaces its running build. On main a
+  # running build finishes, and only the newest waiting one runs after it:
+  # the releases start from each finished main run, in order. Until December
+  # 17, 2026, each merge cancelled the run of the one before.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   FLUTTER_VERSION: 3.47.6
@@ -101,6 +105,22 @@ jobs:
           cargo clippy --locked --all-targets -- -D warnings
           cargo clippy --locked --all-targets --features fixtures -- -D warnings
           cargo test --locked
+      - name: A company's policies for the browsers, set in this fresh computer's registry and read back (Windows)
+        if: runner.os == 'Windows'
+        working-directory: browsers
+        shell: pwsh
+        run: |
+          foreach ($policy in @(
+              @("Google\Chrome", "PasswordManagerEnabled", 0),
+              @("Microsoft\Edge", "PasswordManagerEnabled", 1),
+              @("Mozilla\Firefox", "OfferToSaveLogins", 0))) {
+            $key = "HKLM:\SOFTWARE\Policies\" + $policy[0]
+            New-Item -Path $key -Force | Out-Null
+            New-ItemProperty -Path $key -Name $policy[1] -PropertyType DWord -Value $policy[2] -Force | Out-Null
+          }
+          $env:PB_REAL_POLICIES = "1"
+          cargo test --locked --lib reads_this_computers_own_policies -- --nocapture
+          exit $LASTEXITCODE
 
   real-browsers:
     # Importing from real browsers (browsers/tests/real_browsers.rs): the
@@ -109,7 +129,9 @@ jobs:
     # of the run's own (tools/real-browsers/seed.py), one Firefox profile
     # behind a Primary Password made up for it; the browsers crate reads them
     # back as each browser keeps them and turns their password saving off;
-    # and the browsers, started again, have it off. Never anyone's own
+    # and the browsers, started again, have it off. Chrome profiles made with
+    # an account's copy of that setting beside the computer's show which one
+    # Chrome goes by, with nobody signed in to anything. Never anyone's own
     # profiles: the runner is fresh, and nothing reads its real home folder.
     # The browsers are whichever versions the runner has, on purpose (the
     # import has to read what today's browsers write), so they change under
@@ -157,6 +179,16 @@ jobs:
       - name: Started again, Chrome and Firefox have their password saving off
         timeout-minutes: 5
         run: '"$RUNNER_TEMP/venv/bin/python" ../tools/real-browsers/seed.py "$PB_REAL_BROWSERS" ../tools/real-browsers/fakes.json check'
+      # Last: from here on, the runner's browsers are a company's.
+      - name: Under a company's policies, Chrome and Firefox say password saving is off, and the browsers crate reads the same
+        timeout-minutes: 5
+        run: |
+          sudo install -d -m 755 /etc/opt/chrome/policies/managed /etc/firefox/policies
+          echo '{ "PasswordManagerEnabled": false }' | sudo tee /etc/opt/chrome/policies/managed/company.json
+          echo '{ "policies": { "OfferToSaveLogins": false } }' | sudo tee /etc/firefox/policies/policies.json
+          "$RUNNER_TEMP/venv/bin/python" ../tools/real-browsers/seed.py "$PB_REAL_BROWSERS" ../tools/real-browsers/fakes.json policy
+          ln -s /etc "$PB_REAL_BROWSERS/etc"
+          PB_REAL_POLICIES="$PB_REAL_BROWSERS" cargo test --locked --test real_policies -- --nocapture
 
   network:
     if: ${{ !inputs.ios_only }}
@@ -474,9 +506,11 @@ jobs:
       # vault that stays on the phone (December 2026).
       - name: The app's tests, on the emulator (unlock, copying through Kotlin, locking, Android's certificate checks, signing in with the Keystore keeping the session, biometric unlock, and a vault that stays on the phone, with nothing sent)
         timeout-minutes: 30
-        run: ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" ANDROID_SERIAL=emulator-5554 PB_TEST_LOGCAT="$RUNNER_TEMP/logcat.txt" tools/android-app-test.sh
+        run: ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" ANDROID_SERIAL=emulator-5554 PB_TEST_LOGCAT="$RUNNER_TEMP/logcat.txt" PB_TEST_SERVERS_REQUIRED=1 tools/android-app-test.sh
+      # Raised from 15 to 20 minutes for asking again before a passkey sign-in
+      # (D38), on Android 14 (December 2026).
       - name: Filling another app's sign-in form through Android's autofill, and saving a new one
-        timeout-minutes: 15
+        timeout-minutes: 20
         run: ANDROID_SERIAL=emulator-5554 tools/android-autofill-test.sh
       - name: Release builds, one per architecture, keep what the core calls through JNI (its certificate checks and the Keystore)
         if: matrix.api == 29
@@ -562,7 +596,7 @@ jobs:
       # out the job.
       - name: The app's tests, on an iPhone simulator (unlock, copying through Swift, locking, iOS's certificate checks, signing in with the Keychain keeping the session, and Face ID unlock)
         timeout-minutes: 40
-        run: tools/ios-app-test.sh
+        run: PB_TEST_SERVERS_REQUIRED=1 tools/ios-app-test.sh
       - name: The AutoFill extension's screens and the core under them, on an iPhone simulator (two accounts, each unlocked on its own, and Face ID with debug builds' stand-in)
         timeout-minutes: 20
         run: tools/ios-autofill-screens.sh
@@ -802,8 +836,12 @@ jobs:
           curl -fsS http://127.0.0.1:8590/alive > /dev/null
           echo "PB_TEST_ENTRA=http://127.0.0.1:8590" >> "$GITHUB_ENV"
           echo "PB_TEST_SERVER_SSO=$(SSO_ENTRA_AUTHORITY=http://127.0.0.1:8590 tools/test-server.sh server/target/debug/vaultwarden 8599 "$RUNNER_TEMP/server-sso")" >> "$GITHUB_ENV"
+      # Every server above is started for these tests, so one that's missing
+      # fails them (core/tests/server.rs) rather than letting them pass.
       - name: The core against it (test-hooks for the software security key, core/src/security_key/soft.rs)
         working-directory: core
+        env:
+          PB_TEST_SERVERS_REQUIRED: "1"
         run: cargo test --locked --features test-hooks --test server
       - name: The server's log
         if: failure()
