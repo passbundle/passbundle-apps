@@ -2215,6 +2215,7 @@ dependencies = [
  "sha1",
  "sha2",
  "sha3 0.10.9",
+ "simplecss",
  "tar",
  "tiny_http",
  "ureq",

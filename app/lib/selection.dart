@@ -882,6 +882,7 @@ class _BulkDialogState extends State<_BulkDialog> {
     final field = TextField(
       controller: password,
       obscureText: true,
+      enableIMEPersonalizedLearning: false,
       autofocus: sure == 0,
       decoration: InputDecoration(
         labelText: widget.passwordOf == null

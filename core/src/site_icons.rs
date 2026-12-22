@@ -513,10 +513,11 @@ pub fn resolve(base: &str, href: &str) -> Option<String> {
 }
 
 /// The icons a page declares, best first: each `<link>` whose `rel` has
-/// `icon` (or `apple-touch-icon`) in it, never a `data:` address. An SVG
-/// first, then the smallest at least 64 pixels by its `sizes`, then the
-/// largest below that (`apple-touch-icon` with no sizes counts as 180,
-/// anything else with none as 32).
+/// `icon` (or `apple-touch-icon`) in it, never a `data:` address, and never
+/// one that says it's an SVG, which isn't drawn from a website
+/// (`pictures::FETCHED`). The smallest at least 64 pixels by its `sizes`
+/// first, then the largest below that (`apple-touch-icon` with no sizes
+/// counts as 180, anything else with none as 32).
 pub fn declared(html: &str) -> Vec<String> {
     let lower = html.to_ascii_lowercase();
     let mut found: Vec<(u32, usize, String)> = Vec::new();
@@ -559,7 +560,9 @@ pub fn declared(html: &str) -> Vec<String> {
             .next()
             .unwrap_or("")
             .to_ascii_lowercase();
-        let svg = kind.contains("svg") || sizes.trim() == "any" || path.ends_with(".svg");
+        if kind.contains("svg") || sizes.trim() == "any" || path.ends_with(".svg") {
+            continue;
+        }
         let largest = sizes
             .split_ascii_whitespace()
             .filter_map(|s| {
@@ -568,9 +571,7 @@ pub fn declared(html: &str) -> Vec<String> {
             })
             .max()
             .unwrap_or(if touch { 180 } else { 32 });
-        let rank = if svg {
-            0
-        } else if largest >= 64 {
+        let rank = if largest >= 64 {
             1_000 + largest.min(100_000)
         } else {
             200_000 - largest

@@ -7,12 +7,14 @@
 //! - **What's read, by its first bytes:** PNG, JPEG, GIF (its first
 //!   frame), WebP, ICO (or CUR), BMP, and SVG. Never by a name or a
 //!   `Content-Type`.
-//! - **SVG** is drawn by resvg, which has no script engine, with an image
+//! - **SVG**, only from the person's own files (never a website's: those
+//!   are refused, as `FETCHED` says), is drawn by resvg, which has no script engine, with an image
 //!   resolver that refuses every address but a `data:` picture (checked as
 //!   any picture is) and never reads a file, and no fonts, so text isn't
 //!   drawn. Before it's drawn, its size is bounded: how deep it nests, how
-//!   many elements it has, and how many once each `<use>` is counted as
-//!   what it repeats.
+//!   many elements it has, how many once everything an element names (by
+//!   `<use>`, a mask, a pattern) is counted as what it repeats (drawn.rs),
+//!   and how large its patterns are.
 //! - **PNG, JPEG, GIF, and WebP** are decoded by resvg's own decoders, once
 //!   their headers say they're within the limits; ICO's and BMP's bitmaps
 //!   here.
@@ -21,7 +23,6 @@
 //! - **The PNG:** 64 pixels a side, then 48, 32, 24, or 16, until it's
 //!   under its limit (`Limits::png`).
 
-use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -29,12 +30,14 @@ use resvg::tiny_skia::{FilterQuality, IntSize, Pixmap, PixmapPaint, Transform};
 use resvg::usvg;
 use resvg::usvg::roxmltree;
 
+mod drawn;
+
 /// What a picture may be, and what it's made into.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
     /// The most bytes read as a picture.
     pub file: usize,
-    /// The most bytes of an SVG.
+    /// The most bytes of an SVG; 0 for none at all.
     pub svg: usize,
     /// The most pixels a side of a picture that isn't an SVG, by its header.
     pub side: u32,
@@ -52,10 +55,12 @@ pub const PICKED: Limits = Limits {
 };
 
 /// An icon a website serves, for a local vault's website icons: it never
-/// leaves the vault, so its PNG may be larger.
+/// leaves the vault, so its PNG may be larger. Never an SVG: what one draws
+/// can't be bounded well enough to draw a stranger's (DESIGN.md in the meta
+/// repo, "The renderer"), so the site's letter shows instead.
 pub const FETCHED: Limits = Limits {
     file: 256 * 1024,
-    svg: 256 * 1024,
+    svg: 0,
     side: 1024,
     png: 16 * 1024,
 };
@@ -64,12 +69,15 @@ pub const FETCHED: Limits = Limits {
 /// 16 pixels is at most about 1.1 KB, so the last one always is.
 pub const SIDES: [u32; 5] = [64, 48, 32, 24, 16];
 
-/// How deep an SVG may nest, as usvg counts it (each `<use>` too).
+/// How deep an SVG may nest, as usvg counts it (each `<use>` too), and
+/// through the masks, patterns, and such its elements name.
 const MOST_DEPTH: u32 = 64;
 /// How many elements an SVG may have.
 const MOST_ELEMENTS: usize = 10_000;
-/// How many once each `<use>` is counted as what it repeats.
+/// How many once everything an element names is counted as what it repeats.
 const MOST_DRAWN: u64 = 20_000;
+/// How many pixels an SVG's patterns may take at once, each inside the last.
+const MOST_PATTERN_PIXELS: u64 = 1024 * 1024;
 /// How many nodes of any kind (text and comments too) are read at all.
 const MOST_NODES: u32 = 50_000;
 /// A picture inside an SVG (a `data:` address): at most this many pixels a
@@ -164,6 +172,7 @@ pub fn icon_png(bytes: &[u8], limits: &Limits) -> Result<Vec<u8>, PictureError> 
         return Err(PictureError::TooLarge);
     }
     let picture = match kind_of(bytes).ok_or(PictureError::NotAPicture)? {
+        Kind::Svg if limits.svg == 0 => return Err(PictureError::NotAPicture),
         Kind::Svg => {
             if bytes.len() > limits.svg {
                 return Err(PictureError::TooLarge);
@@ -336,17 +345,26 @@ fn embedded(data: Arc<Vec<u8>>, most: u32) -> Option<usvg::ImageKind> {
 fn svg_tree(bytes: &[u8]) -> Result<usvg::Tree, PictureError> {
     let text = std::str::from_utf8(bytes).map_err(|_| PictureError::NotAPicture)?;
     checked_svg(text)?;
-    usvg::Tree::from_str(text, &options(), &resolvers(MOST_INNER_SIDE))
-        .map_err(|_| PictureError::NotAPicture)
+    let tree = usvg::Tree::from_str(text, &options(), &resolvers(MOST_INNER_SIDE))
+        .map_err(|_| PictureError::NotAPicture)?;
+    // At the largest size it's drawn.
+    let scale = SIDES[0] as f32 / tree.size().width().max(tree.size().height());
+    let scale = Transform::from_scale(scale, scale);
+    if !patterns_fit(tree.root(), scale, MOST_PATTERN_PIXELS) {
+        return Err(PictureError::TooLarge);
+    }
+    Ok(tree)
 }
 
 /// Whether an SVG is small enough to draw: at most `MOST_ELEMENTS`
-/// elements, nesting at most `MOST_DEPTH` deep, and at most `MOST_DRAWN`
-/// once each `<use>` is counted as what it repeats (a `<use>` of something
-/// that holds it counts as nothing: usvg leaves such a loop out). Worked
-/// out without recursion, so a long chain of `<use>` can't run out of
-/// stack here.
+/// elements, and no more than its limits once everything an element names
+/// is counted as what it repeats (`drawn::check`).
 fn checked_svg(text: &str) -> Result<(), PictureError> {
+    // The XML reader expands an entity as often as it's named, with no limit
+    // of its own: none at all, then. A DOCTYPE without any is read as before.
+    if text.contains("<!ENTITY") {
+        return Err(PictureError::TooLarge);
+    }
     let document = roxmltree::Document::parse_with_options(
         text,
         roxmltree::ParsingOptions {
@@ -360,71 +378,42 @@ fn checked_svg(text: &str) -> Result<(), PictureError> {
     if root.tag_name().name() != "svg" {
         return Err(PictureError::NotAPicture);
     }
-    let elements: Vec<roxmltree::Node> = root.descendants().filter(|n| n.is_element()).collect();
-    if elements.len() > MOST_ELEMENTS {
+    if root.descendants().filter(|n| n.is_element()).count() > MOST_ELEMENTS {
         return Err(PictureError::TooLarge);
     }
-    if elements
-        .iter()
-        .any(|n| n.ancestors().count() > MOST_DEPTH as usize)
-    {
-        return Err(PictureError::TooLarge);
-    }
-    let by_id: HashMap<&str, roxmltree::NodeId> = elements
-        .iter()
-        .filter_map(|n| Some((n.attribute("id")?, n.id())))
-        .collect();
-    // What each element depends on: its children, and what a `<use>` names.
-    let depends = |node: roxmltree::Node| -> Vec<roxmltree::NodeId> {
-        let mut on: Vec<roxmltree::NodeId> = node
-            .children()
-            .filter(|c| c.is_element())
-            .map(|c| c.id())
-            .collect();
-        if node.tag_name().name() == "use" {
-            if let Some(target) = node
-                .attribute("href")
-                .and_then(|href| href.strip_prefix('#'))
-                .and_then(|id| by_id.get(id))
-            {
-                on.push(*target);
-            }
+    drawn::check(root)
+}
+
+/// Whether the patterns `group` is painted with are small enough: resvg
+/// draws each on a bitmap of its own, as large as the pattern says, while
+/// those it's inside wait. `left` is how many pixels they may still take.
+fn patterns_fit(group: &usvg::Group, scale: Transform, left: u64) -> bool {
+    group.children().iter().all(|node| match node {
+        usvg::Node::Group(inner) => {
+            let scale = scale.pre_concat(inner.transform());
+            let mut fit = patterns_fit(inner, scale, left);
+            // Its masks, and what its filters show.
+            node.subroots(|root| fit = fit && patterns_fit(root, scale, left));
+            fit
         }
-        on
-    };
-    let mut drawn: HashMap<roxmltree::NodeId, u64> = HashMap::new();
-    let mut visiting: HashSet<roxmltree::NodeId> = HashSet::new();
-    let mut stack = vec![(root.id(), false)];
-    while let Some((id, ready)) = stack.pop() {
-        if drawn.contains_key(&id) {
-            continue;
+        usvg::Node::Path(path) => {
+            let fill = path.fill().map(|fill| fill.paint());
+            let stroke = path.stroke().map(|stroke| stroke.paint());
+            fill.into_iter().chain(stroke).all(|paint| {
+                let usvg::Paint::Pattern(pattern) = paint else {
+                    return true;
+                };
+                let (sx, sy) = scale.pre_concat(pattern.transform()).get_scale();
+                let rect = pattern.rect();
+                let (w, h) = ((rect.width() * sx).round(), (rect.height() * sy).round());
+                match left.checked_sub((w as u64).saturating_mul(h as u64)) {
+                    Some(left) => patterns_fit(pattern.root(), Transform::from_scale(sx, sy), left),
+                    None => false,
+                }
+            })
         }
-        let node = document.get_node(id).ok_or(PictureError::NotAPicture)?;
-        if ready {
-            // Anything still being worked out is a loop back to it: nothing.
-            let total = depends(node)
-                .iter()
-                .map(|d| drawn.get(d).copied().unwrap_or(0))
-                .fold(1u64, u64::saturating_add)
-                .min(MOST_DRAWN + 1);
-            drawn.insert(id, total);
-            visiting.remove(&id);
-            continue;
-        }
-        if !visiting.insert(id) {
-            continue;
-        }
-        stack.push((id, true));
-        for dependency in depends(node) {
-            if !drawn.contains_key(&dependency) && !visiting.contains(&dependency) {
-                stack.push((dependency, false));
-            }
-        }
-    }
-    if drawn.get(&root.id()).copied().unwrap_or(0) > MOST_DRAWN {
-        return Err(PictureError::TooLarge);
-    }
-    Ok(())
+        _ => true,
+    })
 }
 
 /// A PNG, JPEG, GIF, or WebP, decoded by resvg's own decoders: as an SVG
@@ -577,7 +566,7 @@ fn dib(
     } else {
         0
     };
-    let palette_at = header + masks;
+    let palette_at = header.checked_add(masks).ok_or(NotAPicture)?;
     let palette_len: usize = if bits <= 8 {
         let most_colors = 1u32 << bits;
         let colors = if colors_used == 0 || colors_used > most_colors {
@@ -589,10 +578,9 @@ fn dib(
     } else {
         0
     };
-    let palette = bytes
-        .get(palette_at..palette_at + palette_len * 4)
-        .ok_or(NotAPicture)?;
-    let pixels_at = pixels.unwrap_or(palette_at + palette_len * 4);
+    let palette_end = palette_at.checked_add(palette_len * 4).ok_or(NotAPicture)?;
+    let palette = bytes.get(palette_at..palette_end).ok_or(NotAPicture)?;
+    let pixels_at = pixels.unwrap_or(palette_end);
     let (w, h) = (w as usize, h as usize);
     let stride = (w * bits as usize).div_ceil(32) * 4;
     let mask_stride = w.div_ceil(32) * 4;
