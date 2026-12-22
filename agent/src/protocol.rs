@@ -1,9 +1,9 @@
 //! What the agent says to the browser extension: upstream's native-messaging
 //! protocol for biometric unlock (as upstream's desktop app speaks it in
 //! `apps/desktop/src/services/biometric-message-handler.service.ts`), plus our
-//! two enrollment commands. Pure logic: the OS prompts and key storage are
-//! behind [`Biometrics`], so every rule here is tested without them. See
-//! DESIGN.md, "Biometric unlock".
+//! hybrid setup and enrollment commands. The OS prompts and key storage
+//! are behind [`Biometrics`], so every rule here is tested without them.
+//! See DESIGN.md, "Biometric unlock".
 
 use std::{
     collections::HashMap,
@@ -115,8 +115,8 @@ pub struct Connection<'a> {
     biometrics: &'a dyn Biometrics,
     gate: &'a PromptGate,
     context: Context,
-    /// Session keys by the extension's `appId`.
-    sessions: HashMap<String, SessionKey>,
+    /// The setup user and key for each appId.
+    sessions: HashMap<String, (String, SessionKey)>,
     now_ms: Box<dyn Fn() -> i64 + Send + 'a>,
     /// What the tray says about items expiring, which the app tells it.
     reminders: Option<&'a Reminders>,
@@ -166,7 +166,7 @@ impl<'a> Connection<'a> {
             return self.setup_encryption(app_id, message);
         }
         let encrypted = message.get("encryptedString")?.as_str()?;
-        let Some(session) = self.sessions.get(&app_id) else {
+        let Some((setup_user, session)) = self.sessions.get(&app_id) else {
             return Some(invalidate(&app_id));
         };
         // Messages can carry the user key: every copy here is overwritten
@@ -181,12 +181,12 @@ impl<'a> Connection<'a> {
         }
         let message_id = inner.get("messageId")?.as_i64()?;
         let command = inner.get("command")?.as_str()?.to_owned();
-        let user_id = inner
-            .get("userId")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        let reply = self.command(&command, &user_id, &inner);
+        if inner["userId"].as_str() != Some(setup_user.as_str()) {
+            forget_key(&mut inner);
+            self.sessions.remove(&app_id);
+            return Some(invalidate(&app_id));
+        }
+        let reply = self.command(&command, setup_user, &inner);
         forget_key(&mut inner);
         let mut reply = reply?;
         reply.insert("command".into(), json!(command));
@@ -194,7 +194,6 @@ impl<'a> Connection<'a> {
         // Stamped as it's sent: a prompt can take most of the extension's
         // 60 seconds, and it drops replies more than 10 seconds old.
         reply.insert("timestamp".into(), json!((self.now_ms)()));
-        let session = self.sessions.get(&app_id)?;
         let mut reply = Value::Object(reply);
         let plain = Zeroizing::new(reply.to_string());
         forget_key(&mut reply);
@@ -220,19 +219,24 @@ impl<'a> Connection<'a> {
         if !self.fresh(message) {
             return None;
         }
+        let user_id = message
+            .get("userId")?
+            .as_str()
+            .filter(|id| !id.is_empty())?;
         let public_key = STANDARD.decode(message.get("publicKey")?.as_str()?).ok()?;
         let session = SessionKey::generate();
-        let shared_secret = session.wrap_for(&public_key).ok()?;
+        let shared_secret = session.wrap_for(&public_key, user_id).ok()?;
         // Any user may set up a channel: enrolling needs one, and nothing is
         // returned without a prompt. (Upstream answers `wrongUserId` for an
         // account its desktop app doesn't have; the agent has none.)
-        self.sessions.insert(app_id.clone(), session);
+        self.sessions
+            .insert(app_id.clone(), (user_id.to_owned(), session));
         Some(
             json!({
                 "appId": app_id,
                 "command": "setupEncryption",
                 "messageId": -1,
-                "sharedSecret": STANDARD.encode(shared_secret),
+                "sharedSecret": shared_secret,
             })
             .to_string(),
         )
@@ -379,10 +383,7 @@ fn enc_string_object(enc_string: &str) -> Value {
 mod tests {
     use std::sync::Mutex as StdMutex;
 
-    use rsa::{
-        pkcs8::{DecodePrivateKey, EncodePublicKey},
-        Oaep, RsaPrivateKey,
-    };
+    use crate::hybrid::{HybridKey, Purpose};
 
     use super::*;
 
@@ -455,36 +456,24 @@ mod tests {
 
     /// The extension's side, as nativeMessaging.background.ts does it.
     struct Extension {
-        private_key: RsaPrivateKey,
+        private_key: HybridKey,
         session: Option<SessionKey>,
     }
 
     impl Extension {
         fn new() -> Self {
-            // The fixed test key from the vectors: generating one per test is slow.
-            let vectors: Value =
-                serde_json::from_str(include_str!("../tests/vectors/native-messaging.json"))
-                    .unwrap();
-            let der = STANDARD
-                .decode(vectors["rsa"]["privateKeyPkcs8"].as_str().unwrap())
-                .unwrap();
             Self {
-                private_key: RsaPrivateKey::from_pkcs8_der(&der).unwrap(),
+                private_key: HybridKey::generate(),
                 session: None,
             }
         }
 
         fn setup(&mut self, connection: &mut Connection, timestamp: i64) -> Option<Value> {
-            let public_key = self
-                .private_key
-                .to_public_key()
-                .to_public_key_der()
-                .unwrap();
             let frame = json!({
                 "appId": "app-1",
                 "message": {
                     "command": "setupEncryption",
-                    "publicKey": STANDARD.encode(public_key.as_bytes()),
+                    "publicKey": self.private_key.public_key_base64(),
                     "userId": USER,
                     "messageId": 0,
                     "timestamp": timestamp,
@@ -494,14 +483,12 @@ mod tests {
                 serde_json::from_str(&connection.handle(&frame.to_string())?).unwrap();
             assert_eq!(reply["command"], "setupEncryption");
             assert_eq!(reply["appId"], "app-1");
-            let wrapped = STANDARD
-                .decode(reply["sharedSecret"].as_str().unwrap())
-                .unwrap();
+            let wrapped = reply["sharedSecret"].as_str().unwrap();
             let key = self
                 .private_key
-                .decrypt(Oaep::new::<sha1::Sha1>(), &wrapped)
+                .open(wrapped, Purpose::AgentSession, &[USER])
                 .unwrap();
-            self.session = Some(SessionKey::from_test_bytes(&key));
+            self.session = Some(SessionKey::from_test_bytes(&key[..]));
             Some(reply)
         }
 
@@ -538,6 +525,68 @@ mod tests {
 
     fn user_key() -> Vec<u8> {
         (0u8..64).collect()
+    }
+
+    #[test]
+    fn refuses_rsa_or_a_missing_user_without_installing_a_session() {
+        let fake = Fake::new(&[]);
+        let gate = PromptGate::default();
+        let mut connection = Connection::new(&fake, &gate, context()).with_clock(|| NOW);
+        let old: Value =
+            serde_json::from_str(include_str!("../tests/vectors/native-messaging.json")).unwrap();
+        let v: Value =
+            serde_json::from_str(include_str!("../tests/vectors/native-messaging-v2.json"))
+                .unwrap();
+        let mut rsa = v["setup"].clone();
+        rsa["publicKey"] = json!(old["rsa"]["publicKeySpki"].as_str().unwrap());
+        let mut missing = v["setup"].clone();
+        missing.as_object_mut().unwrap().remove("userId");
+        let mut empty = v["setup"].clone();
+        empty["userId"] = json!("");
+        for setup in [rsa, missing, empty] {
+            let frame = json!({ "appId": "app-1", "message": setup });
+            assert!(connection.handle(&frame.to_string()).is_none());
+            assert!(connection.sessions.is_empty());
+        }
+        // The same frame with the vector's hybrid key and user succeeds.
+        let frame = json!({ "appId": "app-1", "message": v["setup"] });
+        let reply: Value =
+            serde_json::from_str(&connection.handle(&frame.to_string()).unwrap()).unwrap();
+        let seed = STANDARD.decode(v["seed"].as_str().unwrap()).unwrap();
+        let caller = HybridKey::from_seed(&seed.try_into().unwrap()).unwrap();
+        let opened = caller
+            .open(
+                reply["sharedSecret"].as_str().unwrap(),
+                Purpose::AgentSession,
+                &[USER],
+            )
+            .unwrap();
+        let probe = SessionKey::from_test_bytes(&opened[..]).encrypt("test");
+        assert_eq!(
+            connection.sessions["app-1"].1.decrypt(&probe).unwrap(),
+            "test"
+        );
+    }
+
+    #[test]
+    fn a_command_for_another_user_ends_the_session() {
+        let fake = Fake::new(&[]);
+        let gate = PromptGate::default();
+        let mut connection = Connection::new(&fake, &gate, context()).with_clock(|| NOW);
+        let mut extension = Extension::new();
+        extension.setup(&mut connection, NOW).unwrap();
+        let message = json!({
+            "command": "authenticateWithBiometrics", "messageId": 1,
+            "userId": "other", "timestamp": NOW,
+        });
+        let encrypted = extension.session.unwrap().encrypt(&message.to_string());
+        let frame = json!({"appId": "app-1", "message": enc_string_object(&encrypted)});
+        assert_eq!(
+            connection.handle(&frame.to_string()),
+            Some(invalidate("app-1"))
+        );
+        assert!(connection.sessions.is_empty());
+        assert!(fake.reasons.lock().unwrap().is_empty());
     }
 
     #[test]

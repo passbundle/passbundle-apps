@@ -12,8 +12,9 @@ use passbundle_ipc::{read_frame, write_frame, ClientStream};
 use serde_json::{json, Value};
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::crypto::{EncString, PrivateKey, SymmetricKey};
+use crate::crypto::{EncString, SymmetricKey};
 use crate::error::{Error, Result};
+use crate::hybrid::{HybridKey, Purpose};
 
 /// What the agent says about unlocking an account this way.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +50,10 @@ fn forget_key(message: &mut Value) {
     if let Some(Value::String(key)) = message.get_mut("userKeyB64") {
         key.zeroize();
     }
+}
+
+fn open_session(key: &HybridKey, wrapped: &str, user_id: &str) -> Result<SymmetricKey> {
+    key.open_key(wrapped, Purpose::AgentSession, &[user_id])
 }
 
 pub struct Agent {
@@ -89,6 +94,9 @@ impl Agent {
     /// Connects to the agent at `address`, which must be the program at
     /// `expected`, and sets up the encrypted channel for `user_id`.
     pub fn connect(address: &Path, expected: &Path, user_id: &str) -> Result<Agent> {
+        if user_id.is_empty() {
+            return Err(Error::Refused("the agent needs a user id"));
+        }
         let mut stream = passbundle_ipc::connect(address).map_err(|_| Error::NoAgent)?;
         if !passbundle_ipc::reached(&stream, expected) {
             return Err(Error::Refused(
@@ -98,14 +106,14 @@ impl Agent {
         let hello = json!({ "keykeeper.host": { "browser": CALLER } });
         write_frame(&mut stream, hello.to_string().as_bytes()).map_err(lost)?;
 
-        // The key exchange: a new RSA key; the agent's 64-byte session key comes back wrapped with it.
-        let key = PrivateKey::generate()?;
+        // A fresh recipient for this connection only.
+        let key = HybridKey::generate();
         let app_id = uuid::Uuid::new_v4().to_string();
         let setup = json!({
             "appId": app_id,
             "message": {
                 "command": "setupEncryption",
-                "publicKey": STANDARD.encode(key.public_key_der()),
+                "publicKey": key.public_key_base64(),
                 "userId": user_id,
                 "timestamp": now_ms(),
             },
@@ -123,13 +131,7 @@ impl Agent {
             let wrapped = reply["sharedSecret"]
                 .as_str()
                 .ok_or(Error::Damaged("the agent's session key"))?;
-            let data = STANDARD
-                .decode(wrapped)
-                .map_err(|_| Error::Damaged("the agent's session key"))?;
-            break SymmetricKey::from_bytes(&key.decrypt(&EncString::Rsa {
-                sha256: false,
-                data,
-            })?)?;
+            break open_session(&key, wrapped, user_id)?;
         };
         Ok(Agent {
             stream,
@@ -264,17 +266,32 @@ impl Agent {
 mod tests {
     use super::*;
 
-    /// The protocol's vectors (agent/tests/vectors/native-messaging.json),
-    /// which upstream's own crypto also checks: the core's half of the channel
-    /// makes and opens exactly what the agent and the extension do.
+    /// The fixed agent reply and type 2 messages also checked by Go.
     #[test]
     fn speaks_the_channel_as_the_vectors_say() {
         let v: Value = serde_json::from_str(include_str!(
-            "../../agent/tests/vectors/native-messaging.json"
+            "../../agent/tests/vectors/native-messaging-v2.json"
         ))
         .unwrap();
         let b64 = |v: &Value| STANDARD.decode(v.as_str().unwrap()).unwrap();
-        let session = SymmetricKey::from_bytes(&b64(&v["sessionKey"])).unwrap();
+        let key = HybridKey::from_seed(&b64(&v["seed"]).try_into().unwrap()).unwrap();
+        assert_eq!(key.public_key_base64(), v["setup"]["publicKey"]);
+        let user = v["setup"]["userId"].as_str().unwrap();
+        let wrapped = v["sharedSecret"].as_str().unwrap();
+        let session = open_session(&key, wrapped, user).unwrap();
+        assert_eq!(session.to_bytes()[..], b64(&v["sessionKey"]));
+        assert!(open_session(&key, wrapped, "another user").is_err());
+        assert!(open_session(&HybridKey::generate(), wrapped, user).is_err());
+        let old: Value = serde_json::from_str(include_str!(
+            "../../agent/tests/vectors/native-messaging.json"
+        ))
+        .unwrap();
+        assert!(open_session(
+            &key,
+            old["rsa"]["wrappedSessionKey"].as_str().unwrap(),
+            user
+        )
+        .is_err());
         for m in v["messages"].as_array().unwrap() {
             let enc = m["encString"].as_str().unwrap();
             assert_eq!(
@@ -292,14 +309,5 @@ mod tests {
                 enc
             );
         }
-        let private = PrivateKey::from_pkcs8_der(&b64(&v["rsa"]["privateKeyPkcs8"])).unwrap();
-        assert_eq!(private.public_key_der(), b64(&v["rsa"]["publicKeySpki"]));
-        let unwrapped = private
-            .decrypt(&EncString::Rsa {
-                sha256: false,
-                data: b64(&v["rsa"]["wrappedSessionKey"]),
-            })
-            .unwrap();
-        assert_eq!(*unwrapped, b64(&v["sessionKey"]));
     }
 }

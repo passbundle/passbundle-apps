@@ -23,6 +23,7 @@ pub mod brand {
 pub mod biometrics;
 pub mod channel;
 pub mod config;
+pub mod hybrid;
 pub mod instance;
 pub mod ipc;
 pub mod machine;

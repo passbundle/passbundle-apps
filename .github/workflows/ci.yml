@@ -75,7 +75,11 @@ jobs:
       - name: No Bitwarden crates
         run: ../tools/check-no-bitwarden-crates.sh
       - name: Formatting
-        run: cargo fmt --check
+        # The hybrid wrap the agent shares is included, not a module, so
+        # cargo fmt doesn't reach it.
+        run: |
+          cargo fmt --check
+          rustfmt --check --edition 2021 src/hybrid/hpke.rs
       - name: Lints
         run: |
           cargo clippy --locked --all-targets -- -D warnings
