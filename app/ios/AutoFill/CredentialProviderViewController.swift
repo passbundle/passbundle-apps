@@ -355,6 +355,11 @@ final class Provider: ObservableObject {
   /// Where the core's slow calls run (the KDF, or one that waits on the
   /// network). The tests hold it back, to end a request with one waiting.
   var queue = DispatchQueue.global(qos: .userInitiated)
+  /// The ask for what's waiting after an unlock (`pb_recovery_waiting_now`):
+  /// the tests stand in for a slow server here.
+  var askWaiting: (String) -> [String: Any]? = { account in
+    Shared.answer(pb_recovery_waiting_now(account)) as? [String: Any]
+  }
 
   private let requests = Requests.core
   /// This request's number, from `start` until it ends (`Requests`).
@@ -509,16 +514,19 @@ final class Provider: ObservableObject {
     }
     verified.insert(account)
     show()
-    // Then the server, asked as one of this request's core calls: once the
-    // request has ended (a suggestion filled in `show()`, or Cancel), it
-    // isn't asked, and ending one waits for it (`Requests`), so it never
-    // reaches a core that's closed. The logins don't wait for it: the line
-    // comes when it answers, and the core gives the server a few seconds at
-    // most, without holding itself meanwhile.
+    // Then the server, off the main queue and outside the request's lock
+    // (`Requests`), so nothing on the main queue waits for it: ending the
+    // request (a fill, Cancel, the next request) goes on at once. It isn't
+    // asked once the request has ended (a suggestion filled in `show()`),
+    // and an answer that comes after is dropped. A late ask is harmless: the
+    // core never opens accounts for it, refuses it once they're closed, and
+    // beside the app keeps nothing of it. The logins don't wait for it: the
+    // line comes when it answers, within the core's few seconds.
     guard let request else { return }
+    let ask = askWaiting
     queue.async { [weak self, requests] in
-      let now =
-        requests.run(for: request) { Shared.answer(pb_recovery_waiting_now(account)) as? [String: Any] } ?? nil
+      guard requests.has(request) else { return }
+      let now = ask(account)
       DispatchQueue.main.async {
         guard requests.has(request), now?["ok"] as? Bool == true, (now?["waiting"] as? Int ?? 0) > 0 else { return }
         self?.recoveryWaiting = true
@@ -909,13 +917,15 @@ final class Provider: ObservableObject {
   }
 
   /// Ends the extension with its answer, or without one (Cancel), once:
-  /// every account locks first. A core call that comes back after Cancel, or
-  /// after another answer, does nothing more, and one still waiting isn't
-  /// made (`work`).
+  /// iOS gets the answer first, so a fill never waits on closing, then every
+  /// account locks and the core lets them go, in the same turn of the main
+  /// queue. A core call that comes back after Cancel, or after another
+  /// answer, does nothing more, and one still waiting isn't made (`work`).
   func finish(_ answer: Answer) {
     guard !finished else { return }
-    close()
+    finished = true
     onFinish(answer)
+    close()
   }
 
   /// Ends this request: every account locks, and the core lets them go.

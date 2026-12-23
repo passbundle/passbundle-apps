@@ -786,4 +786,47 @@ final class AutoFillTests: XCTestCase {
     let after = Shared.answer(pb_fillable("backup.example.test")) as? [String: Any]
     XCTAssertEqual(after?["locked"] as? Bool, true)
   }
+
+  /// The ask after an unlock for what's waiting (`pb_recovery_waiting_now`)
+  /// waits on the server off the main queue and outside the request's lock
+  /// (the recheck's RA3-1): with the server slow, Cancel ends the request at
+  /// once, iOS gets its answer, every account locks, and the answer that
+  /// comes after is dropped.
+  func testEndingARequestDoesNotWaitForTheServersAnswer() throws {
+    final class Asked: @unchecked Sendable {
+      var accounts: [String] = []
+    }
+    let provider = Provider()
+    let asked = Asked()
+    let asking = DispatchSemaphore(value: 0)
+    let answer = DispatchSemaphore(value: 0)
+    provider.askWaiting = { account in
+      asked.accounts.append(account)
+      asking.signal()
+      // A slow server: it answers when the test lets it, or after 5 seconds.
+      _ = answer.wait(timeout: .now() + 5)
+      return ["ok": true, "waiting": 1, "asked": true]
+    }
+    var answers = 0
+    provider.onFinish = { _ in answers += 1 }
+    try show(provider)
+    provider.start(domains: ["backup.example.test"], picked: nil)
+    wait("asked to unlock") { isLocked(provider) }
+    provider.unlock(password: Self.password)
+    wait("listed the logins") { isLogins(provider) }
+    XCTAssertTrue(asking.wait(timeout: .now() + 30) == .success, "Never asked the server")
+    XCTAssertEqual(asked.accounts.count, 1)
+
+    let started = Date()
+    provider.finish(.refused(.userCanceled))
+    let took = Date().timeIntervalSince(started)
+    XCTAssertLessThan(took, 1, "Ending the request waited \(took) s for the server")
+    XCTAssertEqual(answers, 1)
+
+    // The answer comes after: nothing more happens.
+    answer.signal()
+    RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+    XCTAssertFalse(provider.recoveryWaiting)
+    XCTAssertEqual(answers, 1)
+  }
 }
