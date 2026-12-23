@@ -27,7 +27,8 @@ use crate::new_device;
 use crate::secrets::{Secret, SecretStore};
 use crate::security_key::{KeyAnswer, SecurityKeyRequest};
 use crate::server::{
-    Device, Download, Next, PendingSignIn, Server, Session, SignIn, SsoSignedIn, TwoFactor,
+    Device, Download, Next, PendingSignIn, Refreshed, Server, Session, SignIn, SsoSignedIn,
+    TwoFactor,
 };
 use crate::sso;
 use crate::store::{Settings, Store};
@@ -2389,6 +2390,82 @@ impl App {
         Ok(call.with_its_me(self.recovery_its_me()))
     }
 
+    /// `push_call` without the network: what reaching the server takes,
+    /// taken under the core's lock, so that a session that needs refreshing
+    /// is refreshed without it (`PushPrep::call`), and what that gave is
+    /// handed back under the lock again (`push_refreshed`), only to the same
+    /// session. The waiting list's asks use it (ffi.rs): every other call,
+    /// autofill's fill and list among them, goes on meanwhile.
+    pub fn push_prep(&self) -> Result<PushPrep> {
+        let settings = self.settings.as_ref().ok_or(Error::SignedOut)?;
+        let server = self.server.as_ref().ok_or(Error::SignedOut)?.clone();
+        let token = match &self.session {
+            Some(session) if session.expires_at > crate::server::now() + 60 => {
+                PrepToken::Ready(session.access_token.clone())
+            }
+            Some(session) => PrepToken::Session {
+                refresh: session.refresh_token.clone(),
+                grant: self.grant,
+            },
+            None => {
+                if !self.secrets.keeps_refresh_tokens() || !self.store.has_sync() {
+                    return Err(Error::SignedOut);
+                }
+                let refresh = self
+                    .secrets
+                    .get(&settings.server, &settings.email)
+                    .ok_or(Error::SignedOut)?;
+                PrepToken::Kept { refresh }
+            }
+        };
+        Ok(PushPrep {
+            server,
+            email: settings.email.clone(),
+            its_me: self.recovery_its_me(),
+            token,
+        })
+    }
+
+    /// What `PushPrep::call` refreshed, handed back under the lock: the
+    /// open session takes the new access token (and a refresh token the
+    /// server renewed) only if it's still the same session of the same open
+    /// vault (no lock since, the refresh token the one that was used);
+    /// locked, a renewed refresh token is kept as `push_call` keeps it.
+    pub fn push_refreshed(&mut self, prep: &PushPrep, refreshed: &Refreshed) {
+        match &prep.token {
+            PrepToken::Ready(_) => {}
+            PrepToken::Session { refresh, grant } => {
+                if *grant != self.grant {
+                    return;
+                }
+                let Some(session) = self.session.as_mut() else {
+                    return;
+                };
+                if session.refresh_token.as_str() != refresh.as_str() {
+                    return;
+                }
+                session.access_token = refreshed.access_token.clone();
+                session.expires_at = refreshed.expires_at;
+                if let Some(renewed) = &refreshed.refresh_token {
+                    session.refresh_token = renewed.clone();
+                }
+            }
+            PrepToken::Kept { refresh } => {
+                let Some(settings) = &self.settings else {
+                    return;
+                };
+                if let Some(renewed) = refreshed
+                    .refresh_token
+                    .as_ref()
+                    .filter(|r| r.as_str() != refresh.as_str())
+                {
+                    self.secrets
+                        .keep(&settings.server, &settings.email, renewed);
+                }
+            }
+        }
+    }
+
     /// Keeps what the server listed (`SignInRequestsCall::fetch`), for the
     /// account it was asked for, if its vault is still the one open.
     pub fn keep_sign_in_requests(
@@ -3687,6 +3764,53 @@ pub(crate) fn item_value(
 /// credentials in the vault (WebAuthn's InvalidStateError).
 pub const ALREADY_HAS_PASSKEY: &str =
     "PassBundle already has a passkey for this account on this site";
+
+/// What asking the server about an account needs, taken from the app under
+/// the core's lock (`App::push_prep`) and used without it.
+pub struct PushPrep {
+    server: Server,
+    email: String,
+    its_me: Vec<String>,
+    token: PrepToken,
+}
+
+/// The access token to ask with, or the refresh token to get one with.
+enum PrepToken {
+    /// The open session's, good for a minute more.
+    Ready(Zeroizing<String>),
+    /// The open session's refresh token: its access token ends within a
+    /// minute (an unlock's session has none yet). `grant` is the app's
+    /// count of locks when it was taken, so what it refreshed goes back
+    /// only to that same open vault.
+    Session {
+        refresh: Zeroizing<String>,
+        grant: u64,
+    },
+    /// Locked: the refresh token kept beside the vault.
+    Kept { refresh: Zeroizing<String> },
+}
+
+impl PushPrep {
+    /// The call, refreshing the session first where it needs it: never with
+    /// the core held. `within` gives each request up after that long (the
+    /// usual limits without it). What a refresh gave goes back with it, for
+    /// `App::push_refreshed`.
+    pub fn call(
+        &self,
+        within: Option<std::time::Duration>,
+    ) -> Result<(crate::push::PushCall, Option<Refreshed>)> {
+        let (access, refreshed) = match &self.token {
+            PrepToken::Ready(access) => (access.clone(), None),
+            PrepToken::Session { refresh, .. } | PrepToken::Kept { refresh } => {
+                let refreshed = self.server.refreshed(refresh, within)?;
+                (refreshed.access_token.clone(), Some(refreshed))
+            }
+        };
+        let call = crate::push::PushCall::new(self.server.clone(), access, self.email.clone())
+            .with_its_me(self.its_me.clone());
+        Ok((call, refreshed))
+    }
+}
 
 /// Asking the server for sign-in requests without holding the app
 /// (`App::sign_in_requests_call`).

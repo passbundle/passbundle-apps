@@ -39,8 +39,11 @@ const _email = 'ana.lopez@example.test';
 const _new = 'Seven mallards fly west past 25 yellow boats!';
 const _totp = '123456';
 const _base = '/api/keykeeper/recovery';
-const _strictRefused =
-    'This account is set to Strict, so this way back is off.';
+
+/// The server's refusal of a new recovery code under Strict
+/// (passbundle-server, keykeeper_recovery.rs, `NO_CODE_UNDER_STRICT`).
+const _noCodeUnderStrict =
+    'This account is set to Strict, so it has no recovery code.';
 const _turning = '0b9e6a1c-7d4f-4e2a-9c3b-5a6f7e8d9c0b';
 const _passkeyTurning = '1c0f7b2d-8e5a-4f3b-8d4c-6b7a8f9e0d1c';
 const _prove =
@@ -260,6 +263,19 @@ class _Server {
       r'^/api/keykeeper/recovery/requests/([^/]+)/cancel$',
     ).firstMatch(path);
     if (canceling != null && method == 'POST') return cancel(canceling[1]!);
+    // "This wasn't me" for a recovery another device finished.
+    if (method == 'POST' &&
+        RegExp(r'^/api/keykeeper/recovered/[^/]+/not-me$').hasMatch(path)) {
+      return (
+        200,
+        {
+          'signedOut': 'Firefox on Windows',
+          'mustChangePassword': false,
+          'newPasswordSet': false,
+          'object': 'keykeeperNotMe',
+        },
+      );
+    }
     switch ((method, path)) {
       case ('GET', '/api/config'):
         return (200, {'version': '2026.6.0'});
@@ -285,7 +301,7 @@ class _Server {
           );
         }
         if (codeSave == 'gateway') return (504, null);
-        if (codeSave == 'strict') return refuse(_strictRefused);
+        if (codeSave == 'strict') return refuse(_noCodeUnderStrict);
         code = {'createdAt': _iso(DateTime.now())};
         requests.removeWhere((r) => r['kind'] == 'code');
         return (200, settings);
@@ -940,7 +956,7 @@ void main() {
     (
       'strict',
       'refused for Strict says neither works',
-      '$_strictRefused $neitherCodeWorks',
+      '$_noCodeUnderStrict $neitherCodeWorks',
     ),
   ]) {
     testWidgets('a new sheet the server $what', (t) async {
@@ -1678,6 +1694,9 @@ void main() {
           ),
           ended('e2', 'finished', day: 18),
           ended('e3', 'wrong-second-step', day: 17),
+          // Not recoveries: no This wasn't me (the recheck's RA2-4).
+          ended('e4', 'finished', day: 15, kind: 'strict-off'),
+          ended('e5', 'finished', day: 14, kind: 'passkey-only-off'),
         ]),
       );
       await _page(t);
@@ -1729,13 +1748,21 @@ void main() {
         find.descendant(of: group, matching: find.text("This wasn't me")),
         findsOneWidget,
       );
-      expect(
-        find.descendant(
-          of: item('e1', 'canceled'),
-          matching: find.byType(TextButton),
-        ),
-        findsNothing,
-      );
+      for (final (id, what) in [
+        ('e1', 'canceled'),
+        ('e4', 'finished'),
+        ('e5', 'finished'),
+      ]) {
+        await _scrolledTo(t, item(id, what));
+        expect(
+          find.descendant(
+            of: item(id, what),
+            matching: find.byType(TextButton),
+          ),
+          findsNothing,
+          reason: id,
+        );
+      }
       await _tap(
         t,
         find.descendant(
@@ -1764,6 +1791,22 @@ void main() {
         ),
         findsOneWidget,
       );
+      // Answered here: the vault's line for it is marked shown, so it
+      // doesn't ask again (the recheck's RA2-4).
+      await _tap(t, find.byKey(const ValueKey('not-me-confirm')));
+      await pumpUntil(t, find.byKey(const ValueKey('not-me-done')));
+      await _tap(
+        t,
+        find.descendant(
+          of: find.byKey(const ValueKey('not-me-done')),
+          matching: find.text('Close'),
+        ),
+      );
+      final listed = await t.runAsync(() => Core.recoveryWaiting(Core.account));
+      final e2 = (listed!.body['recent'] as List).cast<Map>().firstWhere(
+        (r) => r['id'] == 'e2',
+      );
+      expect(e2['shown'], isTrue);
     },
   );
 

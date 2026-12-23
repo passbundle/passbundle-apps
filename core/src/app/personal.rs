@@ -413,12 +413,29 @@ impl App {
             r["thisDevice"] = mine.into();
         }
         v["emailStoppedShown"] = noticed.email_stopped.into();
-        if noticed != before {
+        // Only the app keeps what this device noticed: beside it (iOS's
+        // AutoFill extension) the list is read and nothing is written, so
+        // an "It's me" the app writes at the same moment is never lost.
+        if noticed != before && !self.beside {
             // A folder that can't be written leaves the answer as it is:
             // the next one tries again.
             let _ = self.keep_noticed(&noticed);
         }
         Ok(v)
+    }
+
+    /// How many requests to get into the account a waiting list just read
+    /// (`recovery_waiting_read`) has that aren't this device's own, less
+    /// those answered "It's me" here: `{waiting}`, a number only, from the
+    /// answer itself, as beside the app nothing of it is kept.
+    pub fn recovery_waiting_count(&self, list: &Value) -> Value {
+        let waiting = list["data"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|r| r["thisDevice"] != true && r["itsMe"] != true)
+            .count();
+        json!({ "waiting": waiting })
     }
 
     fn noticed(&self) -> Noticed {
@@ -946,6 +963,11 @@ impl App {
     }
 }
 
+/// The server's refusal of a new recovery code in Settings while the account
+/// is set to Strict (passbundle-server, `NO_CODE_UNDER_STRICT`): the finish
+/// says Strict in other words (`getting_back::STRICT`).
+pub const STRICT_NO_CODE: &str = "This account is set to Strict, so it has no recovery code.";
+
 /// What a refusal after a new sheet was shown means for the sheets (the
 /// web build's review, RW-R1; the apps' review, RA-R1 and RA-R2):
 /// `unknown` when no answer came from the server itself (nothing came back,
@@ -959,7 +981,11 @@ pub fn sheet_failure(error: &Error) -> &'static str {
         Error::Status(status) if *status >= 500 || *status == 408 => "unknown",
         Error::Malformed(_) => "unknown",
         e if e.offline() => "unknown",
-        Error::Recovery(words) if words == crate::getting_back::STRICT => "codeGone",
+        Error::Recovery(words)
+            if words == crate::getting_back::STRICT || words == STRICT_NO_CODE =>
+        {
+            "codeGone"
+        }
         _ => "notSaved",
     }
 }

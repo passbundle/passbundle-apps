@@ -42,7 +42,7 @@ import 'core.dart';
 import 'getting_back.dart'
     show neitherCodeWorks, newSheetNotSaved, recoveryDate, waitEnds;
 import 'recovery_notices.dart'
-    show NoticeAccount, RecoveryLine, answerNotMe, lineWords;
+    show NoticeAccount, RecoveryLine, answerNotMe, lineWords, recoveryNotices;
 import 'recovery_sheet.dart';
 import 'secret_copy.dart';
 import 'sign_in_history.dart';
@@ -970,8 +970,12 @@ class _GettingBackInPageState extends State<GettingBackInPage> {
 
   Widget recentItem(RecoveryLine l) {
     const recoveries = {'code', 'second-step', 'pin-reset', 'helper'};
-    final finished = l.what == 'finished' && l.item['thisDevice'] != true;
-    final recovered = finished && recoveries.contains(l.item['kind']);
+    // This wasn't me only for a recovery another device finished: never
+    // for Strict, or only a passkey, turning off (the recheck's RA2-4).
+    final recovered =
+        l.what == 'finished' &&
+        l.item['thisDevice'] != true &&
+        recoveries.contains(l.item['kind']);
     final answers = recovered && l.item['mayAnswer'] != false;
     final small = TextButton.styleFrom(
       visualDensity: VisualDensity.compact,
@@ -983,23 +987,10 @@ class _GettingBackInPageState extends State<GettingBackInPage> {
       subtitle: Wrap(
         spacing: 4,
         children: [
-          if (finished)
+          if (recovered)
             TextButton(
               style: small,
-              onPressed: working
-                  ? null
-                  : () async {
-                      if (!recovered) {
-                        await openSignInHistory(context, account: account);
-                      } else if (await answerNotMe(
-                            context,
-                            noticeAccount,
-                            l.item,
-                          ) &&
-                          mounted) {
-                        await loadWaiting();
-                      }
-                    },
+              onPressed: working ? null : () => notMe(l),
               child: const Text("This wasn't me"),
             ),
           if (answers)
@@ -1019,6 +1010,17 @@ class _GettingBackInPageState extends State<GettingBackInPage> {
         ],
       ),
     );
+  }
+
+  /// This wasn't me for a recovery another device finished: once it's
+  /// answered, its line over the vault is marked shown here, as answering
+  /// it there does, so the vault doesn't ask again (the recheck's RA2-4).
+  Future<void> notMe(RecoveryLine l) async {
+    if (!await answerNotMe(context, noticeAccount, l.item)) return;
+    await Core.recoverySeen(account, l.id, 'finished');
+    await Core.recoveredNoticeSeen(account, l.id);
+    unawaited(recoveryNotices.check());
+    if (mounted) await loadWaiting();
   }
 
   List<Widget> children() {

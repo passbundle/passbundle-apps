@@ -85,6 +85,12 @@ impl PushCall {
         self.server
             .recovery_as(&self.access_token, crate::server::RecoveryRequest::Waiting)
     }
+
+    /// `recovery_waiting`, given up after `within`.
+    pub fn recovery_waiting_within(&self, within: std::time::Duration) -> Result<Value> {
+        self.server
+            .recovery_waiting_within(&self.access_token, within)
+    }
     pub(crate) fn new(server: Server, access_token: Zeroizing<String>, email: String) -> Self {
         PushCall {
             server,

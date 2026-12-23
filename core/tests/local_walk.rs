@@ -2493,3 +2493,92 @@ fn autofill_after_an_unlock_asks_what_is_waiting() {
     assert_eq!(lists, 2, "{asked:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Autofill's ask after an unlock never holds the core while it waits on the
+/// server (the recheck's RA2-1): an unlock's session has no access token
+/// yet, so the ask refreshes it first, and with the server slow, another
+/// call meanwhile (here every account's items; on Android, the list
+/// autofill hands back opens the core first, on its main thread; on the
+/// iPhone, a picked login's password) answers at once.
+#[test]
+fn another_call_does_not_wait_for_autofills_ask() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+    let v = core_vectors();
+    let email = v["account"]["salt"].as_str().unwrap().to_owned();
+    let password = v["account"]["password"].as_str().unwrap().to_owned();
+    let account = v["account"]["pbkdf2"].clone();
+    let slow = Arc::new(AtomicBool::new(false));
+    let slow_server = slow.clone();
+    let (url, _log) = stand_in::stand_in_answering(vec![], &[], move |method, path| {
+        match (method, path) {
+            ("GET", "/api/keykeeper/recovery/waiting") => Some((
+                200,
+                json!({"data": [], "recent": [],
+                    "waits": {"code": {"hours": 72, "lowered": null},
+                        "secondStep": {"hours": 168, "lowered": null}},
+                    "notice": null, "serverDate": "2026-12-23T10:41:00.000000Z",
+                    "locationSource": null}),
+            )),
+            ("POST", "/identity/accounts/prelogin") => Some((200, account["prelogin"].clone())),
+            ("POST", "/identity/connect/token") => {
+                // A slow server (a proxy waiting on it) once autofill asks.
+                if slow_server.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_secs(6));
+                }
+                Some((
+                    200,
+                    json!({
+                        "access_token": "a.b.c", "expires_in": 3600, "refresh_token": "next",
+                        "token_type": "Bearer", "Key": account["protectedUserKey"],
+                    }),
+                ))
+            }
+            _ => None,
+        }
+    });
+    let network = Recorder::start(Mode::Record);
+    let dir = folder("autofill-lock");
+    let app = c(dir.to_str().unwrap());
+    unsafe {
+        answer(pb_open(app.as_ptr(), true));
+        let (server, mail, typed) = (c(&url), c(&email), c(&password));
+        let signed_in = answer(pb_sign_in(server.as_ptr(), mail.as_ptr(), typed.as_ptr()));
+        assert_eq!(signed_in["step"], "done", "{signed_in}");
+        let id = c(signed_in["account"].as_str().unwrap());
+        // Locked, then unlocked as autofill unlocks it.
+        answer(pb_lock(id.as_ptr()));
+        let unlocked = answer(pb_unlock(id.as_ptr(), typed.as_ptr()));
+        assert_eq!(unlocked["ok"], true, "{unlocked}");
+        slow.store(true, Ordering::SeqCst);
+        let asking_for = id.clone();
+        let asking = std::thread::spawn(move || {
+            let started = Instant::now();
+            let now = answer(pb_recovery_waiting_now(asking_for.as_ptr()));
+            (now, started.elapsed())
+        });
+        std::thread::sleep(Duration::from_millis(500));
+        let started = Instant::now();
+        let query = c("");
+        let listed = answer(pb_list_all(query.as_ptr()));
+        let waited = started.elapsed();
+        let (now, asked_in) = asking.join().unwrap();
+        assert!(listed.as_array().is_some_and(|l| !l.is_empty()), "{listed}");
+        assert!(
+            waited < Duration::from_secs(2),
+            "another call waited {waited:?} for autofill's ask ({now} in {asked_in:?})"
+        );
+        // The ask itself gives up within its few seconds, counting what
+        // the app last heard.
+        assert!(asked_in < Duration::from_secs(6), "{now} in {asked_in:?}");
+        assert_eq!(now["ok"], true, "{now}");
+        // With the server back, the next ask is answered.
+        slow.store(false, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(1500));
+        let again = answer(pb_recovery_waiting_now(id.as_ptr()));
+        assert_eq!(again, json!({"ok": true, "waiting": 0, "asked": true}));
+    }
+    drop(network);
+    let _ = std::fs::remove_dir_all(&dir);
+}

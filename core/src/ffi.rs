@@ -1166,11 +1166,13 @@ pub unsafe extern "C" fn pb_biometric_remove(account: *const c_char) -> *mut c_c
 /// "unsupported" where the device has nowhere to seal one (the screens
 /// don't show the setting), or "policy" when an organization doesn't allow
 /// it. `openedWithPin` says a PIN opened the vault that's open now, when
-/// biometric unlock can't be turned on. `turnedOff` says a new master
-/// password (set here or elsewhere, a reset, or a recovery) turned this
-/// device's PIN off since the vault last said so
-/// (`pb_pin_turned_off_said`). `minCharacters` and `maxCharacters` are a
-/// PIN's length.
+/// biometric unlock can't be turned on. `turnedOff` says a change to the
+/// account turned this device's PIN off since the vault last said so
+/// (`pb_pin_turned_off_said`), and `turnedOffWhy` why, where the core knows
+/// it: "masterPassword" for a new one set from this device (a password
+/// change, a reset, or a recovery finished here), else null (found out of
+/// date at an unlock or a sync: a new master password, KDF settings, or key
+/// set elsewhere). `minCharacters` and `maxCharacters` are a PIN's length.
 ///
 /// # Safety
 /// `account` is null or a NUL-terminated UTF-8 string, valid for the call.
@@ -1192,6 +1194,7 @@ fn pin_status(app: &App) -> Value {
         "status": app.pin_status().name(),
         "openedWithPin": app.opened_with_pin(),
         "turnedOff": app.pin_turned_off(),
+        "turnedOffWhy": app.pin_turned_off_why(),
         "minCharacters": crate::pin::MIN_CHARACTERS,
         "maxCharacters": crate::pin::MAX_CHARACTERS,
     })
@@ -1980,18 +1983,31 @@ pub unsafe extern "C" fn pb_recovery_strict_off(
 pub unsafe extern "C" fn pb_recovery_waiting(account: *const c_char) -> *mut c_char {
     let account = text(account);
     out(waiting(|| {
-        let mut call = None;
-        let asked = app_value(&account, |app| match app.push_call() {
-            Ok(c) => {
-                call = Some(c);
+        let mut prep = None;
+        let asked = app_value(&account, |app| match app.push_prep() {
+            Ok(p) => {
+                prep = Some(p);
                 Value::Null
             }
             Err(e) => failed(e),
         });
-        let Some(call) = call else {
+        let Some(prep) = prep else {
             return asked;
         };
-        let fetched = call.recovery_waiting();
+        // The server, with the core let go: a session refreshed first is
+        // handed back after.
+        let fetched = match prep.call(None) {
+            Ok((call, refreshed)) => {
+                if let Some(refreshed) = &refreshed {
+                    let _ = app_value(&account, |app| {
+                        app.push_refreshed(&prep, refreshed);
+                        Value::Null
+                    });
+                }
+                call.recovery_waiting()
+            }
+            Err(e) => Err(e),
+        };
         app_value(&account, |app| {
             recovery_result(app.recovery_waiting_read(fetched))
         })
@@ -2041,13 +2057,17 @@ pub(crate) fn recovery_waiting_kept(account: &str) -> Value {
 /// at every unlock, autofill's too, the device asks first and shows the
 /// prompt; the line is "Someone is getting back into your account", with
 /// Review): asks the server what's waiting (`GET
-/// /api/keykeeper/recovery/waiting`, with the session the unlock opened, as
-/// `pb_recovery_waiting` asks it, the app held only to get the session and
-/// to read the answer), then counts as `pb_recovery_waiting_kept`: `{ok,
-/// waiting, asked}`, `asked` false when the server couldn't be asked
-/// (offline, signed out, no session on this device), when the count is what
-/// the app last heard. A number only. Waits on the network: never on a
-/// phone's main thread.
+/// /api/keykeeper/recovery/waiting`, with the session the unlock opened),
+/// then counts the requests that aren't this device's own, less those
+/// answered "It's me" here: `{ok, waiting, asked}`, a number only, `asked`
+/// false when the server couldn't be asked within 5 seconds (offline,
+/// signed out, slow, no session on this device), when the count is what the
+/// app last heard. The core is held only to take what asking needs and to
+/// read the answer: the session is refreshed without it (`PushPrep`), and
+/// given back only to the same open vault, so every other call goes on
+/// meanwhile. It never opens the core's accounts (iOS's extension may have
+/// closed them), and beside the app it keeps nothing of the answer. Waits
+/// on the network: never on a phone's main thread.
 ///
 /// # Safety
 /// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
@@ -2059,24 +2079,86 @@ pub unsafe extern "C" fn pb_recovery_waiting_now(account: *const c_char) -> *mut
 
 /// `pb_recovery_waiting_now`, for Android's autofill too (android.rs).
 pub(crate) fn recovery_waiting_now(account: &str) -> Value {
-    let mut call = None;
-    let _ = app_value(account, |app| {
-        call = app.push_call().ok();
-        Value::Null
+    // What reaching the server takes, the core held only for that, and only
+    // where its accounts are open: never opening them (after iOS's
+    // `pb_autofill_close`, nothing may open them again in the extension).
+    let prep = match open_app(account, |app| app.push_prep()) {
+        Ok(Ok(prep)) => prep,
+        Ok(Err(_)) => return counted(account, None),
+        Err(refused) => return refused,
+    };
+    // The server, with the core let go, and given up on after a few seconds
+    // in all: nothing waits on it (ending the iPhone's request waits for
+    // it), and the fill screens go on meanwhile. A session it refreshed goes
+    // back to the same open vault only.
+    let asked = catch_unwind(AssertUnwindSafe(|| -> Option<crate::Result<Value>> {
+        let by = std::time::Instant::now() + AUTOFILL_ASKS_FOR;
+        let left = || by.saturating_duration_since(std::time::Instant::now());
+        let (call, refreshed) = prep.call(Some(left())).ok()?;
+        if let Some(refreshed) = &refreshed {
+            open_app(account, |app| app.push_refreshed(&prep, refreshed)).ok()?;
+        }
+        let left = left();
+        if left.is_zero() {
+            return None;
+        }
+        Some(call.recovery_waiting_within(left))
+    }))
+    .ok()
+    .flatten();
+    counted(account, asked)
+}
+
+/// Autofill's count, read under the core again: from the answer itself
+/// (`asked`), since beside the app (the iPhone's extension) nothing of it is
+/// kept, or, with none, from what the app last heard. `{ok, waiting,
+/// asked}`.
+fn counted(account: &str, asked: Option<crate::Result<Value>>) -> Value {
+    let counted = open_app(account, |app| {
+        let read = asked.map(|fetched| app.recovery_waiting_read(fetched));
+        match read {
+            Some(Ok(list)) => {
+                let mut v = app.recovery_waiting_count(&list);
+                v["asked"] = true.into();
+                v
+            }
+            _ => {
+                let mut v = app.recovery_waiting_kept();
+                v["asked"] = false.into();
+                v
+            }
+        }
     });
-    let asked = call.is_some_and(|call| {
-        let Ok(fetched) = catch_unwind(AssertUnwindSafe(|| call.recovery_waiting())) else {
-            return false;
-        };
-        app_value(account, |app| {
-            json!(app.recovery_waiting_read(fetched).is_ok())
-        }) == json!(true)
-    });
-    let mut answer = recovery_waiting_kept(account);
-    if answer["ok"] == true {
-        answer["asked"] = asked.into();
+    match counted {
+        Ok(v) => recovery_result(Ok(v)),
+        Err(refused) => refused,
     }
-    answer
+}
+
+/// How long autofill's ask after an unlock gives the server, its session's
+/// refresh and the list together: after that, what the app last heard
+/// counts.
+const AUTOFILL_ASKS_FOR: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// `app_value`, but only where the accounts are open: it never opens them,
+/// as every other call does (`on_accounts`). Refused, as the screens read a
+/// refusal, for a local vault's id, and as signed out where the accounts
+/// aren't open or the account isn't here.
+fn open_app<T>(account: &str, call: impl FnOnce(&mut App) -> T) -> std::result::Result<T, Value> {
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut guard = APP.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(accounts) = guard.as_mut() else {
+            return Err(failed(Error::SignedOut));
+        };
+        notices(accounts);
+        if accounts.is_local(account) {
+            return Err(NotLocal::Account.refused());
+        }
+        let value = accounts.app(account).map(call);
+        notices(accounts);
+        value.ok_or_else(|| failed(Error::SignedOut))
+    }))
+    .unwrap_or_else(|_| Err(json!({ "ok": false, "error": STOPPED })))
 }
 
 /// "Cancel it" (`POST /api/keykeeper/recovery/requests/<id>/cancel`), from

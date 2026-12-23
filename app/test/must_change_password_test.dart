@@ -21,7 +21,6 @@ import 'package:passbundle/core.dart';
 import 'package:passbundle/getting_back.dart' show recoveryDate;
 import 'package:passbundle/main.dart';
 import 'package:passbundle/must_change_password.dart';
-import 'package:passbundle/vault.dart' show pinTurnedOffLine;
 
 import 'support.dart';
 
@@ -29,6 +28,15 @@ const _email = 'ana.lopez@example.test';
 const _new = 'Seven mallards fly west past 25 yellow boats!';
 const _pin = '2580';
 const _step = Duration(milliseconds: 400);
+
+// The vault's line once a PIN went, by why, and where a PIN may be set again.
+const _pinOffChanged =
+    'Unlocking with a PIN is off on this device now, because your master '
+    'password changed.';
+const _pinOffNeutral =
+    'Unlocking with a PIN is off on this device now, because your '
+    "account's sign-in changed.";
+const _pinAgain = ' You can set a new PIN in Settings.';
 
 /// A stand-in for the account's server: the sample vault's account, with
 /// "This wasn't me"'s mark in its sync as [marked] says.
@@ -488,7 +496,10 @@ void main() {
       final line = find.byKey(const ValueKey('pin-turned-off'));
       await pumpUntil(t, line);
       expect(
-        find.descendant(of: line, matching: find.text(pinTurnedOffLine)),
+        find.descendant(
+          of: line,
+          matching: find.text('$_pinOffChanged$_pinAgain'),
+        ),
         findsOneWidget,
       );
       final status = await t.runAsync(() => Core.pinStatus());
@@ -497,6 +508,100 @@ void main() {
       await pumpUntilGone(t, line, step: _step);
       final after = await t.runAsync(() => Core.pinStatus());
       expect(after?['turnedOff'], false);
+    },
+  );
+
+  /// Marked, with a PIN set behind the screen, then the change made there:
+  /// the vault, once the sign-in with the new one is in.
+  Future<Finder> changedWithAPin(
+    WidgetTester t, {
+    void Function(_Server)? then,
+  }) async {
+    final s = await _signedIn(t, setup: (s) => s.marked = true, seals: true);
+    await _asked(t);
+    final set = await t.runAsync(() => Core.setPin(samplePassword, _pin));
+    expect(set?.ok, isTrue, reason: set?.error);
+    then?.call(s);
+    await t.enterText(
+      find.byKey(const ValueKey('account-current-password')),
+      samplePassword,
+    );
+    await t.enterText(find.byKey(const ValueKey('new-master-password')), _new);
+    await t.enterText(
+      find.byKey(const ValueKey('new-master-password-again')),
+      _new,
+    );
+    await t.pump();
+    await _tap(t, find.byKey(const ValueKey('account-password-change')));
+    await pumpUntil(
+      t,
+      find.text('Example Mail'),
+      timeout: const Duration(seconds: 40),
+    );
+    final line = find.byKey(const ValueKey('pin-turned-off'));
+    await pumpUntil(t, line);
+    return line;
+  }
+
+  testWidgets(
+    'a PIN set again from Settings takes the line away at once (the recheck\'s RA2-5)',
+    (t) async {
+      final line = await changedWithAPin(t);
+      final set = await t.runAsync(() => Core.setPin(_new, _pin));
+      expect(set?.ok, isTrue, reason: set?.error);
+      await pumpUntilGone(t, line, step: _step);
+    },
+  );
+
+  testWidgets(
+    'where an organization forbids a PIN now, the line doesn\'t offer one (the recheck\'s RA2-5)',
+    (t) async {
+      final line = await changedWithAPin(
+        t,
+        then: (s) => s.sync['policies'] = [
+          {
+            'id': 'no-pin',
+            'organizationId': 'org-without-pins',
+            'type': 14,
+            'enabled': true,
+            'data': null,
+            'object': 'policy',
+          },
+        ],
+      );
+      expect(
+        find.descendant(of: line, matching: find.text(_pinOffChanged)),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: line, matching: find.text('Settings')),
+        findsNothing,
+      );
+    },
+  );
+
+  testWidgets(
+    'a PIN found out of date at a sync, whatever changed elsewhere, is said without guessing why (the recheck\'s RA2-5)',
+    (t) async {
+      final s = await _signedIn(t, seals: true);
+      await pumpUntil(t, find.text('Example Mail'));
+      await pumpUntil(t, find.byTooltip('Sync'));
+      final set = await t.runAsync(() => Core.setPin(samplePassword, _pin));
+      expect(set?.ok, isTrue, reason: set?.error);
+      // The account's protected key isn't the one the PIN was made for any
+      // more (another device changed something that wraps it again).
+      s.profile['key'] =
+          ((s.sync['ciphers'] as List).first as Map)['name'] as String;
+      await _tap(t, find.byTooltip('Sync'));
+      final line = find.byKey(const ValueKey('pin-turned-off'));
+      await pumpUntil(t, line);
+      expect(
+        find.descendant(
+          of: line,
+          matching: find.text('$_pinOffNeutral$_pinAgain'),
+        ),
+        findsOneWidget,
+      );
     },
   );
 }

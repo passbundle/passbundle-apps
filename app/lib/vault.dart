@@ -62,12 +62,21 @@ import 'updates.dart';
 import 'widgets.dart';
 import 'window_chrome.dart';
 
-/// Over the vault once a new master password (set here or elsewhere, a
-/// reset from this device, or a recovery) turned this device's PIN off:
-/// the PIN was tied to the old one ("Unlock with a PIN", `madeFor`).
-const pinTurnedOffLine =
-    'Unlocking with a PIN is off on this device now, because your master '
-    'password changed. You can set a new PIN in Settings.';
+/// Over the vault once a change to the account turned this device's PIN
+/// off (the PIN was tied to what the account had: "Unlock with a PIN",
+/// `madeFor`): why, as the core knows it ([why] "masterPassword", a new one
+/// set from this device), or neutrally where it doesn't (found out of date
+/// at an unlock or a sync: a new master password, sign-in settings, or key
+/// set elsewhere); and a new PIN offered only where one may be set
+/// ([mayHaveOne]: no organization's policy forbids it).
+String pinTurnedOffWords(String? why, {required bool mayHaveOne}) => [
+  why == 'masterPassword'
+      ? 'Unlocking with a PIN is off on this device now, because your '
+            'master password changed.'
+      : 'Unlocking with a PIN is off on this device now, because your '
+            "account's sign-in changed.",
+  if (mayHaveOne) 'You can set a new PIN in Settings.',
+].join(' ');
 
 /// Where a vault opens when the screens switch to its account from
 /// another one's: from "All accounts" (an item picked there), choosing the
@@ -400,46 +409,58 @@ class VaultScreenState extends State<VaultScreen> {
     if (mounted) setState(() {});
   }
 
-  /// A new master password (set here or elsewhere, a reset, or a recovery)
-  /// turned this device's PIN off: the vault says so until it's closed
-  /// (the core keeps it until then).
-  bool pinTurnedOff = false;
+  /// A change to the account turned this device's PIN off: the PIN's
+  /// status as the core answered it (`turnedOff`, `turnedOffWhy`, and
+  /// whether a policy forbids one), shown until it's closed or a PIN is set
+  /// again (the core keeps it until then). Null with nothing to say.
+  Map<String, dynamic>? pinTurnedOff;
 
-  /// Whether the core says so now, for the account shown.
+  /// Whether the core says so now, for the account shown: at open, after
+  /// each sync, and as soon as a PIN is set ([Core.pinChanged]).
   Future<void> checkPinTurnedOff() async {
     if (widget.local) return;
     final account = Core.account;
     final status = await Core.pinStatus(account);
     if (!mounted || Core.account != account) return;
-    final off = status['turnedOff'] == true;
-    if (off != pinTurnedOff) setState(() => pinTurnedOff = off);
+    final off = status['turnedOff'] == true ? status : null;
+    if (off?.toString() != pinTurnedOff?.toString()) {
+      setState(() => pinTurnedOff = off);
+    }
   }
 
-  /// The line about the PIN: Settings, where a new one is set, and Close.
-  Widget? get pinTurnedOffBanner => pinTurnedOff
-      ? MaterialBanner(
-          key: const ValueKey('pin-turned-off'),
-          content: const Text(pinTurnedOffLine),
-          leading: const Icon(Icons.pin_outlined),
-          actions: [
-            TextButton(
-              onPressed: () async {
-                setState(() => pinTurnedOff = false);
-                await Core.pinTurnedOffSaid(Core.account);
-              },
-              child: const Text('Close'),
-            ),
-            TextButton(
-              onPressed: () async {
-                setState(() => pinTurnedOff = false);
-                await Core.pinTurnedOffSaid(Core.account);
-                openSettings();
-              },
-              child: const Text('Settings'),
-            ),
-          ],
-        )
-      : null;
+  /// The line about the PIN: Settings, where a new one is set (where one
+  /// may be), and Close.
+  Widget? get pinTurnedOffBanner {
+    final status = pinTurnedOff;
+    if (status == null) return null;
+    final mayHaveOne = status['status'] != 'policy';
+    Future<void> said() async {
+      setState(() => pinTurnedOff = null);
+      await Core.pinTurnedOffSaid(Core.account);
+    }
+
+    return MaterialBanner(
+      key: const ValueKey('pin-turned-off'),
+      content: Text(
+        pinTurnedOffWords(
+          status['turnedOffWhy'] as String?,
+          mayHaveOne: mayHaveOne,
+        ),
+      ),
+      leading: const Icon(Icons.pin_outlined),
+      actions: [
+        TextButton(onPressed: said, child: const Text('Close')),
+        if (mayHaveOne)
+          TextButton(
+            onPressed: () async {
+              await said();
+              openSettings();
+            },
+            child: const Text('Settings'),
+          ),
+      ],
+    );
+  }
 
   @override
   void initState() {
@@ -452,6 +473,7 @@ class VaultScreenState extends State<VaultScreen> {
     expiringAsked.addListener(showExpiringIfAsked);
     vaultChanged.addListener(reload);
     recoveryNotices.addListener(recoveryChanged);
+    Core.pinChanged.addListener(checkPinTurnedOff);
     // Read now, before the first sync has the core.
     final offer = widget.offerBiometric && mayOfferBiometric(widget.core);
     WidgetsBinding.instance.addPostFrameCallback((_) async {
@@ -594,6 +616,7 @@ class VaultScreenState extends State<VaultScreen> {
     signInRequests.stop();
     recoveryNotices.removeListener(promptForSignIns);
     recoveryNotices.removeListener(recoveryChanged);
+    Core.pinChanged.removeListener(checkPinTurnedOff);
     recoveryNotices.stop();
     updates?.removeListener(updateFound);
     settingsAsked.removeListener(openSettings);

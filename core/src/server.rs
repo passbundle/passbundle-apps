@@ -345,6 +345,13 @@ pub enum Next {
 /// Where a device registers its push endpoint (push.rs).
 const PUSH_PATH: &str = "/api/keykeeper/push/unified-push";
 
+/// What a refresh grant made outside the core gave (`Server::refreshed`).
+pub struct Refreshed {
+    pub(crate) access_token: Zeroizing<String>,
+    pub(crate) refresh_token: Option<Zeroizing<String>>,
+    pub(crate) expires_at: u64,
+}
+
 #[derive(Deserialize)]
 struct TokenResponse {
     #[serde(rename = "KeykeeperRecovered")]
@@ -2214,20 +2221,59 @@ impl Server {
     /// A new access token for a refresh token (upstream's refresh grant): a
     /// refused one (400) is a session that's over.
     fn refresh_grant(&self, refresh_token: &str) -> Result<TokenResponse> {
-        let (status, body) = self.answer(
-            self.agent
-                .post(self.url("/identity/connect/token"))
-                .send_form([
-                    ("grant_type", "refresh_token"),
-                    ("client_id", self.device.client_id()),
-                    ("refresh_token", refresh_token),
-                ]),
-        )?;
+        self.refresh_grant_within(refresh_token, None)
+    }
+
+    /// `refresh_grant`, given up after `within` where it's set (the usual
+    /// limits otherwise).
+    fn refresh_grant_within(
+        &self,
+        refresh_token: &str,
+        within: Option<Duration>,
+    ) -> Result<TokenResponse> {
+        let mut request = self.agent.post(self.url("/identity/connect/token"));
+        if let Some(within) = within {
+            request = request.config().timeout_global(Some(within)).build();
+        }
+        let (status, body) = self.answer(request.send_form([
+            ("grant_type", "refresh_token"),
+            ("client_id", self.device.client_id()),
+            ("refresh_token", refresh_token),
+        ]))?;
         if status == 400 {
             return Err(Error::SignedOut);
         }
         serde_json::from_value(Self::checked(status, body)?)
             .map_err(|_| Error::Malformed("a session answer it doesn't know".into()))
+    }
+
+    /// A refresh grant made without the core held (app.rs, `PushPrep`):
+    /// the new access token, when it ends, and the refresh token the server
+    /// gave back with it, if any. Given up after `within` where it's set.
+    pub fn refreshed(&self, refresh_token: &str, within: Option<Duration>) -> Result<Refreshed> {
+        let token = self.refresh_grant_within(refresh_token, within)?;
+        Ok(Refreshed {
+            access_token: Zeroizing::new(token.access_token),
+            refresh_token: token.refresh_token.map(Zeroizing::new),
+            expires_at: now() + token.expires_in,
+        })
+    }
+
+    /// What's waiting (`GET /api/keykeeper/recovery/waiting`), given up
+    /// after `within`: the phones' autofill asks it right after an unlock,
+    /// and nothing may wait on that long. Read as `recovery_as` reads it.
+    pub fn recovery_waiting_within(&self, access: &str, within: Duration) -> Result<Value> {
+        let auth = Zeroizing::new(format!("Bearer {access}"));
+        let response = self
+            .agent
+            .get(self.url("/api/keykeeper/recovery/waiting"))
+            .header("Authorization", auth.as_str())
+            .config()
+            .timeout_global(Some(within))
+            .build()
+            .call();
+        let (status, body) = self.answer(response)?;
+        recovery_answer(status, body, &[access])
     }
 
     /// An access token from the refresh token kept for an account, without

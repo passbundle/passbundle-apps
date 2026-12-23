@@ -990,3 +990,42 @@ fn a_gateway_timeout_after_a_new_code_cannot_say_it_was_not_saved() {
         assert_eq!(personal::sheet_failure(&error), "notSaved");
     });
 }
+
+/// Settings' "Make a new recovery code" refused because Strict is on now, in
+/// the server's own words for it ("...so it has no recovery code.", the
+/// recheck's RA2-3), and in the finish's ("...so this way back is off."):
+/// turning Strict on deleted the old code too, so neither sheet works.
+#[test]
+fn a_new_code_refused_for_strict_in_either_sentence_says_neither_works() {
+    sample(|app, password, state| {
+        for strict in [
+            "This account is set to Strict, so it has no recovery code.",
+            "This account is set to Strict, so this way back is off.",
+        ] {
+            app.recovery_new_code(password).unwrap();
+            state.lock().unwrap().refusal = Some((400, json!({ "message": strict })));
+            let error = app.recovery_new_code_save().unwrap_err();
+            assert_eq!(error.to_string(), strict);
+            assert_eq!(personal::sheet_failure(&error), "codeGone", "{strict}");
+        }
+    });
+}
+
+/// Beside the app (iOS's AutoFill extension), the waiting list is read and
+/// counted but nothing of it is kept: only the app writes what this device
+/// noticed (`recovery-notices.json`), so an "It's me" the app writes at the
+/// same moment is never lost (the recheck's RA2-2).
+#[test]
+fn beside_the_app_the_waiting_list_is_read_without_keeping_anything() {
+    sample(|app, _, state| {
+        state.lock().unwrap().waiting = (
+            json!([open_request("r1", false), open_request("r2", true)]),
+            json!([ended("e1", "finished")]),
+        );
+        assert!(app.store.read("recovery-notices.json").is_none());
+        app.read_beside();
+        let list = app.recovery_waiting().unwrap();
+        assert_eq!(list["data"].as_array().unwrap().len(), 2);
+        assert!(app.store.read("recovery-notices.json").is_none());
+    });
+}

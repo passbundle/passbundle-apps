@@ -313,9 +313,10 @@ final class Provider: ObservableObject {
   /// Someone is getting back into an account unlocked here (DESIGN.md in the
   /// meta repo, "Notices and Cancel": every unlock asks, autofill's too): the
   /// server is asked right after the unlock, with the session it opened
-  /// (`pb_recovery_waiting_now`, off the main queue), and where it can't be,
-  /// what the app last heard counts. One line over the logins says so once
-  /// the answer is in, and nothing more.
+  /// (`pb_recovery_waiting_now`, off the main queue, as one of the request's
+  /// core calls), and where it can't be, what the app last heard counts. One
+  /// line over the logins says so once the answer is in, and nothing more.
+  /// The extension writes nothing of it: only the app keeps what it noticed.
   @Published var recoveryWaiting = false
   /// What the person searches for, among all their logins, when the
   /// website's aren't what they want.
@@ -508,11 +509,19 @@ final class Provider: ObservableObject {
     }
     verified.insert(account)
     show()
-    // The logins don't wait for the server: the line comes when it answers.
-    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-      let now = Shared.answer(pb_recovery_waiting_now(account)) as? [String: Any]
+    // Then the server, asked as one of this request's core calls: once the
+    // request has ended (a suggestion filled in `show()`, or Cancel), it
+    // isn't asked, and ending one waits for it (`Requests`), so it never
+    // reaches a core that's closed. The logins don't wait for it: the line
+    // comes when it answers, and the core gives the server a few seconds at
+    // most, without holding itself meanwhile.
+    guard let request else { return }
+    queue.async { [weak self, requests] in
+      let now =
+        requests.run(for: request) { Shared.answer(pb_recovery_waiting_now(account)) as? [String: Any] } ?? nil
       DispatchQueue.main.async {
-        if now?["ok"] as? Bool == true, (now?["waiting"] as? Int ?? 0) > 0 { self?.recoveryWaiting = true }
+        guard requests.has(request), now?["ok"] as? Bool == true, (now?["waiting"] as? Int ?? 0) > 0 else { return }
+        self?.recoveryWaiting = true
       }
     }
   }

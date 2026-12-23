@@ -134,11 +134,24 @@ impl App {
         Ok(())
     }
 
-    /// Whether a new master password (here or elsewhere, a reset, or a
-    /// recovery) turned this device's PIN off since the vault last said so
+    /// Whether a change to the account (a new master password here or
+    /// elsewhere, a reset, a recovery, new KDF settings, or a new key)
+    /// turned this device's PIN off since the vault last said so
     /// (`pin_turned_off_said`).
     pub fn pin_turned_off(&self) -> bool {
         !self.beside && self.store.read(pin::TURNED_OFF).is_some()
+    }
+
+    /// Why, where the core knew it (`pin::NEW_MASTER_PASSWORD`); None where
+    /// it didn't, or there's nothing to say.
+    pub fn pin_turned_off_why(&self) -> Option<String> {
+        if !self.pin_turned_off() {
+            return None;
+        }
+        let note = self.store.read(pin::TURNED_OFF)?;
+        serde_json::from_str::<serde_json::Value>(&note).ok()?["why"]
+            .as_str()
+            .map(str::to_owned)
     }
 
     /// The vault said the PIN went (its line was closed): not said again.
@@ -244,7 +257,7 @@ impl App {
         }
         let sync = Sync::from_json(&text)?;
         if !kept.made_for(sync.profile.key.as_deref()) {
-            pin::forget_for_new_master_password(&self.store);
+            pin::forget_as_out_of_date(&self.store, None);
             return Err(Error::NoPin);
         }
         // 3.
@@ -311,7 +324,7 @@ pub(super) fn after_sync(store: &Store, policy: &LockPolicy, protected_user_key:
         return;
     };
     if !kept.made_for(protected_user_key) {
-        pin::forget_for_new_master_password(store);
+        pin::forget_as_out_of_date(store, None);
     } else if policy.remove_unlock_with_pin {
         pin::forget(store);
     }

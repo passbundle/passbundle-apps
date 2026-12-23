@@ -1130,3 +1130,44 @@ fn a_new_master_password_that_turns_the_pin_off_is_noted_once() {
         },
     );
 }
+
+/// The PIN line says why only where the core knows it (the recheck's
+/// RA2-5): a master password changed here, or by a reset here, is said as
+/// such; a PIN found out of date at an unlock, which a new master password,
+/// new sign-in settings, or a new key elsewhere all cause, is said neutrally.
+#[test]
+fn the_pin_line_names_why_only_where_the_core_knows_it() {
+    signed_in(
+        |s| s.saves = vec![(200, waiting("done"))],
+        |app, password, _| {
+            let why = |app: &App| -> Value {
+                let note = app.store.read(crate::pin::TURNED_OFF).expect("noted");
+                serde_json::from_str::<Value>(&note).unwrap()["why"].clone()
+            };
+            app.set_pin(password, PIN).unwrap();
+            app.change_master_password(password, NEW).unwrap();
+            assert_eq!(why(app), "masterPassword");
+            // A reset whose wait was none.
+            app.set_pin(NEW, PIN).unwrap();
+            app.change_master_password(NEW, password).unwrap();
+            app.pin_turned_off_said();
+            unlocked_with_pin(app, password);
+            ready(app);
+            assert!(matches!(
+                app.reset_save(Some(0), "123456").unwrap(),
+                ResetSaved::SignedInAgain(..)
+            ));
+            assert_eq!(why(app), "masterPassword");
+            // Out of date at an unlock: the cause isn't known here.
+            app.pin_turned_off_said();
+            app.set_pin(NEW, PIN).unwrap();
+            app.lock();
+            let mut sync: Value = serde_json::from_str(&app.store.sync().unwrap()).unwrap();
+            let other = SymmetricKey::generate();
+            sync["profile"]["key"] = other.encrypt(&other.to_bytes()).to_string().into();
+            app.store.save_sync(&sync.to_string()).unwrap();
+            assert_eq!(app.unlock_with_pin(PIN), Err(Error::NoPin));
+            assert_eq!(why(app), Value::Null);
+        },
+    );
+}

@@ -13,7 +13,7 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:ffi/ffi.dart';
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart' show ValueNotifier, visibleForTesting;
 import 'package:flutter/services.dart';
 
 typedef _Str0 = Pointer<Utf8> Function();
@@ -2843,9 +2843,10 @@ class Core {
   /// `status` is "on", "off", "unsupported" where this device can't keep
   /// one (the screens don't offer it), or "policy" when an organization
   /// doesn't allow it; `openedWithPin`, that a PIN opened the vault open
-  /// now; `turnedOff`, that a new master password (set here or elsewhere, a
-  /// reset, or a recovery) turned this device's PIN off since the vault
-  /// last said so ([pinTurnedOffSaid]); `minCharacters` and
+  /// now; `turnedOff`, that a change to the account turned this device's
+  /// PIN off since the vault last said so ([pinTurnedOffSaid]), and
+  /// `turnedOffWhy` why where the core knows it ("masterPassword", a new one
+  /// set from this device; else null); `minCharacters` and
   /// `maxCharacters`, a PIN's length.
   static Future<Map<String, dynamic>> pinStatus([String? id]) async {
     final asked = id ?? account;
@@ -2859,11 +2860,21 @@ class Core {
     );
   }
 
+  /// Counts the PINs set here, so what shows about the last one going (the
+  /// vault's line) goes at once (vault.dart).
+  static final pinChanged = ValueNotifier<int>(0);
+
   /// Sets the account's PIN, while it's unlocked: the core checks the
   /// master password first, as unlocking does. Both are wiped once the core
   /// has them. A local vault's master password goes as bytes
   /// (`pb_local_pin_set`); its PIN as text, as an account's.
   static Future<Answer> setPin(String masterPassword, String pin) async {
+    final answer = await _setPin(masterPassword, pin);
+    if (answer.ok) pinChanged.value++;
+    return answer;
+  }
+
+  static Future<Answer> _setPin(String masterPassword, String pin) async {
     await _giveDeviceSeal();
     if (isLocal()) {
       return _background(
