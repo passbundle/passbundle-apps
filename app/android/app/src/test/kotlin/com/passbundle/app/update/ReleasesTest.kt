@@ -3,6 +3,7 @@ package com.passbundle.app.update
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -98,6 +99,30 @@ class ReleasesTest {
         assertTrue(Releases.isApiHost("api.github.com"))
         assertFalse(Releases.isApiHost("github.com"))
         assertFalse(Releases.isApiHost(null))
+    }
+
+    @Test fun `every address on the way to a download is allowed before it's asked`() {
+        val asked = mutableListOf<String>()
+        fun get(from: String, redirects: Map<String, String>): String =
+            Releases.follow(from, { it.scheme == "https" && Releases.isDownloadHost(it.host) }) { at ->
+                asked += at.toString()
+                "the file" to redirects[at.toString()]
+            }
+        val file = "https://github.com/passbundle/x.apk"
+        val asset = "https://objects.githubusercontent.com/x?y=1"
+        assertEquals("the file", get(file, mapOf(file to asset)))
+        assertEquals(listOf(file, asset), asked)
+        // An address on the same host, as a path.
+        asked.clear()
+        assertEquals("the file", get(file, mapOf(file to "/passbundle/y.apk")))
+        assertEquals(listOf(file, "https://github.com/passbundle/y.apk"), asked)
+        // Another host on the way, though it would come back; plain HTTP; and one that never ends.
+        for (away in listOf("https://example.test/x.apk", "http://github.com/passbundle/x.apk")) {
+            asked.clear()
+            assertThrows(IllegalStateException::class.java) { get(file, mapOf(file to away, away to asset)) }
+            assertEquals(listOf(file), asked)
+        }
+        assertThrows(IllegalStateException::class.java) { get(file, mapOf(file to file)) }
     }
 
     @Test fun `the APK must be the version its tag names`() {

@@ -123,8 +123,10 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 # drawn, and PNG, JPEG, GIF, and WebP decoded, all in Rust, then drawn again
 # as a small PNG of our own. No text, so no fonts are loaded; no script
 # engine at all. roxmltree, which usvg reads SVG with, also checks an SVG's
-# size before it's drawn: the same version usvg uses.
+# size before it's drawn: the same version usvg uses. So does simplecss, which
+# usvg reads its style sheets with: keep it at usvg's version.
 resvg = { version = "0.51", default-features = false, features = ["raster-images"] }
+simplecss = "0.2"
 # How strong a password is, by the same measure as the web vault's Health
 # reports and the extension (Dropbox's zxcvbn, ported; src/health.rs).
 zxcvbn = "3"

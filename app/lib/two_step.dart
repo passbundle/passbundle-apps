@@ -501,6 +501,7 @@ class _TwoStepScreenState extends State<TwoStepScreen> {
         enabled: !working,
         autofocus: true,
         obscureText: true,
+        enableIMEPersonalizedLearning: false,
         keyboardType: TextInputType.visiblePassword,
         autocorrect: false,
         enableSuggestions: false,

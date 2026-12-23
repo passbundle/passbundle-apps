@@ -369,32 +369,36 @@ object Updater {
     }
 
     /**
-     * A connection over HTTPS that ends at a host [hostAllowed] allows, after any
-     * redirects (Java never follows one from HTTPS to HTTP). A debug build's
-     * test source (testSource) may also read files, from anywhere.
+     * A connection over HTTPS to a host [hostAllowed] allows, and so is every
+     * one it's redirected to, before it's asked (Releases.follow). A debug
+     * build's test source (testSource) may also read files, from anywhere.
      */
-    private fun open(context: Context, url: String, hostAllowed: (String?) -> Boolean, test: Boolean): URLConnection {
-        val parsed = URL(url)
-        val allowed = parsed.protocol == "https" || (test && parsed.protocol == "file" && debuggable(context))
-        require(allowed) { "Only HTTPS" }
-        val connection = parsed.openConnection()
-        connection.connectTimeout = 15_000
-        connection.readTimeout = 30_000
-        if (connection is HttpURLConnection) {
-            connection.instanceFollowRedirects = true
-            connection.setRequestProperty("User-Agent", "PassBundle")
-            if (parsed.host == "api.github.com") {
-                connection.setRequestProperty("Accept", "application/vnd.github+json")
-                connection.setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
+    private fun open(context: Context, url: String, hostAllowed: (String?) -> Boolean, test: Boolean): URLConnection =
+        Releases.follow(
+            url,
+            { at -> (at.scheme == "https" && (test || hostAllowed(at.host))) || (test && at.scheme == "file" && debuggable(context)) },
+        ) { at ->
+            val connection = URL(at.toString()).openConnection()
+            connection.connectTimeout = 15_000
+            connection.readTimeout = 30_000
+            var next: String? = null
+            if (connection is HttpURLConnection) {
+                connection.instanceFollowRedirects = false
+                connection.setRequestProperty("User-Agent", "PassBundle")
+                if (at.host == "api.github.com") {
+                    connection.setRequestProperty("Accept", "application/vnd.github+json")
+                    connection.setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
+                }
+                val code = connection.responseCode
+                if (code in Releases.REDIRECTS) {
+                    next = checkNotNull(connection.getHeaderField("Location")) { "HTTP $code" }
+                    connection.disconnect()
+                } else {
+                    check(code in 200..299 || code == 404) { "HTTP $code" }
+                }
             }
-            val code = connection.responseCode
-            val landed = connection.url
-            check(landed.protocol == "https") { "Redirected off HTTPS" }
-            check(test || hostAllowed(landed.host)) { "Redirected to another host" }
-            check(code in 200..299 || code == 404) { "HTTP $code" }
+            connection to next
         }
-        return connection
-    }
 
     private fun readAtMost(input: InputStream, max: Int): ByteArray {
         val out = java.io.ByteArrayOutputStream()

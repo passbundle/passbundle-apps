@@ -837,6 +837,7 @@ class _SendEditorState extends State<SendEditor> {
               key: const ValueKey('send-password'),
               controller: password,
               obscureText: true,
+              enableIMEPersonalizedLearning: false,
               decoration: InputDecoration(
                 labelText: hasPassword
                     ? 'New password (optional)'

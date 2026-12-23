@@ -1,5 +1,7 @@
 package com.passbundle.app.update
 
+import java.net.URI
+
 /**
  * The Android releases' names (.github/workflows/release.yml): tagged
  * `android-v<major>.<minor>.<build>`, where the build number counts every
@@ -38,6 +40,28 @@ object Releases {
 
     /** Whether a download (after GitHub's redirects) ended at one of [DOWNLOAD_HOSTS]. */
     fun isDownloadHost(host: String?): Boolean = host?.lowercase() in DOWNLOAD_HOSTS
+
+    /** HTTP's answers that say to ask somewhere else. */
+    val REDIRECTS = setOf(301, 302, 303, 307, 308)
+
+    /** GitHub takes one or two to hand over a file. */
+    private const val MOST_REDIRECTS = 5
+
+    /**
+     * Asks [from], then wherever each answer says to ask instead, and gives
+     * the last one: only addresses [allowed] takes are asked, so nothing on
+     * the way learns anything either. [ask] gives an answer, and the address
+     * it names instead, if any.
+     */
+    fun <T> follow(from: String, allowed: (URI) -> Boolean, ask: (URI) -> Pair<T, String?>): T {
+        var at = URI(from)
+        repeat(MOST_REDIRECTS + 1) {
+            check(allowed(at)) { "Redirected to another host, or off HTTPS" }
+            val (answer, next) = ask(at)
+            at = at.resolve(next ?: return answer)
+        }
+        error("Too many redirects")
+    }
 
     /** Whether a downloaded APK's versionName is the version its release's tag names. */
     fun isSameVersion(apkVersionName: String?, version: String): Boolean = apkVersionName != null && apkVersionName == version

@@ -74,42 +74,57 @@ class FillActivity : Activity() {
      * Android hands the app being filled the request to open this, which it
      * could keep and send again later, so nothing it was once offered fills
      * unless it still would be, from the same account. Checking a site may
-     * fetch: off the main thread.
+     * fetch: off the main thread. The login as the core offers it here, or null.
      */
-    private fun stillMatches(fields: Fields, account: String, item: String): Boolean {
+    private fun stillMatches(fields: Fields, account: String, item: String): JSONObject? {
         val domain = Browsers.domain(fields.webDomain)?.takeIf { Browsers.trusts(this, fields.packageName) }
-        val logins = runCatching { Responses.logins(this, fields, domain, SITES_WAIT_MS) }.getOrNull() ?: return false
-        return logins.any { it.optString("id") == item && it.optString("account") == account }
+        val logins = runCatching { Responses.logins(this, fields, domain, SITES_WAIT_MS) }.getOrNull() ?: return null
+        return logins.firstOrNull { it.optString("id") == item && it.optString("account") == account }
     }
 
     /**
      * Whether the item still fills here, now: a login (or its code) as
      * `stillMatches` says; a card or an identity while it's still one in
-     * use in that account, as autofill offers them anywhere.
+     * use in that account, as autofill offers them anywhere. Null when it
+     * doesn't.
      */
-    private fun stillFills(fields: Fields, account: String, item: String, kind: Kind): Boolean =
+    private fun stillFills(fields: Fields, account: String, item: String, kind: Kind): JSONObject? =
         when (kind) {
             Kind.LOGIN, Kind.CODE -> stillMatches(fields, account, item)
             Kind.CARD, Kind.IDENTITY ->
-                Responses.anywhere(kind).orEmpty().any { it.optString("id") == item && it.optString("account") == account }
+                Responses.anywhere(kind).orEmpty().firstOrNull { it.optString("id") == item && it.optString("account") == account }
         }
 
     private fun fill(fields: Fields, account: String, item: String?, asks: Boolean, kind: Kind) {
         if (item == null) return finishWith(null)
         Thread {
-            val fills = runCatching { stillFills(fields, account, item, kind) }.getOrDefault(false)
+            val offered = runCatching { stillFills(fields, account, item, kind) }.getOrNull()
             runOnUiThread {
+                fun go() = if (asks) askMasterPassword(fields, account, item, kind) else finishFilled(fields, account, item, kind)
                 when {
                     isFinishing || isDestroyed -> Unit
-                    !fills -> {
+                    offered == null -> {
                         Toast.makeText(this, Unlocking.doesntFill(kind), Toast.LENGTH_LONG).show()
                         finishWith(null)
                     }
-                    !asks -> finishFilled(fields, account, item, kind)
-                    else -> askMasterPassword(fields, account, item, kind)
+                    Unlocking.asksUnsecured(fields.webScheme, offered.optBoolean("https")) -> askUnsecured(fields) { go() }
+                    else -> go()
                 }
             }
         }.start()
+    }
+
+    /** A login saved for HTTPS, on a page that came without it: it fills once the person says so. */
+    private fun askUnsecured(fields: Fields, fill: () -> Unit) {
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(Unlocking.UNSECURED_TITLE)
+            .setMessage(Unlocking.unsecured(Browsers.domain(fields.webDomain)))
+            .setPositiveButton("Fill anyway") { _, _ -> fill() }
+            .setNegativeButton("Cancel") { _, _ -> finishWith(null) }
+            .setOnCancelListener { finishWith(null) }
+            .create()
+        keepPrivate(dialog)
+        dialog.show()
     }
 
     /**

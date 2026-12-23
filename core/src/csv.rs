@@ -25,9 +25,20 @@ pub struct Unclosed;
 /// The rows of a CSV file, each a list of fields, after the line endings
 /// are made `\n` and the text is trimmed.
 pub fn rows(text: &str) -> Result<Vec<Vec<Zeroizing<String>>>, Unclosed> {
-    let normalized = Zeroizing::new(text.replace("\r\n", "\n").replace('\r', "\n"));
-    let data = normalized.trim_matches(js_space);
-    let chars: Vec<char> = data.chars().collect();
+    // Room for all of it from the start, so it never moves and leaves a copy
+    // of someone's passwords behind.
+    let mut all = Zeroizing::new(Vec::with_capacity(text.len()));
+    let mut before = None;
+    for c in text.chars() {
+        if (before, c) != (Some('\r'), '\n') {
+            all.push(if c == '\r' { '\n' } else { c });
+        }
+        before = Some(c);
+    }
+    let inside = |c: &char| !js_space(*c);
+    let start = all.iter().position(inside).unwrap_or(all.len());
+    let end = all.iter().rposition(inside).map_or(start, |last| last + 1);
+    let chars = &all[start..end];
     let mut rows = Vec::new();
     if chars.is_empty() {
         return Ok(rows);
@@ -235,6 +246,16 @@ mod tests {
                 vec!["plain", "un\"quoted"],
             ]
         );
+    }
+
+    #[test]
+    fn every_line_ending_is_one_and_the_ends_are_trimmed() {
+        assert_eq!(
+            plain(rows("\r\n \u{feff}a,\"b\r\rc\r\nd\"\re\n\rf\r\n\t\u{feff}").unwrap()),
+            [vec!["a", "b\n\nc\nd"], vec!["e"], vec![""], vec!["f"]]
+        );
+        assert!(rows("\r").unwrap().is_empty());
+        assert!(rows("").unwrap().is_empty());
     }
 
     #[test]
