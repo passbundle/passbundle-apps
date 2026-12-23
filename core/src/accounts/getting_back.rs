@@ -181,6 +181,15 @@ impl Accounts {
             Ok(id) => id,
             Err(e) => return Ok(Came::Stage(crate::getting_back::finish_refused(e, false))),
         };
+        // A request that ends with two-step login off: the sign-in opens
+        // the authenticator app's setup, as sign-up's does, for the app's
+        // "Add a second step" (DESIGN.md, "Using it", step 3: "the person
+        // sets it up again after"). What's kept says so until the finish.
+        let ends_two_step = self
+            .getting_back
+            .kept
+            .find(&to.server, &to.email)
+            .is_some_and(|l| l.ends_two_step);
         let signed_in = match self.getting_back.finish()? {
             Finished::Answer(answer) => return Ok(Came::Stage(answer)),
             Finished::SignedIn(signed_in) => *signed_in,
@@ -195,10 +204,14 @@ impl Accounts {
         } = signed_in;
         self.give_up_others(&id);
         let settings = App::recovered_settings(&to.server, &to.email, &prelogin, &to.device);
-        let signed_in = self
-            .app(&id)
-            .expect("routed to one")
-            .recovered(server, settings, session, unchecked, entering);
+        let signed_in = self.app(&id).expect("routed to one").recovered(
+            server,
+            settings,
+            session,
+            unchecked,
+            entering,
+            ends_two_step,
+        );
         match self.after(&id, signed_in) {
             Ok(step) => Ok(Came::Step(step)),
             // Saved on the server: the person signs in with the new master

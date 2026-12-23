@@ -103,7 +103,10 @@ impl App {
         });
         self.server = Some(server);
         match signed_in {
-            SignIn::Done(session) => self.signed_in(session).map(Lost::Step),
+            // Its end turned two-step login off: the sign-in opens the
+            // authenticator app's setup, as sign-up's does, for the app's
+            // "Add a second step".
+            SignIn::Done(session) => self.signed_in_setting_up(session).map(Lost::Step),
             SignIn::NeedsTwoFactor(pending) | SignIn::NeedsApproval(pending) => {
                 self.pending = Some(pending);
                 self.waiting_step().map(Lost::Step)
@@ -119,7 +122,9 @@ impl App {
     /// An account already here is signed in again in its own folder: its PIN
     /// goes, as a new master password's does (personal.rs), and the leaked
     /// passwords' check of the new one is kept for this account (`unchecked`:
-    /// asked at its next unlock, from this sign-in's own).
+    /// asked at its next unlock, from this sign-in's own). A request that
+    /// ended with two-step login off (`two_step_off`) opens the
+    /// authenticator app's setup, as sign-up's sign-in does.
     pub(crate) fn recovered(
         &mut self,
         server: Server,
@@ -127,6 +132,7 @@ impl App {
         session: Box<Session>,
         unchecked: bool,
         entering: crate::pwned_passwords::Hash,
+        two_step_off: bool,
     ) -> Result<Step> {
         self.lock();
         self.settings = Some(settings);
@@ -137,7 +143,24 @@ impl App {
             leaked: false,
         });
         self.entering_with = Some(entering);
-        self.signed_in(*session)
+        if two_step_off {
+            self.signed_in_setting_up(*session)
+        } else {
+            self.signed_in(*session)
+        }
+    }
+
+    /// `signed_in`, with the authenticator app's setup opened from its
+    /// master password's hash (personal.rs, `authenticator_start`), as
+    /// sign-up's sign-in opens it: after a recovery that turned two-step
+    /// login off. A sign-in that fails leaves no setup waiting for the next.
+    fn signed_in_setting_up(&mut self, session: Session) -> Result<Step> {
+        self.setup_after_signup_step();
+        let step = self.signed_in(session);
+        if step.is_err() {
+            self.two_step_setup_done();
+        }
+        step
     }
 
     /// The account's settings for a recovery's sign-in: the server and

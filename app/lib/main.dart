@@ -7,7 +7,10 @@
 // that sends nothing until someone picks Sign in, Create account, or Use
 // PassBundle without an account. Restoring a backup of one is a page of its
 // own (local_vault.dart, RestoreScreen), from the first screen, Settings, and
-// a damaged vault's lock screen. In a build with
+// a damaged vault's lock screen. "Forgot your master password?" on an
+// account's lock screen gets back into it by its server and email, on the
+// sign-in screen's pages (getting_back.dart), with nothing signed out; the
+// first screen offers a request kept here ("Go to it"). In a build with
 // test hooks (core.dart, testHooks; never a release), PB_MEASURE=1 unlocks by
 // itself (with PB_MEASURE_PASSWORD) and reports timings (tools/measure.sh).
 import 'dart:async';
@@ -123,6 +126,15 @@ class _PassBundleAppState extends State<PassBundleApp> {
 
   /// Signing in again while a vault is kept here (the server signed this device out).
   bool signingInAgain = false;
+
+  /// "Forgot your master password?" on this account's lock screen (by its
+  /// id): getting back into it (getting_back.dart), until that's left, or
+  /// the account shown changes or unlocks.
+  String? gettingBackFor;
+
+  /// The first screen's "Go to it": the sign-in screen opens on that kept
+  /// request's wait.
+  ({String server, String email})? resuming;
 
   /// Adding another account: the sign-in screen, and back to the one shown.
   bool adding = false;
@@ -281,6 +293,9 @@ class _PassBundleAppState extends State<PassBundleApp> {
       state = core.state();
       if (localVaultsHere) localAllowed = core.localVaultsAllowed();
       signingInAgain = false;
+      if (state['state'] != 'locked' || gettingBackFor != Core.account) {
+        gettingBackFor = null;
+      }
       this.withPassword = withPassword;
       // Shown unlocked (or signed out): an ask from before is done with.
       if (state['state'] != 'locked') biometricAsksTaken = biometricAsks;
@@ -367,7 +382,15 @@ class _PassBundleAppState extends State<PassBundleApp> {
   void backToFirstScreen() => setState(() {
     started = false;
     startCreating = false;
+    resuming = null;
   });
+
+  /// The first screen's "Go to it", for a request kept here: the sign-in
+  /// screen, on its wait.
+  void resume(({String server, String email}) kept) {
+    setState(() => resuming = kept);
+    pickAccounts(creating: false);
+  }
 
   /// The account menu's "New vault on this device", and the first screen's
   /// "Use PassBundle without an account".
@@ -535,6 +558,7 @@ class _PassBundleAppState extends State<PassBundleApp> {
         onCreate: () => pickAccounts(creating: true),
         onLocal: newVault,
         onRestore: restore,
+        onGoToKept: resume,
       );
     } else if (state['state'] == 'signedOut' || signingInAgain) {
       final fromFirst = firstScreen && !signingInAgain;
@@ -542,6 +566,7 @@ class _PassBundleAppState extends State<PassBundleApp> {
         server: server,
         email: email,
         creating: fromFirst && startCreating,
+        resume: fromFirst ? resuming : null,
         backLabel: fromFirst ? 'Back' : null,
         onSetup: beginSetup,
         onSignedIn: enterVault,
@@ -571,11 +596,23 @@ class _PassBundleAppState extends State<PassBundleApp> {
           if (context != null) deleteVault(context);
         },
       );
+    } else if (state['state'] == 'locked' && gettingBackFor == Core.account) {
+      // Getting back into the account shown, on the sign-in screen's pages:
+      // its finish signs it in again here.
+      home = SignInScreen(
+        server: server,
+        email: email,
+        gettingBack: (server: server!, email: email!),
+        onSetup: beginSetup,
+        onSignedIn: enterVault,
+        onCancel: () => setState(() => gettingBackFor = null),
+      );
     } else if (state['state'] == 'locked') {
       home = UnlockScreen(
         email: email!,
         server: server!,
         menu: menu,
+        onForgot: () => setState(() => gettingBackFor = Core.account),
         promptBiometric: promptBiometric,
         onPrompted: () => setState(() => biometricAsksTaken = biometricAsks),
         onUnlocked: (ms) {

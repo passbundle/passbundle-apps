@@ -139,6 +139,9 @@ struct StandIn {
     /// "none", "email", "waiting", "released", "canceled", "done".
     stage: &'static str,
     kind: &'static str,
+    /// The request ends with two-step login off ("I lost my second step
+    /// too").
+    ends_two_step: bool,
     /// The proof the account's code gives, and its wrap.
     proof: String,
     wrap: String,
@@ -178,6 +181,7 @@ impl StandIn {
             waited: false,
             stage: "none",
             kind: "code",
+            ends_two_step: false,
             proof: recovery_code::proof_text(&secrets.proof),
             wrap: recovery_code::wrap_user_key(&user_key(), &secrets.wrap_key),
             login_hash: v["account"]["pbkdf2"]["loginHash"]
@@ -233,7 +237,7 @@ impl StandIn {
     fn waiting_stage(&self, with_token: bool) -> (u16, String) {
         let mut recovery = json!({"id": ID, "kind": self.kind, "stage": "waiting",
             "startedAt": self.started_at, "endsAt": self.ends_at,
-            "endsTwoStep": self.kind == "second-step"});
+            "endsTwoStep": self.kind == "second-step" || self.ends_two_step});
         if with_token {
             recovery["token"] = token().into();
         }
@@ -355,6 +359,7 @@ impl StandIn {
             return Self::refuse(400, "This server can't send email, so these ways back aren't available here. Use your recovery code, or ask whoever runs this server to set up email.");
         }
         self.kind = "code";
+        self.ends_two_step = lost;
         if self.sends_email {
             self.stage = "email";
             self.email_stage()
@@ -1724,6 +1729,13 @@ fn a_lost_second_step_waits_then_signs_in_with_the_master_password_typed_again()
             Some(KNOWN)
         );
         assert_eq!(accounts.recovery_kept(SERVER, EMAIL), Value::Null);
+        // Two-step login is off now: the sign-in opened its setup, as
+        // sign-up's does, for the app's "Add a second step".
+        let before = sent(&state).len();
+        let _ = accounts.app(&id).unwrap().authenticator_start();
+        assert!(sent(&state)[before..]
+            .iter()
+            .any(|s| s.path == "/api/two-factor/get-authenticator"));
         // No two-step login's field went with any of it.
         for f in token_forms(&state).iter().filter(|f| {
             f.contains_key("keykeeperRecoveryId") || f.contains_key("keykeeperLostSecondStep")
@@ -1733,6 +1745,76 @@ fn a_lost_second_step_waits_then_signs_in_with_the_master_password_typed_again()
                 "{f:?}"
             );
         }
+    });
+}
+
+#[test]
+fn a_recovery_that_turns_two_step_login_off_opens_its_setup_and_no_other_does() {
+    const NO_SETUP: &str = "Set up an authenticator app in the web vault after sign-up.";
+    // Two-step login as it was: the sign-in opens no setup.
+    stand_in(|state, folder, words| {
+        let mut accounts = accounts_on(folder, Arc::new(MemorySecretStore::default()));
+        opened(&state, &mut accounts, words);
+        accounts.recovery_new_password(NEW).unwrap();
+        accounts.recovery_new_sheet().unwrap();
+        assert!(matches!(
+            accounts.recovery_finish().unwrap(),
+            Came::Step(Step::Done)
+        ));
+        let id = accounts.active().unwrap().to_owned();
+        let before = sent(&state).len();
+        assert_eq!(
+            accounts
+                .app(&id)
+                .unwrap()
+                .authenticator_start()
+                .unwrap_err()
+                .to_string(),
+            NO_SETUP
+        );
+        assert_eq!(sent(&state).len(), before);
+    });
+    // "I lost my second step too": its end turns two-step login off, and
+    // the sign-in opens the authenticator app's setup.
+    stand_in(|state, folder, words| {
+        let mut accounts = accounts_on(folder, Arc::new(MemorySecretStore::default()));
+        state.lock().unwrap().two_step = true;
+        assert_eq!(
+            accounts
+                .recovery_start(SERVER, EMAIL, words, false)
+                .unwrap()["stage"],
+            "secondStep"
+        );
+        assert_eq!(
+            accounts.recovery_lost_second_step().unwrap()["stage"],
+            "email"
+        );
+        let waiting = accounts.recovery_email_code(CODE).unwrap_stage();
+        assert_eq!(
+            (waiting["stage"].as_str(), waiting["endsTwoStep"].as_bool()),
+            (Some("waiting"), Some(true))
+        );
+        state.lock().unwrap().waited = true;
+        assert_eq!(
+            accounts.recovery_release(SERVER, EMAIL, words).unwrap(),
+            json!({"stage": "opened"})
+        );
+        accounts.recovery_new_password(NEW).unwrap();
+        accounts.recovery_new_sheet().unwrap();
+        assert!(matches!(
+            accounts.recovery_finish().unwrap(),
+            Came::Step(Step::Done)
+        ));
+        let id = accounts.active().unwrap().to_owned();
+        let before = sent(&state).len();
+        let refused = accounts.app(&id).unwrap().authenticator_start();
+        assert_ne!(
+            refused.err().map(|e| e.to_string()).as_deref(),
+            Some(NO_SETUP)
+        );
+        assert!(sent(&state)[before..]
+            .iter()
+            .any(|s| s.path == "/api/two-factor/get-authenticator"));
     });
 }
 
