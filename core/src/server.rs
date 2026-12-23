@@ -934,6 +934,45 @@ pub enum RecoveryRequest<'a> {
         new: &'a str,
         key: &'a str,
     },
+    /// A new master password from a device that still unlocks, its
+    /// challenge (the API's 11): another code by email (`send_code`), or
+    /// the email method's code (`provider` 1) where it goes to another
+    /// address than the account's.
+    ResetChallenge {
+        send_code: bool,
+        provider: Option<u8>,
+    },
+    /// The reset itself, signed over the latest challenge: the new values,
+    /// the code by email where the server sends one, and the second step
+    /// (`provider` and `token`, empty where the provider needs none).
+    Reset {
+        hash: &'a str,
+        key: &'a str,
+        kdf: &'a Kdf,
+        challenge: &'a str,
+        signature: &'a str,
+        email_code: Option<&'a str>,
+        second_step: Option<(u8, &'a str)>,
+    },
+}
+
+/// KDF settings as a new master password's body carries them (the API's
+/// 3.2 and 11): `kdfType` and `iterations`, and for Argon2id its memory (in
+/// MiB) and parallelism.
+pub(crate) fn kdf_body(kdf: &Kdf) -> Value {
+    match *kdf {
+        Kdf::Pbkdf2 { iterations } => json!({ "kdfType": 0, "iterations": iterations }),
+        Kdf::Argon2id {
+            iterations,
+            memory_mib,
+            parallelism,
+        } => json!({
+            "kdfType": 1,
+            "iterations": iterations,
+            "memory": memory_mib,
+            "parallelism": parallelism,
+        }),
+    }
 }
 
 fn segment(id: &str) -> Result<&str> {
@@ -1071,14 +1110,78 @@ impl Server {
                 "/api/accounts/password",
                 Some(json!({"masterPasswordHash":current,"newMasterPasswordHash":new,"key":key})),
             ),
+            ResetChallenge {
+                send_code,
+                provider,
+            } => {
+                let mut body = json!({"clientId":self.client_id(),"sendCode":send_code});
+                if let Some(provider) = provider {
+                    body["twoFactorProvider"] = provider.into();
+                }
+                (
+                    "POST",
+                    "/api/keykeeper/password/without-current/challenge",
+                    Some(body),
+                )
+            }
+            Reset {
+                hash,
+                key,
+                kdf,
+                challenge,
+                signature,
+                email_code,
+                second_step,
+            } => {
+                let mut body = json!({
+                    "masterPasswordHash": hash,
+                    "key": key,
+                    "kdf": kdf_body(kdf),
+                    "challenge": challenge,
+                    "signature": signature,
+                    "clientId": self.client_id(),
+                });
+                if let Some(code) = email_code {
+                    body["emailCode"] = code.into();
+                }
+                if let Some((provider, token)) = second_step {
+                    body["twoFactorProvider"] = provider.into();
+                    if !token.is_empty() {
+                        body["twoFactorToken"] = token.into();
+                    }
+                }
+                (
+                    "POST",
+                    "/api/keykeeper/password/without-current",
+                    Some(body),
+                )
+            }
         };
-        let (status, body) = self.call_as(access, method, route, data)?;
+        let (status, mut body) = self.call_as(access, method, route, data)?;
         if ask_key && status == 400 && body["TwoFactorProviders2"]["7"].is_object() {
             return Ok(body);
         }
+        if let Reset { second_step, .. } = request {
+            // The second step asked for (again): its offer, for the screens.
+            if status == 400 && body["TwoFactorProviders"].is_array() {
+                return Ok(body);
+            }
+            // One the server didn't take: its checks' own words (an
+            // authenticator app's quote the server's time and this device's
+            // address), never a sentence of the reset's, which all end with
+            // a full stop.
+            let token_sent = second_step.is_some_and(|(_, token)| !token.is_empty());
+            if status == 400
+                && token_sent
+                && message_of(&body).is_some_and(|words| !words.trim_end().ends_with('.'))
+            {
+                wipe_json(&mut body);
+                return Err(Error::WrongCode);
+            }
+        }
         // Check refusals before handing them to the screens, including
         // when a server quotes a value it could not accept.
-        let mut secrets = [access, "", "", ""];
+        let mut secrets = [access, "", "", "", ""];
         match request {
             Register { hash, .. }
             | Waits { hash, .. }
@@ -1086,14 +1189,29 @@ impl Server {
             | StrictOn(hash)
             | StrictOff(hash, _)
             | Authenticator(hash) => secrets[1] = hash,
-            Code { hash, proof, wrap } => secrets = [access, hash, proof, wrap],
+            Code { hash, proof, wrap } => secrets = [access, hash, proof, wrap, ""],
             Check(_, token) => secrets[1] = token,
             Activate {
                 key,
                 code,
                 verification,
-            } => secrets = [access, key, code, verification],
-            Password { current, new, key } => secrets = [access, current, new, key],
+            } => secrets = [access, key, code, verification, ""],
+            Password { current, new, key } => secrets = [access, current, new, key, ""],
+            Reset {
+                hash,
+                signature,
+                email_code,
+                second_step,
+                ..
+            } => {
+                secrets = [
+                    access,
+                    hash,
+                    signature,
+                    email_code.unwrap_or(""),
+                    second_step.map_or("", |(_, token)| token),
+                ]
+            }
             _ => {}
         }
         recovery_answer(status, body, &secrets)

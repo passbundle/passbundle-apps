@@ -347,6 +347,39 @@ fn every_call_on(on: &On, walked: &mut Walked) {
             "pb_change_master_password",
             pb_change_master_password(id, not_it.as_ptr(), not_it.as_ptr()),
         );
+        // A new master password from this device: nothing unlocked it for
+        // one, so nothing is sent.
+        put(
+            "pb_reset_confirm_pin",
+            pb_reset_confirm_pin(id, not_it.as_ptr()),
+        );
+        put("pb_reset_challenge", pb_reset_challenge(id, false, -1));
+        put(
+            "pb_reset_email_code",
+            pb_reset_email_code(id, not_it.as_ptr()),
+        );
+        put(
+            "pb_reset_new_password",
+            pb_reset_new_password(id, not_it.as_ptr()),
+        );
+        put("pb_reset_save", pb_reset_save(id, -1, none.as_ptr()));
+        put("pb_reset_key_request", pb_reset_key_request(id));
+        put(
+            "pb_reset_key_answer",
+            pb_reset_key_answer(id, none.as_ptr(), false),
+        );
+        put("pb_reset_duo_address", pb_reset_duo_address(id));
+        put(
+            "pb_reset_duo_finish",
+            pb_reset_duo_finish(id, none.as_ptr()),
+        );
+        put("pb_reset_leave", pb_reset_leave(id));
+        put("pb_remember_check", pb_remember_check(id));
+        put("pb_remember_check_not_now", pb_remember_check_not_now(id));
+        put(
+            "pb_two_step_skipped_not_now",
+            pb_two_step_skipped_not_now(id),
+        );
         put("pb_delete_account", pb_delete_account(id, not_it.as_ptr()));
         put("pb_plans", pb_plans(id));
         put("pb_own_health_seen_by", pb_own_health_seen_by(id));
@@ -1698,6 +1731,19 @@ fn every_call_on_a_local_vault_sends_nothing_and_each_refusal_says_so() {
         ("pb_authenticator_start", ACCOUNT),
         ("pb_authenticator_finish", ACCOUNT),
         ("pb_change_master_password", ACCOUNT),
+        ("pb_reset_confirm_pin", ACCOUNT),
+        ("pb_reset_challenge", ACCOUNT),
+        ("pb_reset_email_code", ACCOUNT),
+        ("pb_reset_new_password", ACCOUNT),
+        ("pb_reset_save", ACCOUNT),
+        ("pb_reset_key_request", ACCOUNT),
+        ("pb_reset_key_answer", ACCOUNT),
+        ("pb_reset_duo_address", ACCOUNT),
+        ("pb_reset_duo_finish", ACCOUNT),
+        ("pb_reset_leave", ACCOUNT),
+        ("pb_remember_check", ACCOUNT),
+        ("pb_remember_check_not_now", ACCOUNT),
+        ("pb_two_step_skipped_not_now", ACCOUNT),
         ("pb_delete_account", ACCOUNT),
         ("pb_plans", ACCOUNT),
         ("pb_own_health_seen_by", ACCOUNT),
@@ -2206,6 +2252,16 @@ fn the_same_calls_on_an_account_are_written_down() {
     for (name, answer) in &walked.answers {
         assert_ne!(answer["local"], true, "{name}: {answer}");
     }
+    // Unlocked with the master password: no unlock made for a reset, so
+    // its challenge sends nothing.
+    assert_eq!(
+        walked.get("pb_reset_challenge")["error"],
+        "Unlock again to set a new master password on this device."
+    );
+    assert!(
+        !asked.iter().any(|a| a.contains("without-current")),
+        "{asked:?}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

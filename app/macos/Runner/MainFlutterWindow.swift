@@ -498,16 +498,25 @@ class MainFlutterWindow: NSWindow {
       TouchID.enroll(account: arguments?["account"] as? String ?? "", core: core) { on, error in
         result(["ok": error == nil, "on": on, "error": error as Any])
       }
+    // With "for" "reset", the unlock made for setting a new master password
+    // on this Mac, and its prompt says so.
     case "biometricUnlock":
       guard let core = core() else { return result(["ok": false, "unlocked": false, "error": TouchID.off]) }
-      TouchID.unlock(account: arguments?["account"] as? String ?? "", core: core) { unlocked, error in
+      let reset = arguments?["for"] as? String == "reset"
+      TouchID.unlock(
+        account: arguments?["account"] as? String ?? "", core: core,
+        reason: reset ? "set a new master password" : "unlock your vault"
+      ) { unlocked, error in
         result(["ok": error == nil, "unlocked": unlocked, "error": error as Any])
       }
-    // Confirming it's the person, to approve a sign-in from another device.
+    // Confirming it's the person, to approve a sign-in from another device
+    // (or with "for" "reset", to set a new master password while unlocked).
     case "biometricConfirmApproval":
       guard let core = core() else { return result(["ok": false, "confirmed": false, "error": TouchID.off]) }
+      let reset = arguments?["for"] as? String == "reset"
       TouchID.unlock(
-        account: arguments?["account"] as? String ?? "", core: core, reason: "approve a sign-in", forApproval: true
+        account: arguments?["account"] as? String ?? "", core: core,
+        reason: reset ? "set a new master password" : "approve a sign-in", forApproval: true
       ) { confirmed, error in
         result(["ok": error == nil, "confirmed": confirmed, "error": error as Any])
       }

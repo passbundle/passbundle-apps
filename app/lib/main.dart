@@ -10,7 +10,10 @@
 // a damaged vault's lock screen. "Forgot your master password?" on an
 // account's lock screen gets back into it by its server and email, on the
 // sign-in screen's pages (getting_back.dart), with nothing signed out; the
-// first screen offers a request kept here ("Go to it"). A new master
+// first screen offers a request kept here ("Go to it"). Where the account's
+// PIN or biometrics are on, "Forgot your master password?" first offers "Set
+// a new master password on this device", whose pages show in front of the
+// vault it unlocks for that (unlocked_reset.dart). A new master
 // password set in Settings (account_password.dart) signs in again, through
 // the sign-in screen's two-step login where it asks. After "This wasn't me",
 // an account's vault waits for a new master password at each unlock,
@@ -36,6 +39,7 @@ import 'push.dart';
 import 'recovery_notices.dart';
 import 'sign_in.dart';
 import 'theme.dart';
+import 'unlocked_reset.dart';
 import 'updates.dart';
 import 'vault.dart';
 import 'window_chrome.dart';
@@ -163,8 +167,9 @@ class _PassBundleAppState extends State<PassBundleApp> {
       return false;
     }
     mustChange.remove(change.account);
+    resettingFor = null;
     if (change.answer.ok && change.answer.body['step'] == 'done') {
-      showVaultAfterChange();
+      showVaultAfterChange(change.said);
     } else {
       signingInAfterChange = change;
       refresh();
@@ -172,8 +177,9 @@ class _PassBundleAppState extends State<PassBundleApp> {
     return true;
   }
 
-  /// The vault, signed in with the new master password, saying so.
-  void showVaultAfterChange() {
+  /// The vault, signed in with the new master password, saying so ([said]:
+  /// Settings' words, or a reset's).
+  void showVaultAfterChange([String said = passwordChanged]) {
     final account = Core.account;
     signingInAfterChange = null;
     newPasswords++;
@@ -181,9 +187,7 @@ class _PassBundleAppState extends State<PassBundleApp> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final context = shownContext;
       if (!mounted || Core.account != account || context == null) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text(passwordChanged)));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(said)));
     });
   }
 
@@ -191,6 +195,12 @@ class _PassBundleAppState extends State<PassBundleApp> {
   /// id): getting back into it (getting_back.dart), until that's left, or
   /// the account shown changes or unlocks.
   String? gettingBackFor;
+
+  /// "Set a new master password on this device" from this account's lock
+  /// screen (by its id), which unlocked it for that (unlocked_reset.dart):
+  /// the reset's pages in front of the vault, until they're left, or the
+  /// account shown changes or locks.
+  String? resettingFor;
 
   /// The first screen's "Go to it": the sign-in screen opens on that kept
   /// request's wait.
@@ -428,6 +438,9 @@ class _PassBundleAppState extends State<PassBundleApp> {
       }
       if (state['state'] != 'locked' || gettingBackFor != Core.account) {
         gettingBackFor = null;
+      }
+      if (state['state'] != 'unlocked' || resettingFor != Core.account) {
+        resettingFor = null;
       }
       this.withPassword = withPassword;
       // Shown unlocked (or signed out): an ask from before is done with.
@@ -694,7 +707,7 @@ class _PassBundleAppState extends State<PassBundleApp> {
         server: server,
         email: email,
         afterPasswordChange: change.answer,
-        onSignedIn: showVaultAfterChange,
+        onSignedIn: () => showVaultAfterChange(change.said),
         onCancel: () {
           signingInAfterChange = null;
           cancelSigningIn();
@@ -761,6 +774,12 @@ class _PassBundleAppState extends State<PassBundleApp> {
         server: server!,
         menu: menu,
         onForgot: () => setState(() => gettingBackFor = Core.account),
+        // Unlocked for a new master password: the reset's pages, then the
+        // vault.
+        onReset: () {
+          resettingFor = Core.account;
+          refresh();
+        },
         promptBiometric: promptBiometric,
         onPrompted: () => setState(() => biometricAsksTaken = biometricAsks),
         recoveryWaiting: lockedRecoveries.waiting.contains(Core.account),
@@ -776,6 +795,13 @@ class _PassBundleAppState extends State<PassBundleApp> {
           core.signOut();
           refresh();
         },
+      );
+    } else if (resettingFor == Core.account && state['state'] == 'unlocked') {
+      home = UnlockedResetScreen(
+        account: Core.account,
+        email: email ?? '',
+        server: server ?? '',
+        onLeave: () => setState(() => resettingFor = null),
       );
     } else if (mustChange[Core.account] case final masterPassword?
         when state['state'] == 'unlocked') {

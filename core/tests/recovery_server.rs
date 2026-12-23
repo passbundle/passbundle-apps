@@ -6,8 +6,10 @@
 //! recovery code and registering the user key's signing key; forgetting the
 //! master password and getting back in with the code on another device, the
 //! request kept there, seen and canceled from a device still signed in, and
-//! its wait made to pass; Strict at sign-up; and a lost second step, which a
-//! server that sends no email (as test-server.sh's doesn't) refuses.
+//! its wait made to pass; Strict at sign-up; a lost second step, which a
+//! server that sends no email (as test-server.sh's doesn't) refuses; and a
+//! new master password set from a device that still unlocks with its PIN,
+//! on the recovery code's wait, seen and canceled from another device.
 //!
 //! Set PB_TEST_SERVER to the server's URL and PB_TEST_SERVER_DB to its
 //! database (`<data folder>/db.sqlite3`, which the tests change to stand in
@@ -23,7 +25,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use passbundle_core::accounts::{Accounts, Came};
-use passbundle_core::app::Step;
+use passbundle_core::app::{ResetSaved, Step};
 use passbundle_core::secrets::MemorySecretStore;
 use passbundle_core::signup::PreparedAccount;
 use passbundle_core::totp::Totp;
@@ -417,5 +419,76 @@ fn a_server_that_sends_no_email_refuses_a_lost_second_step() {
             .unwrap_err()
             .to_string(),
         NO_EMAIL
+    );
+}
+
+#[test]
+fn a_new_master_password_from_a_device_that_still_unlocks_waits_and_another_cancels_it() {
+    let Some((url, _)) = server("a reset from a device that still unlocks") else {
+        return;
+    };
+    let email = new_email("reset");
+    let mut phone = Device::new();
+    sign_up(&mut phone, &url, &email, false).unwrap();
+    let id = phone.accounts.active().unwrap().to_owned();
+    // Another device signed in, which hears of it and cancels it.
+    let mut laptop = Device::new();
+    assert_eq!(
+        laptop.accounts.sign_in(&url, &email, PASSWORD).unwrap(),
+        Step::Done
+    );
+    // The PIN, then an unlock with it: the unlock made for the reset
+    // (DESIGN.md, "A device that still unlocks (D47.5)").
+    phone
+        .accounts
+        .app(&id)
+        .unwrap()
+        .set_pin(PASSWORD, "2580")
+        .unwrap();
+    phone.accounts.lock(&id);
+    let app = phone.accounts.app(&id).unwrap();
+    app.unlock_with_pin("2580").unwrap();
+    app.sync().unwrap();
+    let challenge = app.reset_challenge(false, None).unwrap();
+    assert_eq!(challenge["unlockedWith"], "pin", "{challenge}");
+    assert_eq!(challenge["waitHours"], 72, "{challenge}");
+    app.reset_new_password(NEW).unwrap();
+    let ResetSaved::Answer(saved) = app.reset_save(None, "").unwrap() else {
+        panic!("saved at once, with the recovery code's wait of 3 days");
+    };
+    assert_eq!(saved["stage"], "waiting", "{saved}");
+    assert_eq!(saved["kind"], "pin-reset", "{saved}");
+    // The phone's own request, as its waiting list has it.
+    let own = app.recovery_waiting().unwrap();
+    assert!(
+        own["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["kind"] == "pin-reset" && r["thisDevice"] == true),
+        "{own}"
+    );
+    // The laptop sees it as another device's, and cancels it.
+    let waiting = laptop.active().recovery_waiting().unwrap();
+    let request = waiting["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["kind"] == "pin-reset")
+        .unwrap_or_else(|| panic!("listed: {waiting}"))
+        .clone();
+    assert_eq!(request["thisDevice"], false);
+    let canceled = laptop
+        .active()
+        .recovery_cancel(request["id"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(canceled["canceled"], true, "{canceled}");
+    assert_eq!(canceled["kind"], "pin-reset");
+    // Nothing changed: the old master password still signs in, the new one doesn't.
+    let mut third = Device::new();
+    assert!(third.accounts.sign_in(&url, &email, NEW).is_err());
+    assert_eq!(
+        third.accounts.sign_in(&url, &email, PASSWORD).unwrap(),
+        Step::Done
     );
 }

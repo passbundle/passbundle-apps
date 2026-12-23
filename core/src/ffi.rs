@@ -2060,9 +2060,10 @@ pub unsafe extern "C" fn pb_sign_out_device(
 /// Whether to show "Check your second step still works" over the vault
 /// (DESIGN.md in the meta repo, "Two-step login at sign-up (D47.2)", "The
 /// check-up, a week later"; `GET /api/keykeeper/two-step-checkup`): `{ok,
-/// due, providers}`, `due` false for the rest of the day after "Not now"
-/// (`pb_two_step_checkup_not_now`), and `providers` the methods it can
-/// check.
+/// due, providers, securityKey, securityKeyWhyNot}`, `due` false for the
+/// rest of the day after "Not now" (`pb_two_step_checkup_not_now`),
+/// `providers` the methods it can check, and how this device reaches a
+/// security key (or why it can't), as a sign-in's offer says it.
 ///
 /// # Safety
 /// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
@@ -2085,8 +2086,10 @@ pub unsafe extern "C" fn pb_two_step_checkup_not_now(account: *const c_char) -> 
 
 /// The check-up's "Check it" with a code (`POST
 /// /api/keykeeper/two-step-checkup`, `provider` and `token` as a sign-in
-/// sends them): `{ok, works}`, a wrong code being `works: false`, not a
-/// refusal. A refusal never quotes the code. A security key's check goes
+/// sends them: an authenticator app's trimmed, a YubiKey's read as the key
+/// types it, refused before anything is sent when it can't be one): `{ok,
+/// works}`, a wrong code being `works: false`, not a refusal. A refusal
+/// never quotes the code. A security key's check goes
 /// through `pb_two_step_checkup_key_request` and
 /// `pb_two_step_checkup_key_answer`.
 ///
@@ -2310,6 +2313,333 @@ pub unsafe extern "C" fn pb_change_master_password(
         }
         let result = a.change_master_password(&account, &current, &new);
         signed_in(a, result)
+    })
+}
+
+// A new master password from a device that still unlocks (app/
+// unlocked_reset.rs; DESIGN.md in the meta repo, "A device that still
+// unlocks (D47.5)", its first part: every reset on the recovery code's
+// wait), from an account's open vault, after the unlock made for it (its
+// PIN, its biometrics' prompt that says "Set a new master password", or
+// Windows Hello's own). In memory only, until it's saved or left, or the
+// account locks. A refusal is `failed`'s, with `field` "emailCode" for the
+// code by email's, "password" for the new master password's (the rules,
+// the leaked passwords' check, and the organization's policy), and
+// "secondStep" for the second step's.
+
+/// A reset's refusal, with the field it's about.
+fn reset_failed(e: Error) -> Value {
+    let field = match &e {
+        Error::Recovery(words) if crate::app::EMAIL_CODE_REFUSALS.contains(&words.as_str()) => {
+            Some("emailCode")
+        }
+        Error::Recovery(words) if words.starts_with("Your organization requires") => {
+            Some("password")
+        }
+        Error::WrongCode | Error::TwoStep(_) => Some("secondStep"),
+        _ => None,
+    };
+    let mut answer = failed(e);
+    if let Some(field) = field {
+        answer["field"] = field.into();
+    }
+    answer
+}
+
+fn reset_result(result: crate::Result<Value>) -> Value {
+    match result {
+        Ok(value) => recovery_result(Ok(value)),
+        Err(e) => reset_failed(e),
+    }
+}
+
+fn reset_done(result: crate::Result<()>) -> Value {
+    reset_result(result.map(|()| json!({})))
+}
+
+/// What a reset's save answered: `stage` "waiting" with the request
+/// (`id`, `kind`, `startedAt`, `endsAt`, `unlockedWith`); "secondStep" with
+/// the offer again, as `pb_reset_challenge` answers it, when the server
+/// asks for the second step again; or "done", saved at once, with where
+/// signing in again with the new master password got to, as `pb_sign_in`
+/// answers (`ok` false with its `error` when that sign-in didn't finish).
+fn reset_answer(accounts: &Accounts, result: crate::Result<crate::app::ResetSaved>) -> Value {
+    use crate::app::ResetSaved;
+    match result {
+        Ok(ResetSaved::Answer(said)) => recovery_result(Ok(said)),
+        Ok(ResetSaved::SignedInAgain(said, step)) => {
+            let mut answer = signed_in(accounts, step);
+            for (key, value) in said.as_object().into_iter().flatten() {
+                answer[key] = value.clone();
+            }
+            answer
+        }
+        Err(e) => reset_failed(e),
+    }
+}
+
+/// A provider as the bridge takes it: a negative number for none.
+fn provider_of(provider: i32) -> Option<u8> {
+    u8::try_from(provider).ok()
+}
+
+/// The PIN typed again while the account is unlocked, as the unlock made
+/// for a reset from this device: checked as unlocking checks it, wrong
+/// tries counted the same. `{ok}`, or the PIN's refusal with `pinOn`, as
+/// `pb_pin_unlock` answers. Nothing is sent.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_reset_confirm_pin(
+    account: *const c_char,
+    pin: *const c_char,
+) -> *mut c_char {
+    let account = text(account);
+    let pin = Zeroizing::new(text(pin));
+    with_app(&account, |app| match app.confirm_reset_with_pin(&pin) {
+        Ok(()) => json!({ "ok": true }),
+        Err(e) => {
+            let mut answer = failed(e);
+            answer["pinOn"] = json!(app.pin_status() == crate::app::PinStatus::On);
+            answer
+        }
+    })
+}
+
+/// The reset's challenge (`POST /api/keykeeper/password/without-current/
+/// challenge`): the first one within two minutes of the unlock made for it,
+/// any after it with the same reset. `send_code` sends another code by
+/// email; `provider` 1 sends the email method's code where it goes to
+/// another address (a negative number for none). `{ok, secondStep,
+/// providers, email, yubikeyNfc, securityKey, securityKeyWhyNot, emailTo,
+/// emailSent, emailExpiresAt, sendsEmail, waitHours, unlockedWith}`,
+/// `unlockedWith` being "pin", "windowsHello", or "biometric", and
+/// `providers` empty where the reset's own code by email stands for the
+/// second step. Never the challenge.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_reset_challenge(
+    account: *const c_char,
+    send_code: bool,
+    provider: i32,
+) -> *mut c_char {
+    let account = text(account);
+    with_app_waiting(&account, |app| {
+        reset_result(app.reset_challenge(send_code, provider_of(provider)))
+    })
+}
+
+/// The code from the reset's email, kept for the save. `{ok}`. Nothing is
+/// sent.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_reset_email_code(
+    account: *const c_char,
+    code: *const c_char,
+) -> *mut c_char {
+    let account = text(account);
+    let code = Zeroizing::new(text(code));
+    with_app(&account, |app| reset_done(app.reset_email_code(&code)))
+}
+
+/// The reset's new master password, checked (our rules for the account's
+/// email and name, the organizations' policy, the leaked passwords' check)
+/// and kept for the save with the user key under it. `{ok}`.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_reset_new_password(
+    account: *const c_char,
+    password: *const c_char,
+) -> *mut c_char {
+    let account = text(account);
+    let password = Zeroizing::new(text(password));
+    with_app_waiting(&account, |app| {
+        reset_done(app.reset_new_password(&password))
+    })
+}
+
+/// The reset's save (`POST /api/keykeeper/password/without-current`),
+/// signed over the latest challenge, with the email's code and the new
+/// master password kept, and a typed second step: `provider` 0, 1, or 3
+/// with its `token`, or a negative number where the challenge asked none.
+/// As `reset_answer` says.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_reset_save(
+    account: *const c_char,
+    provider: i32,
+    token: *const c_char,
+) -> *mut c_char {
+    let account = text(account);
+    let token = Zeroizing::new(text(token));
+    with_accounts_waiting(|a| {
+        if a.is_local(&account) {
+            return NotLocal::Account.refused();
+        }
+        let result = a.reset_save(&account, |app| {
+            app.reset_save(provider_of(provider), &token)
+        });
+        reset_answer(a, result)
+    })
+}
+
+/// Prepares the reset's security key check: a fresh challenge, whose
+/// WebAuthn request is the reset's own, for `pb_reset_key_answer`. `{ok}`.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_reset_key_request(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_app_waiting(&account, |app| reset_done(app.reset_key_request()))
+}
+
+/// Asks the security key for the check `pb_reset_key_request` prepared,
+/// without the accounts while the key waits for the person (with the PIN
+/// the person typed after the key asked for one: `pin` empty for none, and
+/// on its last try only with `last_try`), then saves with its answer as
+/// provider 7, at once. As `reset_answer` says, or `securityKeyPin`
+/// (`failed`) when the key asks for its PIN. A check prepared since in its
+/// place is `canceled`.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_reset_key_answer(
+    account: *const c_char,
+    pin: *const c_char,
+    last_try: bool,
+) -> *mut c_char {
+    let account = text(account);
+    let pin = Zeroizing::new(text(pin));
+    out(waiting(|| {
+        let mut request = None;
+        let asked = accounts_value(|a| {
+            on_account(a, &account, NotLocal::Account, |app| {
+                match app.reset_key_pending() {
+                    Ok(r) => {
+                        request = Some(r);
+                        json!({"ok":true})
+                    }
+                    Err(e) => reset_failed(e),
+                }
+            })
+        });
+        let Some(request) = request else { return asked };
+        let pin = if pin.is_empty() {
+            None
+        } else {
+            match crate::security_key::Pin::new(&pin, last_try) {
+                Ok(p) => Some(p),
+                Err(e) => return reset_failed(e),
+            }
+        };
+        let answer = match crate::security_key::ask(&request, pin.as_ref()) {
+            Ok(answer) => answer,
+            Err(e) => return reset_failed(e),
+        };
+        accounts_value(|a| {
+            let result = a.reset_save(&account, |app| app.reset_key_answer(&request, &answer));
+            reset_answer(a, result)
+        })
+    }))
+}
+
+/// Duo's Universal Prompt address for the reset, from a fresh challenge,
+/// for the browser: `{ok, url}`.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_reset_duo_address(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_app_waiting(&account, |app| {
+        reset_result(app.reset_duo_address().map(|url| json!({ "url": url })))
+    })
+}
+
+/// The reset's save with Duo's answer, the link the browser hands back
+/// (`passbundle://duo-callback?...`), checked against the reset's Duo
+/// state. As `reset_answer` says.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_reset_duo_finish(
+    account: *const c_char,
+    link: *const c_char,
+) -> *mut c_char {
+    let account = text(account);
+    let link = Zeroizing::new(text(link));
+    with_accounts_waiting(|a| {
+        if a.is_local(&account) {
+            return NotLocal::Account.refused();
+        }
+        let result = a.reset_save(&account, |app| app.reset_duo_finish(&link));
+        reset_answer(a, result)
+    })
+}
+
+/// The screens left the reset: what it kept in memory (the challenge, the
+/// email's code, the new master password) goes. `{ok}`.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_reset_leave(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_app(&account, |app| {
+        app.reset_leave();
+        json!({ "ok": true })
+    })
+}
+
+/// Whether the lock screen asks for the master password this time where a
+/// PIN, biometrics, or Windows Hello is on ("Do you still remember it",
+/// remember_check.rs: 3 days after the account's first unlock here or a
+/// new master password, a month after that, then every three months):
+/// `{ok, due}`, read from the account's folder, locked or not. Nothing is
+/// sent.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_remember_check(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_app(&account, |app| recovery_result(app.remember_check()))
+}
+
+/// "Not now" to the check: it asks again in a day. `{ok}`.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_remember_check_not_now(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_app(&account, |app| done(app.remember_check_not_now()))
+}
+
+/// "Not now" on the line a week after skipping the second step at sign-up
+/// (`twoStepSkipped` in `pb_sync`'s answer): the skip is let go on this
+/// device, and the usual nudge goes on. `{ok}`. Nothing is sent.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_two_step_skipped_not_now(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_app(&account, |app| {
+        app.two_step_skipped_not_now();
+        json!({ "ok": true })
     })
 }
 
@@ -3173,10 +3503,14 @@ pub unsafe extern "C" fn pb_unlock(account: *const c_char, password: *const c_ch
     })
 }
 
-/// Brings an account up to date from its server: `{ok, twoStepNudge}`, with
-/// which nudge about two-step login its vault shows ("setUp", "stronger",
-/// or null; two_step_nudge.rs), asked once the sync is in. Offline, how old
-/// the copy kept here is (`keptSecondsAgo`).
+/// Brings an account up to date from its server: `{ok, twoStepNudge,
+/// twoStepSkipped, twoStepCheckup}`, with which nudge about two-step login
+/// its vault shows ("setUp", "stronger", or null; two_step_nudge.rs), asked
+/// once the sync is in, or in its place, for the second week after skipping
+/// the second step at sign-up here, the skip's line in its server's form
+/// ("withEmail", "checkOff", "noEmail", or null); and the second step's
+/// check-up while it's due, as `pb_two_step_checkup` answers it, or null.
+/// Offline, how old the copy kept here is (`keptSecondsAgo`).
 ///
 /// # Safety
 /// `account` is null or a NUL-terminated UTF-8 string, valid for the call.
@@ -3184,7 +3518,11 @@ pub unsafe extern "C" fn pb_unlock(account: *const c_char, password: *const c_ch
 pub unsafe extern "C" fn pb_sync(account: *const c_char) -> *mut c_char {
     let account = text(account);
     with_app_waiting(&account, |app| match app.sync() {
-        Ok(()) => json!({ "ok": true, "twoStepNudge": app.two_step_nudge() }),
+        Ok(()) => {
+            let mut answer = app.two_step_lines();
+            answer["ok"] = true.into();
+            answer
+        }
         // Offline: how old the copy kept here is, for the screens to say.
         Err(e) if e.offline() => {
             let mut answer = failed(e);

@@ -26,12 +26,20 @@
 // sign-in waits on a step or doesn't finish. While an account is locked, its
 // lock screen says when someone is getting back into it, and nothing more
 // (recovery_notices.dart, "Notices and Cancel" in DESIGN.md in the meta repo).
+// Where its PIN or biometrics are on, the lock screen's "Forgot your master
+// password?" first offers "Set a new master password on this device"
+// (unlocked_reset.dart; "A device that still unlocks (D47.5)"), and at a "do
+// you still remember it" check (core/src/remember_check.rs: 3 days after the
+// account's first unlock here or a new master password, a month after that,
+// then every three months) it asks for the master password this time, with
+// the local vaults' words, "Not now", and "I don't remember it".
 import 'package:flutter/material.dart';
 
 import 'accounts.dart';
 import 'core.dart';
 import 'device_sign_in.dart';
 import 'getting_back.dart';
+import 'local_vault.dart' show rememberedWords;
 import 'lost_second_step.dart';
 import 'master_password.dart';
 import 'new_device.dart';
@@ -42,6 +50,7 @@ import 'sign_up_second_step.dart';
 import 'sso.dart';
 import 'theme.dart';
 import 'two_step.dart';
+import 'unlocked_reset.dart';
 import 'widgets.dart';
 
 final _measuring = testSetting('PB_MEASURE') == '1';
@@ -1553,6 +1562,7 @@ class UnlockScreen extends StatefulWidget {
     this.promptBiometric = false,
     this.onPrompted,
     this.onForgot,
+    this.onReset,
     this.recoveryWaiting = false,
   });
 
@@ -1568,6 +1578,11 @@ class UnlockScreen extends StatefulWidget {
   /// server and email (getting_back.dart). Nothing is signed out (the web
   /// build's review, RW-R7); its finish signs this account in again here.
   final VoidCallback? onForgot;
+
+  /// "Set a new master password on this device" (unlocked_reset.dart), or
+  /// "I don't remember it" at a "do you still remember it" check: the
+  /// unlock made for it opened the vault, and the reset's pages come next.
+  final VoidCallback? onReset;
 
   /// On a phone, as the app opens or comes back to the front locked: ask
   /// for the biometric by itself, once ([onPrompted] says it was), rather
@@ -1613,12 +1628,19 @@ class _UnlockScreenState extends State<UnlockScreen> {
   /// The prompt asked for by itself is up ([promptIfAsked]).
   bool prompting = false;
 
+  /// "Do you still remember it" is due (core/src/remember_check.rs), and
+  /// asks for the master password this time while a PIN or biometrics is
+  /// on ([checking]), until "Not now".
+  bool rememberDue = false;
+  bool get checking => rememberDue && (pinOn || method != null);
+
   @override
   void initState() {
     super.initState();
     if (_measuring) {
       WidgetsBinding.instance.addPostFrameCallback((_) => unlock());
     } else {
+      rememberDue = Core().rememberCheck(Core.account)['due'] == true;
       Core.biometricStatus().then((status) {
         if (!mounted) return;
         final setUp = status['status'] == 'setUp';
@@ -1635,8 +1657,9 @@ class _UnlockScreenState extends State<UnlockScreen> {
       Core.pinStatus().then((status) {
         if (!mounted || status['status'] != 'on') return;
         // The PIN's field, unless the person is already typing their
-        // master password (or unlocking): then only the way to it.
-        final switching = !working && password.text.isEmpty;
+        // master password (or unlocking), or the check asks for it: then
+        // only the way to it.
+        final switching = !working && password.text.isEmpty && !rememberDue;
         setState(() {
           pinOn = true;
           if (switching) usingPin = true;
@@ -1694,7 +1717,8 @@ class _UnlockScreenState extends State<UnlockScreen> {
         !widget.promptBiometric ||
         method == null ||
         working ||
-        prompting) {
+        prompting ||
+        checking) {
       return;
     }
     prompting = true;
@@ -1760,12 +1784,45 @@ class _UnlockScreenState extends State<UnlockScreen> {
     if (mounted) widget.onForgot?.call();
   }
 
-  /// The place for the reset from a device that still unlocks (DESIGN.md in
-  /// the meta repo, "A device that still unlocks (D47.5)"): a later part
-  /// offers it here, in front of the recovery code, where this account's
-  /// PIN or biometrics are on ([pinOn], [method]), and answers true when it
-  /// took over. Not built yet: the recovery code's path follows.
-  Future<bool> resetFromThisDevice() async => false;
+  /// The reset from a device that still unlocks (DESIGN.md in the meta
+  /// repo, "A device that still unlocks (D47.5)"; unlocked_reset.dart): where
+  /// this account's PIN or biometrics are on ([pinOn], [method]), "Set a new
+  /// master password on this device" first, beside "Use my recovery code".
+  /// True when it took over (or the person picked neither); false for the
+  /// recovery code's path.
+  Future<bool> resetFromThisDevice() async {
+    if (widget.onReset == null || (!pinOn && method == null)) return false;
+    final way = await askHowToGetBackIn(context);
+    if (way == 'code') return false;
+    if (way == 'here') await resetHere();
+    return true;
+  }
+
+  /// The unlock made for the reset ([unlockForReset]), then its pages
+  /// ([UnlockScreen.onReset]).
+  Future<void> resetHere() async {
+    password.clear();
+    setState(() => error = null);
+    final unlocked = await unlockForReset(
+      context,
+      locked: true,
+      pinOn: pinOn,
+      method: method,
+    );
+    if (unlocked && mounted) widget.onReset?.call();
+  }
+
+  /// "Not now" to the check: it asks again in a day; the PIN and
+  /// biometrics as on any other day.
+  void notNow() {
+    Core().rememberCheckNotNow(Core.account);
+    setState(() {
+      rememberDue = false;
+      error = null;
+      if (pinOn && password.text.isEmpty) usingPin = true;
+    });
+    focusField();
+  }
 
   Future<void> unlock() async {
     final typed = password.text;
@@ -1800,7 +1857,17 @@ class _UnlockScreenState extends State<UnlockScreen> {
         lockedRecoveryLine(context),
         const SizedBox(height: 16),
       ],
-      if (usingPin)
+      if (checking)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 14),
+          child: Text(
+            rememberedWords,
+            key: const ValueKey('remember-check'),
+            textAlign: TextAlign.center,
+            style: TextStyle(color: context.colors.muted, fontSize: 14),
+          ),
+        ),
+      if (usingPin && !checking)
         SecretCopy(
           child: TextField(
             key: const ValueKey('unlock-pin'),
@@ -1861,19 +1928,33 @@ class _UnlockScreenState extends State<UnlockScreen> {
             ),
           ),
         ),
-      if (!usingPin && widget.onForgot != null)
+      if ((!usingPin || checking) && widget.onForgot != null)
         forgotLink(
           context,
           key: const ValueKey('forgot-master-password'),
           onPressed: working ? null : forgot,
         ),
-      SizedBox(height: !usingPin && widget.onForgot != null ? 8 : 16),
+      SizedBox(
+        height: (!usingPin || checking) && widget.onForgot != null ? 8 : 16,
+      ),
       WorkingButton(
         label: 'Unlock',
         working: working,
-        onPressed: usingPin ? unlockWithPin : unlock,
+        onPressed: usingPin && !checking ? unlockWithPin : unlock,
       ),
-      if (pinOn)
+      if (checking) ...[
+        TextButton(
+          key: const ValueKey('remember-check-not-now'),
+          onPressed: working ? null : notNow,
+          child: const Text('Not now'),
+        ),
+        if (widget.onReset != null)
+          TextButton(
+            key: const ValueKey('remember-check-forgot'),
+            onPressed: working ? null : resetHere,
+            child: const Text(dontRemember),
+          ),
+      ] else if (pinOn)
         TextButton(
           key: const ValueKey('pin-or-password'),
           onPressed: working ? null : () => usePin(!usingPin),
@@ -1883,7 +1964,7 @@ class _UnlockScreenState extends State<UnlockScreen> {
                 : 'Use your PIN instead',
           ),
         ),
-      if (method != null) ...[
+      if (method != null && !checking) ...[
         const SizedBox(height: 10),
         OutlinedButton.icon(
           // As tall as Unlock above it.

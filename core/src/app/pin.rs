@@ -5,9 +5,13 @@
 //! A PIN opens the vault and nothing else. Nothing here sets what an item's
 //! master password re-prompt or a sign-in's approval check (`reprompted`,
 //! `confirmed`), and a vault a PIN opened doesn't hand its user key to the
-//! device's biometric store (`opened_with_pin`).
+//! device's biometric store (`opened_with_pin`). A new master password from
+//! this device (unlocked_reset.rs) takes the PIN as the unlock made for it:
+//! typed to unlock, or typed again while the vault is open
+//! (`confirm_reset_with_pin`).
 
-use super::App;
+use super::{App, Unlocked};
+use crate::crypto::SymmetricKey;
 use crate::error::{Error, Result};
 use crate::lock_policy::LockPolicy;
 use crate::pin::{self, For, Kept, Opened, Record, MAX_WRONG_TRIES};
@@ -126,7 +130,56 @@ impl App {
     }
 
     /// Unlocks the vault kept on this device with the account's PIN, without
-    /// the network, in the order the design gives:
+    /// the network, in the order the design gives (`pin_opens`, steps 1 to
+    /// 6), then opens the vault with the key it gave: a right PIN writes the
+    /// count back to zero. A reset from this device may take it as the
+    /// unlock made for it.
+    pub fn unlock_with_pin(&mut self, pin: &str) -> Result<()> {
+        let (key, mut kept, sync) = self.pin_opens(pin)?;
+        match Vault::open(&sync, key) {
+            Ok(vault) => {
+                kept.wrong_tries = 0;
+                // If this can't be written the count stays one higher, which
+                // only ever costs the person a try.
+                let _ = kept.write(&self.store);
+                self.opened(vault);
+                self.opened_with_pin = true;
+                self.proven(Unlocked::Pin);
+                Ok(())
+            }
+            // The right PIN for a key that no longer opens the vault kept
+            // here (the account's key changed): out of date, and removed.
+            Err(Error::Refused(_)) | Err(Error::Damaged(_)) => {
+                pin::forget(&self.store);
+                Err(Error::NoPin)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The PIN typed again while the vault is open, for a new master
+    /// password from this device (unlocked_reset.rs; DESIGN.md in the meta
+    /// repo, "A device that still unlocks (D47.5)", "the PIN typed again"):
+    /// checked as unlocking checks it, wrong tries counted the same, and the
+    /// key it opens compared with the open vault's. Nothing else changes.
+    pub fn confirm_reset_with_pin(&mut self, pin: &str) -> Result<()> {
+        if self.vault.is_none() {
+            return Err(Error::SignedOut);
+        }
+        let (key, mut kept, _) = self.pin_opens(pin)?;
+        let vault = self.vault.as_ref().ok_or(Error::SignedOut)?;
+        if !super::same_key(vault.user_key(), &key) {
+            pin::forget(&self.store);
+            return Err(Error::NoPin);
+        }
+        kept.wrong_tries = 0;
+        let _ = kept.write(&self.store);
+        self.proven(Unlocked::Pin);
+        Ok(())
+    }
+
+    /// What the account's PIN opens, without the network, in the order the
+    /// design gives:
     ///
     /// 1. No PIN kept, or a file this version can't read: `NoPin`.
     /// 2. The organization's policy and what the PIN was made for, against
@@ -139,10 +192,11 @@ impl App {
     ///    try isn't counted and the PIN stays. Then the count is written one
     ///    higher before Argon2id runs; if it can't be written, the try is
     ///    refused.
-    /// 6. A right PIN opens the vault and writes the count back to zero. A
-    ///    wrong one says how many tries are left (`WrongPin`), and the fifth
-    ///    removes the PIN (`PinTurnedOff`).
-    pub fn unlock_with_pin(&mut self, pin: &str) -> Result<()> {
+    /// 6. A right PIN gives the user key, with the kept record (its count
+    ///    still one higher, for the caller to write back) and the kept sync.
+    ///    A wrong one says how many tries are left (`WrongPin`), and the
+    ///    fifth removes the PIN (`PinTurnedOff`).
+    fn pin_opens(&self, pin: &str) -> Result<(SymmetricKey, Kept, Sync)> {
         let settings = self.settings.as_ref().ok_or(Error::SignedOut)?;
         let text = self.store.sync().ok_or(Error::SignedOut)?;
         // The AutoFill extension, and a device that can't seal, have no PIN;
@@ -194,40 +248,20 @@ impl App {
             user_id: &sync.profile.id,
             account: &self.id,
         };
-        let key = match record.open_in(pin, &whom, memory) {
-            Ok(Opened::Key(key)) => key,
+        match record.open_in(pin, &whom, memory) {
+            Ok(Opened::Key(key)) => Ok((key, kept, sync)),
             Ok(Opened::WrongPin) if kept.wrong_tries >= MAX_WRONG_TRIES => {
                 pin::forget(&self.store);
-                return Err(Error::PinTurnedOff);
+                Err(Error::PinTurnedOff)
             }
-            Ok(Opened::WrongPin) => {
-                return Err(Error::WrongPin {
-                    left: MAX_WRONG_TRIES - kept.wrong_tries,
-                })
-            }
+            Ok(Opened::WrongPin) => Err(Error::WrongPin {
+                left: MAX_WRONG_TRIES - kept.wrong_tries,
+            }),
             // A record no PIN opens.
             Err(_) => {
                 pin::forget(&self.store);
-                return Err(Error::NoPin);
-            }
-        };
-        match Vault::open(&sync, key) {
-            Ok(vault) => {
-                kept.wrong_tries = 0;
-                // If this can't be written the count stays one higher, which
-                // only ever costs the person a try.
-                let _ = kept.write(&self.store);
-                self.opened(vault);
-                self.opened_with_pin = true;
-                Ok(())
-            }
-            // The right PIN for a key that no longer opens the vault kept
-            // here (the account's key changed): out of date, and removed.
-            Err(Error::Refused(_)) | Err(Error::Damaged(_)) => {
-                pin::forget(&self.store);
                 Err(Error::NoPin)
             }
-            Err(e) => Err(e),
         }
     }
 

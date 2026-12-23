@@ -1505,6 +1505,27 @@ impl Accounts {
         }
     }
 
+    /// A save of a new master password from a device that still unlocks
+    /// (app/unlocked_reset.rs), made by `call` on the account `id`: where it
+    /// took effect at once and the account signed in again with it, the
+    /// others give up their sign-ins and that one goes on as a sign-in does,
+    /// as after `change_master_password`.
+    pub fn reset_save(
+        &mut self,
+        id: &str,
+        call: impl FnOnce(&mut App) -> Result<crate::app::ResetSaved>,
+    ) -> Result<crate::app::ResetSaved> {
+        use crate::app::ResetSaved;
+        match call(self.app_kept(id).ok_or(Error::SignedOut)?)? {
+            ResetSaved::SignedInAgain(said, Ok(step)) => {
+                self.give_up_others(id);
+                let step = self.after(id, Ok(step));
+                Ok(ResetSaved::SignedInAgain(said, step))
+            }
+            other => Ok(other),
+        }
+    }
+
     /// Two-step login's second step, for the sign-in waiting for it.
     pub fn finish_sign_in(&mut self, provider: u8, code: &str, remember: bool) -> Result<Step> {
         let id = self.signing_in.clone().ok_or(Error::SignedOut)?;

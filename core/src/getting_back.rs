@@ -1842,23 +1842,10 @@ fn finish_body(finishing: &Finishing) -> Result<Value> {
         &hash,
     );
     drop(signing);
-    let kdf = match finishing.kdf {
-        Kdf::Pbkdf2 { iterations } => json!({ "kdfType": 0, "iterations": iterations }),
-        Kdf::Argon2id {
-            iterations,
-            memory_mib,
-            parallelism,
-        } => json!({
-            "kdfType": 1,
-            "iterations": iterations,
-            "memory": memory_mib,
-            "parallelism": parallelism,
-        }),
-    };
     Ok(json!({
         "masterPasswordHash": password.hash.as_str(),
         "key": password.key,
-        "kdf": kdf,
+        "kdf": crate::server::kdf_body(&finishing.kdf),
         "recoveryCodeProofHash": code.proof_hash,
         "recoveryCodeWrap": code.wrap,
         "signature": signature,

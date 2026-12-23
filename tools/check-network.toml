@@ -299,6 +299,10 @@ why = "Tests: stand-ins for two accounts' servers, on this computer."
 uses = ["HttpServer"]
 why = "Tests: a stand-in for the server, on this computer."
 
+["app/test/remember_check_test.dart"]
+uses = ["HttpServer"]
+why = "Tests: a stand-in for the server, on this computer."
+
 ["app/test/rough_edges_test.dart"]
 uses = ["HttpServer"]
 why = "Tests: a stand-in for the server, on this computer."
@@ -327,10 +331,18 @@ why = "Tests: a stand-in for the server, on this computer."
 uses = ["HttpServer"]
 why = "Tests: a stand-in for the server, on this computer."
 
+["app/test/two_step_lines_test.dart"]
+uses = ["HttpServer"]
+why = "Tests: a stand-in for the server, on this computer."
+
 ["app/test/two_step_nudge_test.dart"]
 uses = ["HttpServer"]
 why = "Tests: a stand-in for the server, on this computer."
 
 ["app/test/two_step_server_test.dart"]
+uses = ["HttpServer"]
+why = "Tests: a stand-in for the server, on this computer."
+
+["app/test/unlocked_reset_test.dart"]
 uses = ["HttpServer"]
 why = "Tests: a stand-in for the server, on this computer."

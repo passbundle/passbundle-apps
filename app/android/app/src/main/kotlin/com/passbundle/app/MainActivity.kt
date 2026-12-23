@@ -154,13 +154,25 @@ class MainActivity : FlutterActivity() {
                         Biometric.enroll(this, call.argument<String>("account") ?: "") { on, error ->
                             result.success(mapOf("ok" to (error == null), "on" to on, "error" to error))
                         }
+                    // With "for" "reset", the unlock made for setting a new master
+                    // password on this device, and its prompt says so.
                     "biometricUnlock" ->
-                        Biometric.unlock(this, call.argument<String>("account") ?: "") { unlocked, error ->
+                        Biometric.unlock(
+                            this,
+                            call.argument<String>("account") ?: "",
+                            if (call.argument<String>("for") == "reset") "Set a new master password" else "Unlock PassBundle",
+                        ) { unlocked, error ->
                             result.success(mapOf("ok" to (error == null), "unlocked" to unlocked, "error" to error))
                         }
-                    // Confirming it's the person, to approve a sign-in from another device.
+                    // Confirming it's the person, to approve a sign-in from another device
+                    // (or with "for" "reset", to set a new master password while unlocked).
                     "biometricConfirmApproval" ->
-                        Biometric.unlock(this, call.argument<String>("account") ?: "", "Approve sign-in", forApproval = true) { confirmed, error ->
+                        Biometric.unlock(
+                            this,
+                            call.argument<String>("account") ?: "",
+                            if (call.argument<String>("for") == "reset") "Set a new master password" else "Approve sign-in",
+                            forApproval = true,
+                        ) { confirmed, error ->
                             result.success(mapOf("ok" to (error == null), "confirmed" to confirmed, "error" to error))
                         }
                     // Tests only: debug builds' stand-in for Android's prompt (false in a release build).

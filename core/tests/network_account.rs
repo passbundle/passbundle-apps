@@ -199,8 +199,26 @@ fn recovery_requests() -> Vec<passbundle_core::server::RecoveryRequest<'static>>
             new: "new",
             key: "wrap",
         },
+        ResetChallenge {
+            send_code: false,
+            provider: Some(1),
+        },
+        Reset {
+            hash: "hash",
+            key: "wrap",
+            kdf: &RESET_KDF,
+            challenge: "challenge",
+            signature: "signature",
+            email_code: Some("12345678"),
+            second_step: Some((0, "123456")),
+        },
     ]
 }
+
+/// The KDF settings a reset's request carries.
+const RESET_KDF: passbundle_core::kdf::Kdf = passbundle_core::kdf::Kdf::Pbkdf2 {
+    iterations: 600_000,
+};
 
 /// Every call the core has to the account's server. Each one's answer is
 /// read by its own tests, so here it may be one the call refuses: that it

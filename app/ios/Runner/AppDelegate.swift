@@ -140,13 +140,23 @@ import UserNotifications
         Biometric.enroll(account: Platform.account(call)) { on, error in
           result(["ok": error == nil, "on": on, "error": error as Any])
         }
+      // With "for" "reset", the unlock made for setting a new master
+      // password on this device, and its prompt says so.
       case "biometricUnlock":
-        Shared.unlockWithBiometric(account: Platform.account(call)) { unlocked, error in
+        let reset = (call.arguments as? [String: Any])?["for"] as? String == "reset"
+        Shared.unlockWithBiometric(
+          account: Platform.account(call), reason: reset ? "Set a new master password" : "Unlock PassBundle"
+        ) { unlocked, error in
           result(["ok": error == nil, "unlocked": unlocked, "error": error as Any])
         }
-      // Confirming it's the person, to approve a sign-in from another device.
+      // Confirming it's the person, to approve a sign-in from another device
+      // (or with "for" "reset", to set a new master password while unlocked).
       case "biometricConfirmApproval":
-        Shared.unlockWithBiometric(account: Platform.account(call), reason: "Approve sign-in", forApproval: true) {
+        let reset = (call.arguments as? [String: Any])?["for"] as? String == "reset"
+        Shared.unlockWithBiometric(
+          account: Platform.account(call), reason: reset ? "Set a new master password" : "Approve sign-in",
+          forApproval: true
+        ) {
           confirmed, error in
           result(["ok": error == nil, "confirmed": confirmed, "error": error as Any])
         }

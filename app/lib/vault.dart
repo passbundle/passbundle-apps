@@ -10,7 +10,9 @@
 // archived, or put in the trash together, and the trash restores them or
 // deletes them for good (selection.dart). Above the list, someone no rule
 // requires two-step login of is nudged to set it up, or to add something
-// stronger than email codes (two_step_nudge.dart). On a phone, the phone says
+// stronger than email codes (two_step_nudge.dart); in the nudge's place, the
+// second step's check-up while it's due, and the line for the second week
+// after skipping it at sign-up. On a phone, the phone says
 // expiration reminders while PassBundle is closed too (closed_reminders.dart).
 // Right after each unlock's sync, before anything else is offered over the
 // vault, it asks whether someone is getting back into an account, and while
@@ -272,6 +274,14 @@ class VaultScreenState extends State<VaultScreen> {
   /// (two_step_nudge.dart): "setUp", "stronger", or null. This account's
   /// server's answer at the last sync.
   String? twoStepNudge;
+
+  /// In the nudge's place, for the second week after skipping the second
+  /// step at sign-up here: the skip's line, in its server's form, or null.
+  String? twoStepSkipped;
+
+  /// In the nudge's place while it's due: the check-up the last sync
+  /// answered (`providers`, `securityKey`), or null.
+  Map<String, dynamic>? twoStepCheckup;
 
   /// Set it up opened the web vault's two-step settings in the browser:
   /// coming back to the app syncs, so a method just set up there ends the
@@ -652,6 +662,8 @@ class VaultScreenState extends State<VaultScreen> {
           : null;
       // Offline, signed out, or a server without it: no nudge.
       twoStepNudge = answer.ok ? twoStepNudgeOf(answer.body) : null;
+      twoStepSkipped = answer.ok ? twoStepSkippedOf(answer.body) : null;
+      twoStepCheckup = answer.ok ? twoStepCheckupOf(answer.body) : null;
     });
     if (!answer.ok && !answer.signedOut && !answer.offline) {
       showMessage(context, answer.error ?? 'Couldn\'t sync.');
@@ -1617,15 +1629,56 @@ class VaultScreenState extends State<VaultScreen> {
 
   /// The nudge about two-step login, above the list (two_step_nudge.dart):
   /// this account's, so none in "All accounts", which lists several
-  /// accounts' items.
+  /// accounts' items. In its place, the check-up's line while it's due, or
+  /// the skip's line in its week.
   Widget? get twoStepNudgeBanner {
+    if (filter == Filter.everyAccount) return null;
+    if (twoStepCheckup != null) {
+      return TwoStepCheckupBanner(
+        onCheck: checkTwoStep,
+        onNotNow: notNowCheckup,
+      );
+    }
+    if (twoStepSkipped case final form?) {
+      return TwoStepSkippedBanner(
+        form: form,
+        onSetUp: setUpTwoStep,
+        onNotNow: notNowSkipped,
+      );
+    }
     final nudge = twoStepNudge;
-    if (nudge == null || filter == Filter.everyAccount) return null;
+    if (nudge == null) return null;
     return TwoStepNudgeBanner(
       nudge: nudge,
       onSetUp: setUpTwoStep,
       onNotNow: notNowTwoStep,
     );
+  }
+
+  /// "Check it": the line goes once a check worked.
+  Future<void> checkTwoStep() async {
+    final checkup = twoStepCheckup;
+    if (checkup == null) return;
+    final works = await checkSecondStep(
+      context,
+      account: Core.account,
+      checkup: checkup,
+      onSettings: setUpTwoStep,
+    );
+    if (works && mounted) setState(() => twoStepCheckup = null);
+  }
+
+  /// "Not now" to the check-up: hidden here until tomorrow.
+  Future<void> notNowCheckup() async {
+    setState(() => twoStepCheckup = null);
+    await whileBusy(() => Core.twoStepCheckupNotNow(Core.account));
+  }
+
+  /// "Not now" to the skip's line: the skip is let go here, and the usual
+  /// nudge comes back with the next sync.
+  Future<void> notNowSkipped() async {
+    setState(() => twoStepSkipped = null);
+    await whileBusy(() => Core.twoStepSkippedNotNow(Core.account));
   }
 
   /// Set it up: the web vault's two-step login settings, in the browser.

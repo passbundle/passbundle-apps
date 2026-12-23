@@ -45,11 +45,13 @@ pub use delete_account::NotDeleted;
 mod fill_plan;
 mod pin;
 mod recovery;
+mod unlocked_reset;
 pub use activity::{ActivityCall, SEND_EVERY as ACTIVITY_SEND_EVERY};
 pub use bulk::{Bulk, Outcome, Plan, Skip};
 mod files;
 pub use files::{attach, too_large, Adding, Attached, FileUse, Phase, Progress, Reach, MAX_FILE};
 pub use pin::PinStatus;
+pub use unlocked_reset::{ResetSaved, Unlocked, EMAIL_CODE_REFUSALS};
 mod send_files;
 pub use send_files::{send_file, MakingFileSend};
 mod sends;
@@ -1343,7 +1345,8 @@ impl App {
     /// A sign-in or an unlock with the master password went through: a
     /// check made on this device for this account before it was here
     /// (pending_checks.rs) becomes its own, and one that waits is asked once
-    /// in this unlock (`master_password_to_check`).
+    /// in this unlock (`master_password_to_check`). The "do you still
+    /// remember it" clock starts again from it.
     fn entered_with_master_password(&mut self, hash: Option<crate::pwned_passwords::Hash>) {
         let Some(hash) = hash else {
             return;
@@ -1351,6 +1354,7 @@ impl App {
         if self.beside {
             return;
         }
+        self.remembered_with_master_password();
         let account = self
             .settings
             .as_ref()
@@ -1513,19 +1517,24 @@ impl App {
                 let _ = agent.remove();
                 Err(Error::Refused(why))
             }
-            other => other.map(|()| true),
+            other => other.map(|()| {
+                self.proven(Unlocked::agent());
+                true
+            }),
         }
     }
 
     /// Opens the kept vault with a user key the OS kept for biometric unlock
     /// (the desktop agent's, or a phone's Keystore or Keychain), without the
     /// KDF. A key that no longer opens it (the account's keys changed) is
-    /// refused, and the caller turns that unlock off.
+    /// refused, and the caller turns that unlock off. A reset from this
+    /// device may take it as the unlock made for it (unlocked_reset.rs).
     pub fn unlock_with_key(&mut self, key: SymmetricKey) -> Result<()> {
         let text = self.store.sync().ok_or(Error::SignedOut)?;
         match Vault::open(&Sync::from_json(&text)?, key) {
             Ok(vault) => {
                 self.opened(vault);
+                self.proven(Unlocked::Biometric);
                 Ok(())
             }
             Err(Error::Refused(_)) | Err(Error::Damaged(_)) => Err(Error::Refused(
@@ -2214,8 +2223,11 @@ impl App {
     /// key the OS kept for biometric unlock (the phone's Keystore or
     /// Keychain), given back after its prompt, must be the open vault's
     /// (compared in constant time). Only the approval prompt's own call comes
-    /// here, never unlocking or a passkey's check that it's the person. A
-    /// key that isn't this vault's means that unlock is out of date.
+    /// here (and the same prompt saying "Set a new master password", for a
+    /// reset from this device, which takes it as the unlock made for it and
+    /// uses this confirmation up: unlocked_reset.rs), never unlocking or a
+    /// passkey's check that it's the person. A key that isn't this vault's
+    /// means that unlock is out of date.
     pub fn confirm_approval_with_key(&mut self, key: SymmetricKey) -> Result<()> {
         self.confirmed = None;
         let vault = self.vault.as_ref().ok_or(Error::SignedOut)?;
@@ -2225,6 +2237,7 @@ impl App {
             ));
         }
         self.confirmed = Some(Instant::now());
+        self.proven(Unlocked::Biometric);
         Ok(())
     }
 
@@ -2243,7 +2256,10 @@ impl App {
                 let _ = agent.remove();
                 Err(Error::Refused(why))
             }
-            other => other.map(|()| true),
+            other => other.map(|()| {
+                self.proven(Unlocked::agent());
+                true
+            }),
         }
     }
 

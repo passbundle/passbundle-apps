@@ -370,10 +370,12 @@ class PhoneStandIn {
         // app opens: the person cancels it unless [unlocks] gives it.
         case 'biometricUnlock':
           unlockPrompts++;
+          prompted.add(Map<String, dynamic>.from(call.arguments as Map));
           if (unlocks case final unlocked?) return unlocked();
           return {'ok': true, 'unlocked': false};
         case 'biometricConfirmApproval':
           confirmPrompts++;
+          prompted.add(Map<String, dynamic>.from(call.arguments as Map));
           return {'ok': true, 'confirmed': false};
         case 'copy':
           copied.add(Map<String, dynamic>.from(call.arguments as Map));
@@ -458,6 +460,10 @@ class PhoneStandIn {
   /// The times confirming an approval with it was asked for (each one
   /// cancelled).
   var confirmPrompts = 0;
+
+  /// What each unlock and confirmation prompt was asked with, in turn
+  /// (`account`, and `for` "reset" for a reset's own prompt).
+  final prompted = <Map<String, dynamic>>[];
 
   /// What the person does at each biometric prompt: true gives it.
   final biometricAnswers = <bool>[];

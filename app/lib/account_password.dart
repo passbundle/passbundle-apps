@@ -18,12 +18,18 @@
 // step the sign-in waits on (two-step login), as a sign-in does. The same
 // dialog is what "This wasn't me" asks for at the next unlock
 // (must_change_password.dart), and a fix after a Cancel over the vault
-// (recovery_notices.dart).
+// (recovery_notices.dart). Where the account's PIN or biometrics are on
+// here, "I don't remember it" under the current one sets a new master
+// password from this device instead ("A device that still unlocks (D47.5)",
+// unlocked_reset.dart).
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import 'core.dart';
 import 'getting_back.dart' show newMasterPasswordFields;
 import 'secret_copy.dart';
+import 'unlocked_reset.dart' show dontRemember, resetFromSettings;
 import 'widgets.dart';
 
 /// What the vault says once the new master password is in, and the sign-in
@@ -50,13 +56,21 @@ const _policyRefusal = 'Your organization requires';
 /// It goes up to main.dart, which shows the vault, or the sign-in screen at
 /// that step.
 class AccountPasswordChanged extends Notification {
-  AccountPasswordChanged(this.account, this.answer);
+  AccountPasswordChanged(
+    this.account,
+    this.answer, {
+    this.said = passwordChanged,
+  });
 
   /// The account's id on this device.
   final String account;
 
   /// The sign-in's answer.
   final Answer answer;
+
+  /// What the vault says once it's open: [passwordChanged], or a reset's
+  /// "Your master password was changed." (unlocked_reset.dart).
+  final String said;
 }
 
 /// Settings' "Change master password" for the account [account], whose
@@ -106,10 +120,40 @@ class _AccountPasswordDialogState extends State<AccountPasswordDialog> {
   /// How strong the new one is, as it's typed.
   Map<String, dynamic>? strength;
 
+  /// The account's PIN or biometrics are on here: "I don't remember it"
+  /// sets a new master password from this device.
+  bool canReset = false;
+
   @override
   void initState() {
     super.initState();
     checkWaiting();
+    checkReset();
+  }
+
+  Future<void> checkReset() async {
+    final pin = await Core.pinStatus(widget.account);
+    final biometrics = await Core.biometricStatus(widget.account);
+    if (!mounted) return;
+    setState(
+      () => canReset = pin['status'] == 'on' || biometrics['status'] == 'setUp',
+    );
+  }
+
+  /// "I don't remember it": this dialog closes, and the reset from this
+  /// device starts with the unlock made for it.
+  void dontRememberIt() {
+    final navigator = Navigator.of(context);
+    final server = Core().state(widget.account)['server'] as String? ?? '';
+    navigator.pop();
+    unawaited(
+      resetFromSettings(
+        navigator.context,
+        account: widget.account,
+        email: widget.email,
+        server: server,
+      ),
+    );
   }
 
   /// A list that can't be read says nothing here: the change's own answer
@@ -272,6 +316,20 @@ class _AccountPasswordDialogState extends State<AccountPasswordDialog> {
                   ),
                 ),
               ),
+              if (canReset)
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton(
+                    key: const ValueKey('account-password-forgot'),
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      minimumSize: const Size(0, 32),
+                      textStyle: const TextStyle(fontSize: 13),
+                    ),
+                    onPressed: working ? null : dontRememberIt,
+                    child: const Text(dontRemember),
+                  ),
+                ),
               const SizedBox(height: 16),
               ...newMasterPasswordFields(
                 context,

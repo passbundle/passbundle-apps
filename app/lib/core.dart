@@ -131,6 +131,10 @@ typedef _Str3Flag = Pointer<Utf8> Function(
   bool,
 );
 typedef _ProviderNative = Pointer<Utf8> Function(Uint8, Pointer<Utf8>);
+typedef _ResetChallengeNative = Pointer<Utf8> Function(Pointer<Utf8>, Bool, Int32);
+typedef _ResetChallenge = Pointer<Utf8> Function(Pointer<Utf8>, bool, int);
+typedef _ResetSaveNative = Pointer<Utf8> Function(Pointer<Utf8>, Int32, Pointer<Utf8>);
+typedef _ResetSave = Pointer<Utf8> Function(Pointer<Utf8>, int, Pointer<Utf8>);
 typedef _Provider = Pointer<Utf8> Function(int, Pointer<Utf8>);
 typedef _StrFlagNative = Pointer<Utf8> Function(Pointer<Utf8>, Bool);
 typedef _StrFlag = Pointer<Utf8> Function(Pointer<Utf8>, bool);
@@ -481,6 +485,45 @@ class Core {
   );
   late final _twoStepSkipped = _lib.lookupFunction<_Str1, _Str1>(
     'pb_two_step_skipped',
+  );
+  late final _twoStepSkippedNotNow = _lib.lookupFunction<_Str1, _Str1>(
+    'pb_two_step_skipped_not_now',
+  );
+  late final _resetConfirmPin = _lib.lookupFunction<_Str2, _Str2>(
+    'pb_reset_confirm_pin',
+  );
+  late final _resetChallenge = _lib.lookupFunction<_ResetChallengeNative, _ResetChallenge>(
+    'pb_reset_challenge',
+  );
+  late final _resetEmailCode = _lib.lookupFunction<_Str2, _Str2>(
+    'pb_reset_email_code',
+  );
+  late final _resetNewPassword = _lib.lookupFunction<_Str2, _Str2>(
+    'pb_reset_new_password',
+  );
+  late final _resetSave = _lib.lookupFunction<_ResetSaveNative, _ResetSave>(
+    'pb_reset_save',
+  );
+  late final _resetKeyRequest = _lib.lookupFunction<_Str1, _Str1>(
+    'pb_reset_key_request',
+  );
+  late final _resetKeyAnswer = _lib.lookupFunction<_Str2FlagNative, _Str2Flag>(
+    'pb_reset_key_answer',
+  );
+  late final _resetDuoAddress = _lib.lookupFunction<_Str1, _Str1>(
+    'pb_reset_duo_address',
+  );
+  late final _resetDuoFinish = _lib.lookupFunction<_Str2, _Str2>(
+    'pb_reset_duo_finish',
+  );
+  late final _resetLeave = _lib.lookupFunction<_Str1, _Str1>(
+    'pb_reset_leave',
+  );
+  late final _rememberCheck = _lib.lookupFunction<_Str1, _Str1>(
+    'pb_remember_check',
+  );
+  late final _rememberCheckNotNow = _lib.lookupFunction<_Str1, _Str1>(
+    'pb_remember_check_not_now',
   );
   late final _testSignupSheet = _lib.lookupFunction<_Str4, _Str4>(
     'pb_test_signup_sheet',
@@ -1756,9 +1799,10 @@ class Core {
   /// Whether to show "Check your second step still works" over the vault
   /// (DESIGN.md in the meta repo, "Two-step login at sign-up (D47.2)", "The
   /// check-up, a week later"; `GET /api/keykeeper/two-step-checkup`): `{ok,
-  /// due, providers}`, `due` false for the rest of the day after "Not now"
-  /// ([twoStepCheckupNotNow]), and `providers` the methods it can
-  /// check.
+  /// due, providers, securityKey, securityKeyWhyNot}`, `due` false for the
+  /// rest of the day after "Not now" ([twoStepCheckupNotNow]), `providers`
+  /// the methods it can check, and how this device reaches a security key
+  /// (or why it can't), as [signIn]'s `twoFactor` says it.
   static Future<Answer> twoStepCheckup(String account) =>
     _background(
       (c, _) => c._with(
@@ -1884,6 +1928,145 @@ class Core {
         (p) => c._answer(c._changeMasterPassword(p[0], p[1], p[2])),
       ),
     ));
+
+  // A new master password from a device that still unlocks
+  // (core/src/app/unlocked_reset.rs; DESIGN.md in the meta repo, "A device
+  // that still unlocks (D47.5)", its first part: every reset on the recovery
+  // code's wait), from the account's open vault, after the unlock made for
+  // it: its PIN ([unlockWithPin] or [resetConfirmPin]), its biometrics'
+  // prompt that says "Set a new master password", or Windows Hello's own.
+  // In the core's memory only, until it's saved or left, or the account
+  // locks. A refusal has `field` "emailCode", "password", or "secondStep"
+  // where it's about one of them.
+
+  /// The PIN typed again while the account is unlocked, as the unlock made
+  /// for a reset: `{ok}`, or the PIN's refusal with `pinOn`, as
+  /// [unlockWithPin] answers. Wiped once the core has it.
+  static Future<Answer> resetConfirmPin(String account, String pin) async {
+    await _giveDeviceSeal();
+    return _background(
+      (c, _) => c._with(
+        [account, pin],
+        (p) => c._answer(c._resetConfirmPin(p[0], p[1])),
+      ),
+    );
+  }
+
+  /// The reset's challenge (`POST /api/keykeeper/password/without-current/
+  /// challenge`): [sendCode] sends another code by email; [provider] 1 sends
+  /// the email method's code where it goes to another address. `{ok,
+  /// secondStep, providers, email, yubikeyNfc, securityKey,
+  /// securityKeyWhyNot, emailTo, emailSent, emailExpiresAt, sendsEmail,
+  /// waitHours, unlockedWith}`, `unlockedWith` being "pin", "windowsHello",
+  /// or "biometric".
+  static Future<Answer> resetChallenge(String account, {bool sendCode = false, int? provider}) =>
+    _background(
+      (c, _) => c._with(
+        [account],
+        (p) => c._answer(c._resetChallenge(p[0], sendCode, provider ?? -1)),
+      ),
+    );
+
+  /// The code from the reset's email, kept by the core for the save.
+  /// `{ok}`. Nothing is sent.
+  static Future<Answer> resetEmailCode(String account, String code) =>
+    _background(
+      (c, _) => c._with(
+        [account, code],
+        (p) => c._answer(c._resetEmailCode(p[0], p[1])),
+      ),
+    );
+
+  /// The reset's new master password, checked by the core (our rules, the
+  /// organizations' policy, the leaked passwords' check) and kept for the
+  /// save. `{ok}`, or the first problem with `field: "password"`.
+  static Future<Answer> resetNewPassword(String account, String password) =>
+    _background(
+      (c, _) => c._with(
+        [account, whole(password)],
+        (p) => c._answer(c._resetNewPassword(p[0], p[1])),
+      ),
+    );
+
+  /// The reset's save (`POST /api/keykeeper/password/without-current`) with
+  /// a typed second step ([provider] 0, 1, or 3 and its [token]), or none.
+  /// `stage` "waiting" with the request (`id`, `kind`, `startedAt`,
+  /// `endsAt`, `unlockedWith`), "secondStep" with the offer again, or
+  /// "done", saved at once, with the sign-in again as [signIn] answers it.
+  static Future<Answer> resetSave(String account, {int? provider, String token = ''}) =>
+    _signedIn(_background(
+      (c, _) => c._with(
+        [account, token],
+        (p) => c._answer(c._resetSave(p[0], provider ?? -1, p[1])),
+      ),
+    ));
+
+  /// Prepares the reset's security key check, over a fresh challenge whose
+  /// WebAuthn request is the reset's own. `{ok}`.
+  static Future<Answer> resetKeyRequest(String account) =>
+    _background(
+      (c, _) => c._with(
+        [account],
+        (p) => c._answer(c._resetKeyRequest(p[0])),
+      ),
+    );
+
+  /// Asks the security key for the check [resetKeyRequest] prepared (with
+  /// its PIN where it asked for one), then saves with its answer at once,
+  /// as [resetSave] answers; `securityKeyPin` when the key asks for its PIN.
+  static Future<Answer> resetKeyAnswer(String account, String pin, bool lastTry) =>
+    _signedIn(_background(
+      (c, _) => c._with(
+        [account, pin],
+        (p) => c._answer(c._resetKeyAnswer(p[0], p[1], lastTry)),
+      ),
+    ));
+
+  /// Duo's Universal Prompt address for the reset, for the browser:
+  /// `{ok, url}`.
+  static Future<Answer> resetDuoAddress(String account) =>
+    _background(
+      (c, _) => c._with(
+        [account],
+        (p) => c._answer(c._resetDuoAddress(p[0])),
+      ),
+    );
+
+  /// The reset's save with Duo's answer, the link the browser handed back,
+  /// as [resetSave] answers.
+  static Future<Answer> resetDuoFinish(String account, String link) =>
+    _signedIn(_background(
+      (c, _) => c._with(
+        [account, link],
+        (p) => c._answer(c._resetDuoFinish(p[0], p[1])),
+      ),
+    ));
+
+  /// The screens left the reset: what the core kept for it goes.
+  static Future<Answer> resetLeave(String account) => _background(
+    (c, _) => c._with([account], (p) => c._answer(c._resetLeave(p[0]))),
+  );
+
+  /// "Do you still remember it" (core/src/remember_check.rs): whether the
+  /// lock screen asks for the master password this time where a PIN,
+  /// biometrics, or Windows Hello is on, `{ok, due}`. Read from the
+  /// account's folder, locked or not.
+  Map<String, dynamic> rememberCheck(String account) =>
+      _with([account], (p) => _answer(_rememberCheck(p[0])))
+          as Map<String, dynamic>;
+
+  /// "Not now" to it: it asks again in a day.
+  Answer rememberCheckNotNow(String account) => Answer(
+    _with([account], (p) => _answer(_rememberCheckNotNow(p[0])))
+        as Map<String, dynamic>,
+  );
+
+  /// "Not now" on the line a week after skipping the second step at
+  /// sign-up (`twoStepSkipped` in [sync]'s answer): the skip is let go on
+  /// this device, and the usual nudge goes on. Nothing is sent.
+  static Future<Answer> twoStepSkippedNotNow(String account) => _background(
+    (c, _) => c._with([account], (p) => c._answer(c._twoStepSkippedNotNow(p[0]))),
+  );
 
   // Getting back into an account from this device (core/src/getting_back.rs;
   // DESIGN.md in the meta repo, "The recovery code (D47.1)", "Using it", and
@@ -2437,7 +2620,11 @@ class Core {
 
   /// Brings the account up to date from its server: with `twoStepNudge`,
   /// which nudge about two-step login its vault shows ("setUp",
-  /// "stronger", or null; two_step_nudge.dart), and offline,
+  /// "stronger", or null; two_step_nudge.dart), or in its place, for the
+  /// second week after skipping the second step at sign-up here,
+  /// `twoStepSkipped`, the skip's line in its server's form ("withEmail",
+  /// "checkOff", "noEmail"); `twoStepCheckup`, the second step's check-up
+  /// while it's due, as [twoStepCheckup] answers it, or null; and offline,
   /// `keptSecondsAgo`.
   static Future<Answer> sync() =>
       _background((c, a) => c._with([a], (p) => c._answer(c._sync(p[0]))));
@@ -2797,24 +2984,41 @@ class Core {
         );
 
   /// Unlocks that account with it; `unlocked` is false if the person cancelled.
-  static Future<Answer> unlockWithBiometric() async => ownBiometrics
-      ? Answer(await _onPhone('biometricUnlock', {'account': account}))
+  /// [forReset]: the unlock made for setting a new master password on this
+  /// device (unlocked_reset.dart), whose prompt says so where the OS shows
+  /// the app's words (Windows Hello's prompt has its own).
+  static Future<Answer> unlockWithBiometric({bool forReset = false}) async =>
+      ownBiometrics
+      ? Answer(
+          await _onPhone('biometricUnlock', {
+            'account': account,
+            if (forReset) 'for': 'reset',
+          }),
+        )
       : _background(
           (c, a) => c._with([a], (p) => c._answer(c._bioUnlock(p[0]))),
         );
 
   /// The same biometrics, as the person confirming it's them to approve a
   /// sign-in to an account ([id], or the one the screens show), or to turn
-  /// off asking for that, and nothing else: its prompt says "Approve
-  /// sign-in" where the OS shows the app's words, and the core only compares
-  /// the key with that account's open vault's. `confirmed` is false if the
-  /// person cancelled.
-  static Future<Answer> confirmApprovalWithBiometric([String? id]) async {
+  /// off asking for that: its prompt says "Approve sign-in" where the OS
+  /// shows the app's words, and the core only compares the key with that
+  /// account's open vault's. `confirmed` is false if the person cancelled.
+  ///
+  /// [forReset]: the same, as the unlock made for setting a new master
+  /// password from this open vault (unlocked_reset.dart): its prompt says
+  /// "Set a new master password" instead, and the reset's challenge uses the
+  /// confirmation up.
+  static Future<Answer> confirmApprovalWithBiometric([
+    String? id,
+    bool forReset = false,
+  ]) async {
     final asked = id;
     return ownBiometrics
         ? Answer(
             await _onPhone('biometricConfirmApproval', {
               'account': asked ?? account,
+              if (forReset) 'for': 'reset',
             }),
           )
         : _background(

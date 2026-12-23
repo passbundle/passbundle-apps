@@ -22,20 +22,29 @@
 //!   history and signing a device out; the two-step check-up; an
 //!   authenticator app set up right after sign-up (R7); and changing the
 //!   master password, by our rules and the organizations' policy.
+//! - The lines over the vault about two-step login: the server's nudge, or
+//!   for the second week after skipping the second step at sign-up, the
+//!   skip's line in its place (two_step_nudge.rs).
+//! - "Do you still remember it" (remember_check.rs): whether the lock
+//!   screen asks for the master password this time, "Not now", and the
+//!   clock a right master password starts again.
 //! - What this device answered of the notices over the vault ("Notices
 //!   and Cancel"): the requests answered "It's me" here, the ended ones and
 //!   the line about email shown here, and the open requests the last
 //!   waiting list had, for autofill's line and push's count (`Noticed`).
 //!
 //! Nothing here is written to disk but the recovered notice, what the
-//! notices kept, and the dates "Not now" keeps, none of them secret.
+//! notices kept, the dates "Not now" keeps, the day the second step was
+//! skipped, and the remember checks' dates, none of them secret.
 
 use super::{App, Date, SecurityKeyRequest, Step};
+use crate::remember_check::{self, RememberCheck};
 use crate::server::{Recovered, RecoveryRequest as Request};
 use crate::user_key_signing::{register_hash, Purpose, SigningKey};
 use crate::{recovery_code, Error, Result};
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex, Weak};
+use std::time::SystemTime;
 use zeroize::Zeroizing;
 
 #[derive(Default)]
@@ -46,6 +55,12 @@ pub(super) struct Personal {
     setup: Option<Setup>,
     pub(super) signing_up: bool,
     key_request: Option<SecurityKeyRequest>,
+    /// The latest unlock or confirmation with a PIN, biometrics, or
+    /// Windows Hello, and when, which a reset from this device takes as the
+    /// unlock made for it (unlocked_reset.rs).
+    pub(super) proven: Option<(std::time::Instant, super::Unlocked)>,
+    /// A reset from this device under way (unlocked_reset.rs).
+    pub(super) reset: Option<super::unlocked_reset::Reset>,
 }
 
 /// Locking while the server is still preparing a challenge cancels the
@@ -194,11 +209,11 @@ fn hours(n: i32) -> Result<Option<u16>> {
 }
 
 impl App {
-    fn kept_profile(&self) -> Result<Value> {
+    pub(super) fn kept_profile(&self) -> Result<Value> {
         serde_json::from_str(&self.store.sync().ok_or(Error::SignedOut)?).map_err(|_| unreadable())
     }
 
-    fn request(&mut self, request: Request<'_>) -> Result<Value> {
+    pub(super) fn request(&mut self, request: Request<'_>) -> Result<Value> {
         let server = self.server.as_ref().ok_or(Error::SignedOut)?;
         let session = self.session.as_mut().ok_or(Error::SignedOut)?;
         server.recovery(session, request)
@@ -493,6 +508,9 @@ struct Noticed {
 
 const NOTICED: &str = "recovery-notices.json";
 
+/// The day Skip was pressed at sign-up's second step, on this device.
+const SKIPPED: &str = "two-step-skipped";
+
 /// The most of each list kept: far more than a week's requests.
 const KEPT_AT_MOST: usize = 200;
 
@@ -634,13 +652,25 @@ impl App {
         if self.store.read("checkup-date") == Some(Date::today().iso()) {
             v["due"] = false.into();
         }
+        // How this device reaches a security key, as a sign-in's offer
+        // says it, for the check's own screen.
+        v["securityKey"] = crate::security_key::here().into();
+        v["securityKeyWhyNot"] = crate::security_key::why_not_here().into();
         Ok(v)
     }
     pub fn two_step_checkup_not_now(&self) -> Result<()> {
         self.store.write("checkup-date", &Date::today().iso())
     }
+    /// A code as a sign-in takes it: an authenticator app's trimmed, a
+    /// YubiKey's read as the key types it (two_step.rs), refused before
+    /// anything is sent when it can't be one.
     pub fn two_step_checkup_answer(&mut self, provider: u8, token: &str) -> Result<Value> {
-        let v = self.request(Request::Check(provider, token))?;
+        let token = match provider {
+            super::two_step::YUBIKEY => Zeroizing::new(super::two_step::yubikey_otp(token)?),
+            super::two_step::SECURITY_KEY => Zeroizing::new(token.to_owned()),
+            _ => Zeroizing::new(token.trim().to_owned()),
+        };
+        let v = self.request(Request::Check(provider, &token))?;
         let valid = v["works"].is_boolean();
         checked(v, valid)
     }
@@ -676,7 +706,109 @@ impl App {
 
     /// The week-after-skipping reminder belongs to this device and account.
     pub fn two_step_skipped(&self) -> Result<()> {
-        self.store.write("two-step-skipped", &Date::today().iso())
+        self.store.write(SKIPPED, &Date::today().iso())
+    }
+
+    /// The lines about two-step login over the vault, as its server says
+    /// now (`two_step_nudge`), with the day Skip was pressed here at
+    /// sign-up: `{twoStepNudge, twoStepSkipped, twoStepCheckup}`. In the
+    /// skip's second week the nudge to set it up gives way to the skip's
+    /// line, in the server's form (`withEmail`, `checkOff`, `noEmail`, from
+    /// `/api/config`, both on where it doesn't say); from its third, or once
+    /// the server nudges for a stronger method, the skip is let go and the
+    /// usual nudge goes on. With no nudge from the server (a second step set
+    /// up, or "Not now"), neither shows. `twoStepCheckup` is the check-up
+    /// while it's due (`two_step_checkup`'s answer), or null: asked here,
+    /// with the sync, so the screens never wait on the network for it.
+    pub fn two_step_lines(&mut self) -> Value {
+        use crate::two_step_nudge::{since_skip, SinceSkip, SkippedLine, TwoStepNudge};
+        let nudge = self.two_step_nudge();
+        let skipped = self
+            .store
+            .read(SKIPPED)
+            .and_then(|day| Date::parse_iso(day.trim()));
+        let line = match (skipped, nudge) {
+            (Some(_), Some(TwoStepNudge::Stronger)) => {
+                self.store.remove(SKIPPED);
+                None
+            }
+            (Some(day), Some(TwoStepNudge::SetUp)) => match since_skip(day, Date::today()) {
+                SinceSkip::FirstWeek => None,
+                SinceSkip::SecondWeek => {
+                    let config = self
+                        .server
+                        .as_ref()
+                        .and_then(|server| server.recovery_config().ok());
+                    let on = |key: &str| config.as_ref().is_none_or(|c| c[key] != false);
+                    Some(SkippedLine::of(on("sendsEmail"), on("newDeviceCheck")))
+                }
+                SinceSkip::Over => {
+                    self.store.remove(SKIPPED);
+                    None
+                }
+            },
+            _ => None,
+        };
+        // Anything that goes wrong (a server without it, say) is no line.
+        let checkup = self.two_step_checkup().ok().filter(|v| v["due"] == true);
+        json!({
+            "twoStepNudge": if line.is_some() { None } else { nudge },
+            "twoStepSkipped": line,
+            "twoStepCheckup": checkup,
+        })
+    }
+
+    /// "Not now" on the skip's line: the skip is let go on this device, and
+    /// the usual nudge goes on from the next sync. Nothing is sent.
+    pub fn two_step_skipped_not_now(&self) {
+        self.store.remove(SKIPPED);
+    }
+
+    /// Whether the lock screen asks for the master password this time, where
+    /// a PIN or biometrics is on (remember_check.rs): `{due}`. Read from the
+    /// account's folder, locked or not. With nothing kept yet (the account's
+    /// first unlock here since this came in), the clock starts now.
+    pub fn remember_check(&self) -> Result<Value> {
+        let now = SystemTime::now();
+        let kept = self.store.read(remember_check::FILE);
+        let check = match kept.as_deref().and_then(RememberCheck::parse) {
+            Some(check) => check,
+            None => {
+                if self.settings.is_none() {
+                    return Err(Error::SignedOut);
+                }
+                let started = RememberCheck::started(now);
+                self.store.write(remember_check::FILE, &started.text())?;
+                started
+            }
+        };
+        Ok(json!({ "due": check.due(now) }))
+    }
+
+    /// "Not now" to the check: it asks again in a day.
+    pub fn remember_check_not_now(&self) -> Result<()> {
+        let now = SystemTime::now();
+        let kept = self.store.read(remember_check::FILE);
+        let check = kept
+            .as_deref()
+            .and_then(RememberCheck::parse)
+            .unwrap_or_else(|| RememberCheck::started(now));
+        self.store
+            .write(remember_check::FILE, &check.not_now(now).text())
+    }
+
+    /// A right master password, at an unlock or a sign-in: the clock starts
+    /// again, a check that was due passed. A folder that can't be written
+    /// leaves it as it was, which only ever asks sooner.
+    pub(super) fn remembered_with_master_password(&self) {
+        let now = SystemTime::now();
+        let kept = self
+            .store
+            .read(remember_check::FILE)
+            .as_deref()
+            .and_then(RememberCheck::parse);
+        let after = RememberCheck::after_master_password(kept, now);
+        let _ = self.store.write(remember_check::FILE, &after.text());
     }
 
     pub fn two_step_setup_done(&mut self) {
@@ -803,6 +935,11 @@ impl App {
             unchecked,
             leaked: false,
         });
+        // A new master password set here: the remember checks start again.
+        let _ = self.store.write(
+            remember_check::FILE,
+            &RememberCheck::started(SystemTime::now()).text(),
+        );
         self.sign_in(&server, &email, new)
     }
 }

@@ -26,8 +26,10 @@
 // makes the one new sheet (RW-R9). Ticking "Only a passkey or security key"
 // opens the web vault's page too: the apps don't use passkeys for this (R7).
 // Below them, what's waiting to get into the account, each with Cancel, and
-// after a Cancel the fix for what it shows. A page on a phone, a dialog on a
-// computer, as Settings itself is.
+// after a Cancel the fix for what it shows; a new master password this
+// device set waiting to take effect says so in its own words ("A device that
+// still unlocks (D47.5)", unlocked_reset.dart). A page on a phone, a dialog
+// on a computer, as Settings itself is.
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -40,6 +42,7 @@ import 'secret_copy.dart';
 import 'sign_in_history.dart';
 import 'sign_in_requests.dart' show LocationCredit;
 import 'theme.dart';
+import 'unlocked_reset.dart' show setOnThisDevice;
 import 'vault.dart' show isWide;
 import 'widgets.dart';
 
@@ -159,6 +162,8 @@ String waitingLead(BuildContext context, Map<String, dynamic> r) {
     'second-step' =>
       'Someone is getting back into your account after losing their '
           'second step.',
+    // This device's own reset, in its own words (unlocked_reset.dart).
+    'pin-reset' when r['thisDevice'] == true => setOnThisDevice(ends),
     'pin-reset' =>
       'Someone is getting back into your account from an unlocked app on '
           '${r['device'] ?? 'an unknown device'}.',
@@ -882,7 +887,7 @@ class _GettingBackInPageState extends State<GettingBackInPage> {
             )
           else if (kind == 'code' ||
               kind == 'second-step' ||
-              kind == 'pin-reset')
+              (kind == 'pin-reset' && r['thisDevice'] != true))
             Text('It opens on $ends.', style: muted),
           if (r['endsTwoStep'] == true)
             Text('When it ends, two-step login is turned off.', style: muted),
