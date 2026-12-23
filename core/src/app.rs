@@ -289,6 +289,10 @@ pub struct App {
     /// The desktop agent's tray was told of items to be reminded about, so
     /// signing out tells it there are none.
     told_agent: bool,
+    /// Biometric unlock to turn off in the desktop agent, left for whoever
+    /// holds the app to do once it lets go (`take_agent_removals`): signing
+    /// out, by the person or by policy, never waits on the agent.
+    agent_removals: Vec<agent::Target>,
     /// A PIN opened the vault that's open now (app/pin.rs): until it locks,
     /// or the master password unlocks it. Biometric unlock can't be turned
     /// on meanwhile.
@@ -452,6 +456,7 @@ impl App {
             own_health_seen_by: Vec::new(),
             own_weak: Default::default(),
             told_agent: false,
+            agent_removals: Vec::new(),
             opened_with_pin: false,
             export_confirmed: None,
             pending_import: None,
@@ -1362,6 +1367,19 @@ impl App {
         }
     }
 
+    /// What signing out left for the desktop agent (`sign_out`), taken
+    /// once, for the bridge to tell it after it lets go of the accounts
+    /// (`agent::remove_all`).
+    pub fn take_agent_removals(&mut self) -> Vec<agent::Target> {
+        std::mem::take(&mut self.agent_removals)
+    }
+
+    /// Tells the desktop agent now what signing out left for it, for
+    /// callers that don't hold the app for anything else (the core's tests).
+    pub fn run_agent_removals(&mut self) {
+        agent::remove_all(self.take_agent_removals());
+    }
+
     /// Turns it off where the device itself keeps it (a phone, or the Mac
     /// app's Swift), or says which agent to tell, for the bridge to tell
     /// without holding the accounts.
@@ -1947,10 +1965,14 @@ impl App {
 
     /// Forgets the vault and the session on this device, unlocking with
     /// Windows Hello or Touch ID if it was on, and the PIN if one was set
-    /// (`Store::forget_vault`); keeps the server and email.
+    /// (`Store::forget_vault`); keeps the server and email. The desktop
+    /// agent is told to turn it off later (`take_agent_removals`), never
+    /// while the app is held; a phone's own, and the Mac app's, go now.
     pub fn sign_out(&mut self) {
         if self.store.has_sync() {
-            let _ = self.remove_biometric();
+            if let Ok(Some(target)) = self.biometric_removal() {
+                self.agent_removals.push(target);
+            }
         }
         // The agent's tray stops saying this account's items expire.
         if self.told_agent {

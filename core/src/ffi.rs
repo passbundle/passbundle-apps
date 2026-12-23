@@ -142,10 +142,20 @@ fn accounts_value(call: impl FnOnce(&mut Accounts) -> Value) -> Value {
 fn with_accounts_waiting(call: impl FnOnce(&mut Accounts) -> Value + Send) -> *mut c_char {
     out(std::thread::scope(|scope| {
         scope
-            .spawn(|| accounts_value(call))
+            .spawn(|| {
+                OWN_THREAD.set(true);
+                accounts_value(call)
+            })
             .join()
             .unwrap_or_else(|_| json!({ "ok": false, "error": STOPPED }))
     }))
+}
+
+thread_local! {
+    /// This is one of the core's own threads (`with_accounts_waiting`,
+    /// `gathered_then`), where a call may wait on the desktop agent; Dart's
+    /// threads never do.
+    static OWN_THREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// For a call to the desktop agent: `gather` reads what it needs under the
@@ -161,6 +171,7 @@ fn gathered_then<T>(
     out(std::thread::scope(|scope| {
         scope
             .spawn(|| {
+                OWN_THREAD.set(true);
                 let gathered = catch_unwind(AssertUnwindSafe(|| {
                     let guard = APP.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                     on_accounts(guard, gather)
@@ -202,7 +213,28 @@ fn on_accounts<T>(
     notices(accounts);
     let value = call(accounts);
     notices(accounts);
+    let removals = accounts.take_agent_removals();
+    drop(guard);
+    tell_agent_after(removals);
     value
+}
+
+/// Turns biometric unlock off in the desktop agent where signing out, by
+/// the person or by policy, or a local vault's change left it for later
+/// (`Accounts::take_agent_removals`), once the accounts are let go: a slow
+/// or silent agent never holds up anything else. On a thread of the core's
+/// own it's done before the call answers, as it was before; from one of
+/// Dart's (a tick's policy sign-out, say), on a thread of its own, so the
+/// screens never wait on the agent.
+fn tell_agent_after(removals: Vec<crate::agent::Target>) {
+    if removals.is_empty() {
+        return;
+    }
+    if OWN_THREAD.get() {
+        crate::agent::remove_all(removals);
+    } else {
+        std::thread::spawn(move || crate::agent::remove_all(removals));
+    }
 }
 
 /// Why an account's call refuses a local vault's id (`on_account`).

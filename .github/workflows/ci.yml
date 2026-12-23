@@ -102,6 +102,10 @@ jobs:
           cargo test --locked --features ffi,test-hooks --test local_walk
           cargo build --locked --features test-hooks
           ../tools/check-recorder.sh with target/debug/libpassbundle_core.rlib
+      - name: The bridge never holds the accounts while it waits on the desktop agent
+        run: |
+          export PB_TEST_AGENT="$GITHUB_WORKSPACE/agent/target/debug/passbundle-agent$( [ "$RUNNER_OS" = Windows ] && echo .exe)"
+          cargo test --locked --features ffi,test-hooks --test agent_bridge
       - name: The browsers crate (../browsers), on made-up profiles only, each platform's layout on each computer, and Windows' own data protection on Windows
         working-directory: browsers
         run: |

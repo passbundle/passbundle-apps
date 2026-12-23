@@ -85,6 +85,17 @@ impl Target {
     }
 }
 
+/// Turns biometric unlock off in the agent for each of `removals`, one
+/// after another, as signing out and the local vaults' changes leave it for
+/// later (`Accounts::take_agent_removals`). A failure is let go, as those
+/// always let it go. Never while holding the accounts (ffi.rs,
+/// `on_accounts`).
+pub fn remove_all(removals: Vec<Target>) {
+    for target in removals {
+        let _ = target.connect().and_then(|mut agent| agent.remove());
+    }
+}
+
 pub struct Agent {
     stream: ClientStream,
     app_id: String,
