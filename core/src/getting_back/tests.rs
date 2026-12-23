@@ -1588,7 +1588,10 @@ fn a_finish_refused_says_whether_the_new_sheet_was_saved() {
         assert_eq!(saved["webVault"], SERVER);
         assert_eq!(saved["saved"], true);
 
-        // Canceled meanwhile: not saved, over, and forgotten here.
+        // Canceled meanwhile: not saved, over, and forgotten here. What
+        // canceled it may have been a new recovery code, or turning the
+        // code off, elsewhere, so the screens can't say the old sheet still
+        // works (the review, RA-R2).
         state.lock().unwrap().stage = "none";
         state.lock().unwrap().waited = false;
         opened(&state, &mut accounts, words);
@@ -1597,7 +1600,8 @@ fn a_finish_refused_says_whether_the_new_sheet_was_saved() {
         state.lock().unwrap().finish_answer = Some((400, json!({"message": CANCELED})));
         assert_eq!(
             answer(&mut accounts),
-            json!({"ok": false, "error": CANCELED, "offline": false, "notSaved": true, "ended": true})
+            json!({"ok": false, "error": CANCELED, "offline": false, "notSaved": true,
+                "canceled": true, "ended": true})
         );
         assert_eq!(accounts.recovery_kept(SERVER, EMAIL), Value::Null);
         assert_eq!(
@@ -1838,5 +1842,61 @@ fn an_account_without_two_step_login_just_signs_in() {
             Came::Step(Step::Done)
         ));
         assert!(accounts.active().is_some());
+    });
+}
+
+/// A gateway's answer after the finish was sent (a proxy's bare 502 or 504,
+/// Cloudflare's 524, a 503, a 408, or a gateway's own words in JSON) can
+/// come after the server saved it, so the screens can't say "The recovery
+/// code you just wrote down wasn't saved. Your old one still works: keep
+/// it." They say it can't be told, and to keep both sheets (the review,
+/// RA-R1).
+#[test]
+fn a_gateway_error_after_the_finish_cannot_say_the_new_sheet_was_not_saved() {
+    stand_in(|state, folder, words| {
+        let mut accounts = accounts_on(folder, Arc::new(MemorySecretStore::default()));
+        opened(&state, &mut accounts, words);
+        accounts.recovery_new_password(NEW).unwrap();
+        accounts.recovery_new_sheet().unwrap();
+        let gateway = json!({"message": "Endpoint request timed out"});
+        for (status, body) in [
+            (502, Value::Null),
+            (504, Value::Null),
+            (503, Value::Null),
+            (524, Value::Null),
+            (408, Value::Null),
+            (504, gateway.clone()),
+            (500, gateway),
+        ] {
+            state.lock().unwrap().finish_answer = Some((status, body));
+            let Came::Stage(answer) = accounts.recovery_finish().unwrap() else {
+                panic!("a stage");
+            };
+            assert_eq!(answer["notSaved"], Value::Null, "{status}: {answer}");
+            assert_eq!(answer["unknown"], true, "{status}: {answer}");
+            assert_eq!(answer["ended"], false, "{status}: {answer}");
+        }
+    });
+}
+
+/// A finish refused because Strict went on meanwhile (on another device, or
+/// by an organization's policy) can't say "Your old one still works":
+/// turning Strict on deleted the old code's wrap and proof, so neither sheet
+/// opens the vault now (the review, RA-R2).
+#[test]
+fn a_finish_refused_for_strict_does_not_say_the_old_sheet_works() {
+    stand_in(|state, folder, words| {
+        let mut accounts = accounts_on(folder, Arc::new(MemorySecretStore::default()));
+        opened(&state, &mut accounts, words);
+        accounts.recovery_new_password(NEW).unwrap();
+        accounts.recovery_new_sheet().unwrap();
+        state.lock().unwrap().finish_answer = Some((400, json!({ "message": STRICT })));
+        let Came::Stage(answer) = accounts.recovery_finish().unwrap() else {
+            panic!("a stage");
+        };
+        assert_eq!(answer["ended"], true, "{answer}");
+        assert_ne!(answer["notSaved"], true, "{answer}");
+        assert_eq!(answer["codeGone"], true, "{answer}");
+        assert_eq!(accounts.recovery_kept(SERVER, EMAIL), Value::Null);
     });
 }

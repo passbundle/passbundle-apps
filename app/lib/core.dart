@@ -273,10 +273,22 @@ class Core {
   late final _bioUnlock = _lib.lookupFunction<_Str1, _Str1>('pb_biometric_unlock');
   late final _bioRemove = _lib.lookupFunction<_Str1, _Str1>('pb_biometric_remove');
   late final _bioConfirmApproval = _lib.lookupFunction<_Str1, _Str1>('pb_confirm_approval_with_biometric');
+  late final _resetUnlockBiometric = _lib.lookupFunction<_Str1, _Str1>(
+    'pb_reset_unlock_biometric',
+  );
+  late final _resetConfirmBiometric = _lib.lookupFunction<_Str1, _Str1>(
+    'pb_reset_confirm_biometric',
+  );
   late final _pinStatus = _lib.lookupFunction<_Str1, _Str1>('pb_pin_status');
   late final _pinSet = _lib.lookupFunction<_Str3, _Str3>('pb_pin_set');
   late final _pinUnlock = _lib.lookupFunction<_Str2, _Str2>('pb_pin_unlock');
   late final _pinRemove = _lib.lookupFunction<_Str1, _Str1>('pb_pin_remove');
+  late final _pinTurnedOffSaid = _lib.lookupFunction<_Str1, _Str1>(
+    'pb_pin_turned_off_said',
+  );
+  late final _resetUnlockPin = _lib.lookupFunction<_Str2, _Str2>(
+    'pb_reset_unlock_pin',
+  );
   late final _testDeviceSeal = _lib.lookupFunction<_FlagNative, _Flag>(
     'pb_test_device_seal',
   );
@@ -1933,8 +1945,11 @@ class Core {
   // (core/src/app/unlocked_reset.rs; DESIGN.md in the meta repo, "A device
   // that still unlocks (D47.5)", its first part: every reset on the recovery
   // code's wait), from the account's open vault, after the unlock made for
-  // it: its PIN ([unlockWithPin] or [resetConfirmPin]), its biometrics'
-  // prompt that says "Set a new master password", or Windows Hello's own.
+  // it, and only the reset's own dialog's: its PIN ([resetUnlockWithPin] or
+  // [resetConfirmPin]), its biometrics' prompt that says "Set a new master
+  // password" ([unlockWithBiometric] or [confirmApprovalWithBiometric] with
+  // `forReset`), or Windows Hello's own from that dialog. An ordinary
+  // unlock never is.
   // In the core's memory only, until it's saved or left, or the account
   // locks. A refusal has `field` "emailCode", "password", or "secondStep"
   // where it's about one of them.
@@ -2828,7 +2843,10 @@ class Core {
   /// `status` is "on", "off", "unsupported" where this device can't keep
   /// one (the screens don't offer it), or "policy" when an organization
   /// doesn't allow it; `openedWithPin`, that a PIN opened the vault open
-  /// now; `minCharacters` and `maxCharacters`, a PIN's length.
+  /// now; `turnedOff`, that a new master password (set here or elsewhere, a
+  /// reset, or a recovery) turned this device's PIN off since the vault
+  /// last said so ([pinTurnedOffSaid]); `minCharacters` and
+  /// `maxCharacters`, a PIN's length.
   static Future<Map<String, dynamic>> pinStatus([String? id]) async {
     final asked = id ?? account;
     await _giveDeviceSeal();
@@ -2876,6 +2894,25 @@ class Core {
       (c, a) => c._with([a, pin], (p) => c._answer(c._pinUnlock(p[0], p[1]))),
     );
   }
+
+  /// [unlockWithPin], typed in the reset's own dialog on the lock screen
+  /// (unlocked_reset.dart): the unlock made for setting a new master
+  /// password on this device, which an ordinary unlock isn't. Answers as
+  /// [unlockWithPin].
+  static Future<Answer> resetUnlockWithPin(String pin) async {
+    await _giveDeviceSeal();
+    return _background(
+      (c, a) =>
+          c._with([a, pin], (p) => c._answer(c._resetUnlockPin(p[0], p[1]))),
+    );
+  }
+
+  /// The vault said a new master password turned this device's PIN off
+  /// ([pinStatus]'s `turnedOff`): it isn't said again. Answers as
+  /// [pinStatus].
+  static Future<Answer> pinTurnedOffSaid(String id) => _background(
+    (c, _) => c._with([id], (p) => c._answer(c._pinTurnedOffSaid(p[0]))),
+  );
 
   /// Turns the account's PIN off. Answers as [pinStatus].
   static Future<Answer> removePin() =>
@@ -2996,7 +3033,12 @@ class Core {
           }),
         )
       : _background(
-          (c, a) => c._with([a], (p) => c._answer(c._bioUnlock(p[0]))),
+          (c, a) => c._with(
+            [a],
+            (p) => c._answer(
+              forReset ? c._resetUnlockBiometric(p[0]) : c._bioUnlock(p[0]),
+            ),
+          ),
         );
 
   /// The same biometrics, as the person confirming it's them to approve a
@@ -3005,10 +3047,10 @@ class Core {
   /// shows the app's words, and the core only compares the key with that
   /// account's open vault's. `confirmed` is false if the person cancelled.
   ///
-  /// [forReset]: the same, as the unlock made for setting a new master
-  /// password from this open vault (unlocked_reset.dart): its prompt says
-  /// "Set a new master password" instead, and the reset's challenge uses the
-  /// confirmation up.
+  /// [forReset]: the same prompt, as the unlock made for setting a new
+  /// master password from this open vault (unlocked_reset.dart): it says
+  /// "Set a new master password" instead (Windows Hello's has its own
+  /// words), and confirms no sign-in's approval.
   static Future<Answer> confirmApprovalWithBiometric([
     String? id,
     bool forReset = false,
@@ -3022,9 +3064,14 @@ class Core {
             }),
           )
         : _background(
-            (c, a) => c._with([
-              asked ?? a,
-            ], (p) => c._answer(c._bioConfirmApproval(p[0]))),
+            (c, a) => c._with(
+              [asked ?? a],
+              (p) => c._answer(
+                forReset
+                    ? c._resetConfirmBiometric(p[0])
+                    : c._bioConfirmApproval(p[0]),
+              ),
+            ),
           );
   }
 

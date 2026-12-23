@@ -1124,6 +1124,26 @@ pub unsafe extern "C" fn pb_biometric_unlock(account: *const c_char) -> *mut c_c
     })
 }
 
+/// `pb_biometric_unlock` from the reset's own dialog on the lock screen
+/// (Windows Hello through the desktop agent): the unlock made for a new
+/// master password from this device (`pb_reset_challenge`). An account's
+/// only; answers as `pb_biometric_unlock`.
+///
+/// # Safety
+/// `account` is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_reset_unlock_biometric(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_accounts_waiting(|accounts| {
+        on_account(accounts, &account, NotLocal::Account, |app| {
+            match app.unlock_for_reset_with_biometric() {
+                Ok(unlocked) => json!({ "ok": true, "unlocked": unlocked }),
+                Err(e) => failed(e),
+            }
+        })
+    })
+}
+
 /// Turns it off, for the browser extension too.
 ///
 /// # Safety
@@ -1146,8 +1166,11 @@ pub unsafe extern "C" fn pb_biometric_remove(account: *const c_char) -> *mut c_c
 /// "unsupported" where the device has nowhere to seal one (the screens
 /// don't show the setting), or "policy" when an organization doesn't allow
 /// it. `openedWithPin` says a PIN opened the vault that's open now, when
-/// biometric unlock can't be turned on. `minCharacters` and `maxCharacters`
-/// are a PIN's length.
+/// biometric unlock can't be turned on. `turnedOff` says a new master
+/// password (set here or elsewhere, a reset, or a recovery) turned this
+/// device's PIN off since the vault last said so
+/// (`pb_pin_turned_off_said`). `minCharacters` and `maxCharacters` are a
+/// PIN's length.
 ///
 /// # Safety
 /// `account` is null or a NUL-terminated UTF-8 string, valid for the call.
@@ -1168,6 +1191,7 @@ fn pin_status(app: &App) -> Value {
         "ok": true,
         "status": app.pin_status().name(),
         "openedWithPin": app.opened_with_pin(),
+        "turnedOff": app.pin_turned_off(),
         "minCharacters": crate::pin::MIN_CHARACTERS,
         "maxCharacters": crate::pin::MAX_CHARACTERS,
     })
@@ -1245,6 +1269,31 @@ pub unsafe extern "C" fn pb_pin_unlock(account: *const c_char, pin: *const c_cha
     })
 }
 
+/// The PIN typed in the reset's own dialog on the lock screen ("Set a new
+/// master password on this device"): unlocks as `pb_pin_unlock` does, and
+/// it's the unlock made for a new master password from this device
+/// (`pb_reset_challenge`), which an ordinary unlock isn't. An account's
+/// only; answers as `pb_pin_unlock`.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_reset_unlock_pin(
+    account: *const c_char,
+    pin: *const c_char,
+) -> *mut c_char {
+    let account = text(account);
+    let pin = Zeroizing::new(text(pin));
+    with_app(&account, |app| match app.unlock_for_reset_with_pin(&pin) {
+        Ok(()) => json!({ "ok": true }),
+        Err(e) => {
+            let mut answer = failed(e);
+            answer["pinOn"] = json!(app.pin_status() == crate::app::PinStatus::On);
+            answer
+        }
+    })
+}
+
 /// Turns the account's PIN off. Answers as `pb_pin_status`.
 ///
 /// # Safety
@@ -1264,6 +1313,21 @@ pub unsafe extern "C" fn pb_pin_remove(account: *const c_char) -> *mut c_char {
             app.remove_pin();
             pin_status(app)
         })
+    })
+}
+
+/// The vault said a new master password turned this device's PIN off (its
+/// line was closed, `pb_pin_status`'s `turnedOff`): it isn't said again.
+/// Nothing is sent. An account's only; answers as `pb_pin_status`.
+///
+/// # Safety
+/// `account` is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_pin_turned_off_said(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_app(&account, |app| {
+        app.pin_turned_off_said();
+        pin_status(app)
     })
 }
 
@@ -1954,12 +2018,10 @@ pub unsafe extern "C" fn pb_recovery_seen(
     with_app(&account, |app| done(app.recovery_seen(&id, &what)))
 }
 
-/// For autofill's line after it unlocks ("Notices and Cancel": "Someone is
-/// getting back into your account", with Review): how many requests to get
-/// into the account the app's last waiting list had that weren't this
-/// device's own, less those answered "It's me" here, `{ok, waiting}`, a
-/// number only. Read from the account's folder, locked or not; autofill
-/// never asks the server.
+/// How many requests to get into the account the app's last waiting list
+/// had that weren't this device's own, less those answered "It's me" here,
+/// `{ok, waiting}`, a number only. Read from the account's folder, locked
+/// or not; nothing is sent (`pb_recovery_waiting_now` asks first).
 ///
 /// # Safety
 /// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
@@ -1968,11 +2030,53 @@ pub unsafe extern "C" fn pb_recovery_waiting_kept(account: *const c_char) -> *mu
     caught(|| recovery_waiting_kept(&text(account)))
 }
 
-/// `pb_recovery_waiting_kept`, for Android's autofill too (android.rs).
+/// `pb_recovery_waiting_kept`, and the count `recovery_waiting_now` gives.
 pub(crate) fn recovery_waiting_kept(account: &str) -> Value {
     app_value(account, |app| {
         recovery_result(Ok(app.recovery_waiting_kept()))
     })
+}
+
+/// For the phones' autofill right after it unlocks ("Notices and Cancel":
+/// at every unlock, autofill's too, the device asks first and shows the
+/// prompt; the line is "Someone is getting back into your account", with
+/// Review): asks the server what's waiting (`GET
+/// /api/keykeeper/recovery/waiting`, with the session the unlock opened, as
+/// `pb_recovery_waiting` asks it, the app held only to get the session and
+/// to read the answer), then counts as `pb_recovery_waiting_kept`: `{ok,
+/// waiting, asked}`, `asked` false when the server couldn't be asked
+/// (offline, signed out, no session on this device), when the count is what
+/// the app last heard. A number only. Waits on the network: never on a
+/// phone's main thread.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_recovery_waiting_now(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    out(waiting(|| recovery_waiting_now(&account)))
+}
+
+/// `pb_recovery_waiting_now`, for Android's autofill too (android.rs).
+pub(crate) fn recovery_waiting_now(account: &str) -> Value {
+    let mut call = None;
+    let _ = app_value(account, |app| {
+        call = app.push_call().ok();
+        Value::Null
+    });
+    let asked = call.is_some_and(|call| {
+        let Ok(fetched) = catch_unwind(AssertUnwindSafe(|| call.recovery_waiting())) else {
+            return false;
+        };
+        app_value(account, |app| {
+            json!(app.recovery_waiting_read(fetched).is_ok())
+        }) == json!(true)
+    });
+    let mut answer = recovery_waiting_kept(account);
+    if answer["ok"] == true {
+        answer["asked"] = asked.into();
+    }
+    answer
 }
 
 /// "Cancel it" (`POST /api/keykeeper/recovery/requests/<id>/cancel`), from
@@ -3879,6 +3983,45 @@ pub unsafe extern "C" fn pb_confirm_approval_with_key(
     words(|| confirm_approval_with_key_for_biometric(&account, &key))
 }
 
+/// `pb_unlock_with_key`, after the reset's own prompt ("Set a new master
+/// password") on the lock screen: the unlock made for a new master password
+/// from this device (`pb_reset_challenge`). An account's only: "" if it
+/// opened, else the words to show. Free the answer with `pb_free`.
+///
+/// # Safety
+/// `account` is a NUL-terminated UTF-8 string, and `key` is null or points
+/// to `len` readable bytes, for the call.
+#[cfg(any(target_os = "ios", target_os = "macos"))]
+#[no_mangle]
+pub unsafe extern "C" fn pb_reset_unlock_with_key(
+    account: *const c_char,
+    key: *const u8,
+    len: usize,
+) -> *mut c_char {
+    let (account, key) = (text(account), password_bytes(key, len));
+    words(|| unlock_for_reset_with_key_for_biometric(&account, &key))
+}
+
+/// The key Swift opened after the reset's own prompt while the account is
+/// unlocked ("Set a new master password"): the unlock made for a new master
+/// password from this device, if it's the open vault's; it confirms no
+/// sign-in's approval. "" if so, else the words to show. Free the answer
+/// with `pb_free`.
+///
+/// # Safety
+/// `account` is a NUL-terminated UTF-8 string, and `key` is null or points
+/// to `len` readable bytes, for the call.
+#[cfg(any(target_os = "ios", target_os = "macos"))]
+#[no_mangle]
+pub unsafe extern "C" fn pb_reset_confirm_with_key(
+    account: *const c_char,
+    key: *const u8,
+    len: usize,
+) -> *mut c_char {
+    let (account, key) = (text(account), password_bytes(key, len));
+    words(|| confirm_reset_with_key_for_biometric(&account, &key))
+}
+
 /// What Swift does when the core turns an account's biometric unlock off
 /// (signing out, or a key that's out of date): it deletes what it keeps for
 /// that account (its Keychain item on iOS, its sealed key on the Mac). Swift
@@ -4358,6 +4501,29 @@ pub(crate) fn confirm_approval_with_key_for_biometric(
 #[cfg(any(phone, target_os = "macos"))]
 pub(crate) fn unlock_with_key_for_biometric(account: &str, key: &[u8]) -> Result<(), String> {
     for_biometric(account, key, true, App::unlock_with_key)
+}
+
+/// `unlock_with_key_for_biometric`, after the reset's own prompt: the unlock
+/// made for a new master password from this device (android.rs, or
+/// `pb_reset_unlock_with_key`). An account's only.
+#[cfg(any(phone, target_os = "macos"))]
+pub(crate) fn unlock_for_reset_with_key_for_biometric(
+    account: &str,
+    key: &[u8],
+) -> Result<(), String> {
+    for_biometric(account, key, false, App::unlock_for_reset_with_key)
+}
+
+/// The key the reset's own prompt opened while the account is unlocked,
+/// compared with the open vault's: the unlock made for a new master
+/// password from this device (android.rs, or `pb_reset_confirm_with_key`).
+/// An account's only; it confirms no sign-in's approval.
+#[cfg(any(phone, target_os = "macos"))]
+pub(crate) fn confirm_reset_with_key_for_biometric(
+    account: &str,
+    key: &[u8],
+) -> Result<(), String> {
+    for_biometric(account, key, false, App::confirm_reset_with_key)
 }
 
 /// When to lock by itself: `lockAfterMinutes` (null: only when the app
@@ -7019,6 +7185,25 @@ pub unsafe extern "C" fn pb_confirm_approval_with_biometric(account: *const c_ch
             Ok(confirmed) => json!({ "ok": true, "confirmed": confirmed }),
             Err(e) => failed(e),
         }
+    })
+}
+
+/// Windows Hello through the desktop agent while the account is unlocked,
+/// from the reset's own dialog: the unlock made for a new master password
+/// from this device (`pb_reset_challenge`). `{ok, confirmed}`, `confirmed`
+/// false if the person cancelled; it confirms no sign-in's approval. Phones
+/// and the Mac give their own prompt's key instead (android.rs,
+/// `pb_reset_confirm_with_key`).
+///
+/// # Safety
+/// `account` is null or a NUL-terminated UTF-8 string, valid for the call.
+#[cfg(not(phone))]
+#[no_mangle]
+pub unsafe extern "C" fn pb_reset_confirm_biometric(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_app_waiting(&account, |app| match app.confirm_reset_with_biometric() {
+        Ok(confirmed) => json!({ "ok": true, "confirmed": confirmed }),
+        Err(e) => failed(e),
     })
 }
 

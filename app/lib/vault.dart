@@ -62,6 +62,13 @@ import 'updates.dart';
 import 'widgets.dart';
 import 'window_chrome.dart';
 
+/// Over the vault once a new master password (set here or elsewhere, a
+/// reset from this device, or a recovery) turned this device's PIN off:
+/// the PIN was tied to the old one ("Unlock with a PIN", `madeFor`).
+const pinTurnedOffLine =
+    'Unlocking with a PIN is off on this device now, because your master '
+    'password changed. You can set a new PIN in Settings.';
+
 /// Where a vault opens when the screens switch to its account from
 /// another one's: from "All accounts" (an item picked there), choosing the
 /// account for a new item, or a sign-in Android's autofill offers to save
@@ -137,6 +144,7 @@ class VaultScreen extends StatefulWidget {
     this.local = false,
     this.readOnlyWords,
     this.onUnlockSynced,
+    this.held = const {},
   });
 
   final Core core;
@@ -179,6 +187,11 @@ class VaultScreen extends StatefulWidget {
   /// marks it now, and the vault gives way to a new master password
   /// (main.dart, must_change_password.dart).
   final bool Function(String account)? onUnlockSynced;
+
+  /// The accounts "This wasn't me" marks that are unlocked here (main.dart's
+  /// gate holds each behind a new master password): their items stay out of
+  /// "All accounts" and its bulk actions until it's set (the review, RA-R3).
+  final Set<String> held;
 
   @override
   State<VaultScreen> createState() => VaultScreenState();
@@ -387,6 +400,47 @@ class VaultScreenState extends State<VaultScreen> {
     if (mounted) setState(() {});
   }
 
+  /// A new master password (set here or elsewhere, a reset, or a recovery)
+  /// turned this device's PIN off: the vault says so until it's closed
+  /// (the core keeps it until then).
+  bool pinTurnedOff = false;
+
+  /// Whether the core says so now, for the account shown.
+  Future<void> checkPinTurnedOff() async {
+    if (widget.local) return;
+    final account = Core.account;
+    final status = await Core.pinStatus(account);
+    if (!mounted || Core.account != account) return;
+    final off = status['turnedOff'] == true;
+    if (off != pinTurnedOff) setState(() => pinTurnedOff = off);
+  }
+
+  /// The line about the PIN: Settings, where a new one is set, and Close.
+  Widget? get pinTurnedOffBanner => pinTurnedOff
+      ? MaterialBanner(
+          key: const ValueKey('pin-turned-off'),
+          content: const Text(pinTurnedOffLine),
+          leading: const Icon(Icons.pin_outlined),
+          actions: [
+            TextButton(
+              onPressed: () async {
+                setState(() => pinTurnedOff = false);
+                await Core.pinTurnedOffSaid(Core.account);
+              },
+              child: const Text('Close'),
+            ),
+            TextButton(
+              onPressed: () async {
+                setState(() => pinTurnedOff = false);
+                await Core.pinTurnedOffSaid(Core.account);
+                openSettings();
+              },
+              child: const Text('Settings'),
+            ),
+          ],
+        )
+      : null;
+
   @override
   void initState() {
     super.initState();
@@ -407,6 +461,9 @@ class VaultScreenState extends State<VaultScreen> {
       // be checked against leaked passwords when it was (master_password.dart).
       final account = Core.account;
       final synced = widget.syncOnOpen ? sync() : null;
+      // A new master password set here, a reset, or a recovery may have
+      // turned the PIN off as it signed in again: said over the vault.
+      if (synced == null) unawaited(checkPinTurnedOff());
       if (synced != null) {
         unawaited(() async {
           await synced;
@@ -522,7 +579,12 @@ class VaultScreenState extends State<VaultScreen> {
     super.didUpdateWidget(old);
     String unlocked(AccountsMenu? menu) =>
         [for (final a in menu?.unlocked ?? const <AccountEntry>[]) a.id].join(',');
-    if (unlocked(old.menu) != unlocked(widget.menu)) reload();
+    final heldChanged =
+        old.held.length != widget.held.length ||
+        !old.held.containsAll(widget.held);
+    if (unlocked(old.menu) != unlocked(widget.menu) || heldChanged) {
+      reload();
+    }
   }
 
   @override
@@ -603,7 +665,12 @@ class VaultScreenState extends State<VaultScreen> {
       all = widget.core.list(searching);
       everything = searching.isEmpty ? all : widget.core.list('');
       everyAccount = several
-          ? widget.core.listAll(filter == Filter.everyAccount ? query : '')
+          ? [
+              for (final i in widget.core.listAll(
+                filter == Filter.everyAccount ? query : '',
+              ))
+                if (!widget.held.contains(i['account'])) i,
+            ]
           : const [];
       final allArchived = widget.core.archived('');
       archived = searching.isEmpty ? allArchived : widget.core.archived(searching);
@@ -671,6 +738,8 @@ class VaultScreenState extends State<VaultScreen> {
     reload();
     // iOS's suggestions above the keyboard, from what's in the vault now.
     Core.suggest();
+    // A new master password the sync brought may have turned the PIN off.
+    unawaited(checkPinTurnedOff());
   }
 
   /// Offline, said once and quietly: what the vault shows is this device's
@@ -1724,6 +1793,7 @@ class VaultScreenState extends State<VaultScreen> {
     final showing = [
       ?readOnlyBanner,
       ?recoveryBanner,
+      ?pinTurnedOffBanner,
       ?backupBanner,
       ?signedOutBanner,
       ?offlineBanner,

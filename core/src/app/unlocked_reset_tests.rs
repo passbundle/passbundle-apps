@@ -209,12 +209,12 @@ fn signed_in(setup: impl FnOnce(&mut StandIn), test: impl FnOnce(&mut App, &str,
     );
 }
 
-/// The PIN set, and the vault locked and unlocked with it: the unlock made
-/// for a reset.
+/// The PIN set, and the vault locked and unlocked with it in the reset's
+/// own dialog: the unlock made for a reset.
 fn unlocked_with_pin(app: &mut App, password: &str) {
     app.set_pin(password, PIN).unwrap();
     app.lock();
-    app.unlock_with_pin(PIN).unwrap();
+    app.unlock_for_reset_with_pin(PIN).unwrap();
 }
 
 /// The challenge, the email's code, and the new master password.
@@ -262,7 +262,7 @@ fn the_challenge_takes_the_unlock_made_for_it_and_offers_what_a_sign_in_would() 
                 "0": null, "5": null, "8": null,
                 "7": key_options(),
                 "3": {"Nfc": true},
-                "1": {"Email": "an***@other.example.test", "KeykeeperSameCode": false},
+                "1": {"Email": "an***@other.example.test"},
             });
         },
         |app, password, state| {
@@ -647,13 +647,15 @@ fn the_second_step_asked_again_is_its_offer_again_and_a_wrong_one_says_the_metho
     );
 }
 
+/// Where email codes to the account's own address are its only method, the
+/// server lists no second step, and the reset's own code is all it takes
+/// (L-d).
 #[test]
-fn the_resets_own_code_stands_for_email_to_the_accounts_own_address() {
+fn the_resets_own_code_stands_for_email_codes_that_are_the_accounts_only_method() {
     signed_in(
         |s| {
-            s.providers = json!(["0", "1"]);
-            s.providers2 =
-                json!({"0": null, "1": {"Email": "an**@example.test", "KeykeeperSameCode": true}});
+            s.providers = json!([]);
+            s.providers2 = json!({});
         },
         |app, password, state| {
             unlocked_with_pin(app, password);
@@ -662,7 +664,7 @@ fn the_resets_own_code_stands_for_email_to_the_accounts_own_address() {
             assert_eq!(answer["providers"], json!([]));
             answered(app.reset_save(None, ""));
             let body = state.lock().unwrap().bodies(RESET).pop().unwrap();
-            assert_eq!(body["twoFactorProvider"], 1);
+            assert!(body.get("twoFactorProvider").is_none());
             assert!(body.get("twoFactorToken").is_none());
             assert_eq!(body["emailCode"], CODE);
         },
@@ -791,7 +793,7 @@ fn the_challenges_refusals_are_the_servers_sentences() {
 }
 
 #[test]
-fn every_unlock_made_for_it_says_what_it_was_and_uses_up_an_approval() {
+fn every_unlock_made_for_it_says_what_it_was_and_confirms_no_approval() {
     signed_in(
         |_| {},
         |app, password, _| {
@@ -808,24 +810,36 @@ fn every_unlock_made_for_it_says_what_it_was_and_uses_up_an_approval() {
                 "pin"
             );
             app.reset_leave();
-            // A biometric unlock, and a biometric confirmation, which also
-            // confirmed an approval: the reset uses that up.
+            // The PIN typed in the reset's dialog on the lock screen.
             app.lock();
-            app.unlock_with_key(key.clone()).unwrap();
+            app.unlock_for_reset_with_pin(PIN).unwrap();
+            assert_eq!(
+                app.reset_challenge(false, None).unwrap()["unlockedWith"],
+                "pin"
+            );
+            app.reset_leave();
+            // The reset's own biometric prompt, locked and open. Neither
+            // confirms a sign-in's approval.
+            app.lock();
+            app.unlock_for_reset_with_key(key.clone()).unwrap();
             assert_eq!(
                 app.reset_challenge(false, None).unwrap()["unlockedWith"],
                 "biometric"
             );
             app.reset_leave();
-            app.confirm_approval_with_key(key).unwrap();
-            assert!(app.confirmed.is_some());
-            assert_eq!(
-                app.reset_challenge(false, None).unwrap()["unlockedWith"],
-                "biometric"
-            );
+            app.confirm_reset_with_key(key.clone()).unwrap();
             assert!(app.confirmed.is_none());
-            // The master password typed proves nothing for it.
+            assert_eq!(
+                app.reset_challenge(false, None).unwrap()["unlockedWith"],
+                "biometric"
+            );
             app.reset_leave();
+            // Another account's key, or one out of date, proves nothing.
+            assert!(app
+                .confirm_reset_with_key(SymmetricKey::generate())
+                .is_err());
+            assert!(app.reset_challenge(false, None).is_err());
+            // The master password typed proves nothing for it.
             app.lock();
             app.unlock(password).unwrap();
             assert!(app.reset_challenge(false, None).is_err());
@@ -964,6 +978,155 @@ fn the_check_up_comes_with_the_lines_while_its_due() {
                 app.two_step_checkup_answer(two_step::YUBIKEY, "not a yubikey"),
                 Err(Error::TwoStep(_))
             ));
+        },
+    );
+}
+
+/// Only the reset's own prompt is the unlock made for it (the review,
+/// RA-R7): an ordinary PIN or biometric unlock, or a biometric confirmation
+/// of a sign-in's approval, in the last 2 minutes isn't, so a screen that
+/// asked for the challenge without the reset's prompt would be refused.
+#[test]
+fn an_ordinary_unlock_or_approval_is_not_the_unlock_made_for_a_reset() {
+    signed_in(
+        |_| {},
+        |app, password, state| {
+            let key = app.vault().unwrap().user_key().clone();
+            app.set_pin(password, PIN).unwrap();
+            app.lock();
+            app.unlock_with_pin(PIN).unwrap();
+            assert_eq!(
+                app.reset_challenge(false, None),
+                Err(Error::Recovery(UNLOCK_AGAIN.into()))
+            );
+            app.lock();
+            app.unlock_with_key(key.clone()).unwrap();
+            assert_eq!(
+                app.reset_challenge(false, None),
+                Err(Error::Recovery(UNLOCK_AGAIN.into()))
+            );
+            app.confirm_approval_with_key(key).unwrap();
+            assert_eq!(
+                app.reset_challenge(false, None),
+                Err(Error::Recovery(UNLOCK_AGAIN.into()))
+            );
+            // The approval's confirmation is still the approval's.
+            assert!(app.confirmed.is_some());
+            assert!(state.lock().unwrap().bodies(CHALLENGE).is_empty());
+        },
+    );
+}
+
+/// The server no longer says the reset's own code stands for the second
+/// step (passbundle-server#157): beside another method it doesn't offer
+/// email codes to the account's own address at all, so the core offers what
+/// the server lists and sends a second step only with its own code. An
+/// older server's `KeykeeperSameCode` is never read: its email method is
+/// offered like any other, and needs its code.
+#[test]
+fn the_reset_offers_the_servers_methods_as_listed_and_never_sends_one_without_its_code() {
+    signed_in(
+        |s| {
+            s.providers = json!(["0"]);
+            s.providers2 = json!({"0": null});
+        },
+        |app, password, state| {
+            unlocked_with_pin(app, password);
+            let answer = ready(app);
+            assert_eq!(answer["secondStep"], true);
+            assert_eq!(answer["providers"], json!([0]));
+            assert_eq!(app.reset_save(None, ""), Err(Error::TwoStep(PICK_A_WAY)));
+            assert_eq!(
+                app.reset_save(Some(1), "87654321"),
+                Err(Error::TwoStep(PICK_A_WAY))
+            );
+            assert!(state.lock().unwrap().bodies(RESET).is_empty());
+            answered(app.reset_save(Some(0), "123456"));
+            let body = state.lock().unwrap().bodies(RESET).pop().unwrap();
+            assert_eq!(
+                (
+                    body["twoFactorProvider"].clone(),
+                    body["twoFactorToken"].clone()
+                ),
+                (json!(0), json!("123456"))
+            );
+        },
+    );
+    signed_in(
+        |s| {
+            s.providers = json!(["0", "1"]);
+            s.providers2 =
+                json!({"0": null, "1": {"Email": "an**@example.test", "KeykeeperSameCode": true}});
+        },
+        |app, password, state| {
+            unlocked_with_pin(app, password);
+            let answer = ready(app);
+            assert_eq!(answer["secondStep"], true);
+            assert_eq!(answer["providers"], json!([0, 1]));
+            assert_eq!(app.reset_save(None, ""), Err(Error::TwoStep(PICK_A_WAY)));
+            assert_eq!(app.reset_save(Some(1), " "), Err(Error::WrongCode));
+            assert!(state.lock().unwrap().bodies(RESET).is_empty());
+            answered(app.reset_save(Some(1), "87654321"));
+            let body = state.lock().unwrap().bodies(RESET).pop().unwrap();
+            assert_eq!(
+                (
+                    body["twoFactorProvider"].clone(),
+                    body["twoFactorToken"].clone()
+                ),
+                (json!(1), json!("87654321"))
+            );
+        },
+    );
+}
+
+/// When a new master password turns this device's PIN off, the vault says
+/// so once (the lead's call in W3-2's fix round; "Settled in our apps"):
+/// changed here, set by a reset whose wait was none, or changed elsewhere
+/// and found when the PIN no longer fits the kept vault. Nothing is noted
+/// on a device that had no PIN, and setting a PIN again lets it go.
+#[test]
+fn a_new_master_password_that_turns_the_pin_off_is_noted_once() {
+    signed_in(
+        |s| s.saves = vec![(200, waiting("done"))],
+        |app, password, _| {
+            assert!(!app.pin_turned_off());
+            // Changed here.
+            app.set_pin(password, PIN).unwrap();
+            assert_eq!(
+                app.change_master_password(password, NEW).unwrap(),
+                Step::Done
+            );
+            assert_eq!(app.pin_status(), PinStatus::Off);
+            assert!(app.pin_turned_off());
+            app.pin_turned_off_said();
+            assert!(!app.pin_turned_off());
+            // No PIN, nothing to say.
+            assert_eq!(
+                app.change_master_password(NEW, password).unwrap(),
+                Step::Done
+            );
+            assert!(!app.pin_turned_off());
+            // A reset from this device whose wait was none.
+            unlocked_with_pin(app, password);
+            ready(app);
+            let ResetSaved::SignedInAgain(_, step) = app.reset_save(Some(0), "123456").unwrap()
+            else {
+                panic!("saved at once");
+            };
+            assert_eq!(step.unwrap(), Step::Done);
+            assert!(app.pin_turned_off());
+            // A new PIN lets the line go.
+            app.set_pin(NEW, PIN).unwrap();
+            assert!(!app.pin_turned_off());
+            // Changed elsewhere: the kept vault's key isn't the one the PIN
+            // was made for any more.
+            app.lock();
+            let mut sync: Value = serde_json::from_str(&app.store.sync().unwrap()).unwrap();
+            let other = SymmetricKey::generate();
+            sync["profile"]["key"] = other.encrypt(&other.to_bytes()).to_string().into();
+            app.store.save_sync(&sync.to_string()).unwrap();
+            assert_eq!(app.unlock_with_pin(PIN), Err(Error::NoPin));
+            assert!(app.pin_turned_off());
         },
     );
 }

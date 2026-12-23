@@ -16,10 +16,13 @@ char *pb_autofill_open(const char *dir);
 char *pb_autofill_close(void);
 // Unlocks an account with its master password: {"ok": true} or the words to show.
 char *pb_unlock(const char *account, const char *password);
-// How many requests to get into an account the app's last waiting list had
-// that weren't this device's own, less those answered "It's me" there:
-// {ok, waiting}, a number only, read from the account's folder; nothing is sent.
-char *pb_recovery_waiting_kept(const char *account);
+// Right after an unlock here: asks the account's server what's waiting, with
+// the session the unlock opened, then how many requests to get into the
+// account aren't this device's own, less those answered "It's me" in the
+// app: {ok, waiting, asked}, a number only; `asked` false when the server
+// couldn't be asked, and the count is what the app last heard. Waits on the
+// network: never on the main queue.
+char *pb_recovery_waiting_now(const char *account);
 // The logins for a website, from every account unlocked here:
 // {locked, account, items: [{id, account, accountLabel, name, username, reprompt}]},
 // never a password.
@@ -45,6 +48,10 @@ void pb_free_secret(uint8_t *bytes, size_t len);
 // the words to show.
 char *pb_unlock_with_key(const char *account, const uint8_t *key, size_t len);
 char *pb_confirm_approval_with_key(const char *account, const uint8_t *key, size_t len);
+// The same after the reset's own prompt (the app's, Shared.swift): the unlock
+// made for a new master password from this device.
+char *pb_reset_unlock_with_key(const char *account, const uint8_t *key, size_t len);
+char *pb_reset_confirm_with_key(const char *account, const uint8_t *key, size_t len);
 // Swift's function that turns an account's Face ID off, which the core calls
 // when a kept key no longer opens its vault.
 void pb_set_remove_biometric(void (*remove)(const char *account));

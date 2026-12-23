@@ -137,7 +137,7 @@ impl App {
         self.lock();
         self.settings = Some(settings);
         self.server = Some(server);
-        crate::pin::forget(&self.store);
+        crate::pin::forget_for_new_master_password(&self.store);
         self.set_check_state(crate::store::MasterPasswordCheck {
             unchecked,
             leaked: false,

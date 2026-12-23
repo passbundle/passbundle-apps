@@ -473,7 +473,9 @@ impl App {
     /// How many requests to get into the account the last waiting list had
     /// that weren't this device's own, less those answered "It's me" here,
     /// for autofill's line after it unlocks: `{waiting}`, a number only.
-    /// Nothing is sent: autofill never asks the server.
+    /// Nothing is sent here: autofill asks the server first
+    /// (`recovery_waiting`, through ffi.rs's `recovery_waiting_now`), and
+    /// this is what that answer, or the app's last one, left.
     pub fn recovery_waiting_kept(&self) -> Value {
         let noticed = self.noticed();
         let waiting = noticed
@@ -925,7 +927,7 @@ impl App {
         if let Some(settings) = &self.settings {
             super::forget_refresh_token(&*self.secrets, &self.store, settings);
         }
-        crate::pin::forget(&self.store);
+        crate::pin::forget_for_new_master_password(&self.store);
         sync["profile"]["key"] = key.into();
         sync["profile"]["keykeeperMustChangePassword"] = false.into();
         if self.store.save_sync(&sync.to_string()).is_err() {
@@ -944,13 +946,21 @@ impl App {
     }
 }
 
-/// The sheet has already been shown. A lost or unreadable answer
-/// cannot tell the person which of the two sheets the server kept.
+/// What a refusal after a new sheet was shown means for the sheets (the
+/// web build's review, RW-R1; the apps' review, RA-R1 and RA-R2):
+/// `unknown` when no answer came from the server itself (nothing came back,
+/// an answer that can't be read, or a gateway's 5xx or a 408, which can
+/// come after the server saved it), so the person keeps both; `codeGone`
+/// when Strict is on now, which deleted the old code too, so neither sheet
+/// works; else `notSaved`, the server's own refusal before anything was
+/// saved, so the old one still works.
 pub fn sheet_failure(error: &Error) -> &'static str {
-    if error.offline() || matches!(error, Error::Malformed(_)) {
-        "unknown"
-    } else {
-        "notSaved"
+    match error {
+        Error::Status(status) if *status >= 500 || *status == 408 => "unknown",
+        Error::Malformed(_) => "unknown",
+        e if e.offline() => "unknown",
+        Error::Recovery(words) if words == crate::getting_back::STRICT => "codeGone",
+        _ => "notSaved",
     }
 }
 

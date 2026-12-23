@@ -840,6 +840,8 @@ class _PassBundleAppState extends State<PassBundleApp> {
         onSignInAgain: () => setState(() => signingInAgain = true),
         // "This wasn't me" as the unlock's sync says it.
         onUnlockSynced: afterUnlockSync,
+        // What the gate holds stays out of All accounts too.
+        held: {...mustChange.keys},
         // Measuring uses a sample vault with no server behind it, and a
         // local vault has none.
         syncOnOpen: !measuring && !local,

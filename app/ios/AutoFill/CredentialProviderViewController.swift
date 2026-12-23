@@ -310,10 +310,12 @@ final class Provider: ObservableObject {
   /// The account the lock screen unlocks.
   @Published var unlocking: Account?
   @Published var logins: [Login] = []
-  /// Someone is getting back into an account unlocked here, as the app last
-  /// heard (`pb_recovery_waiting_kept`; DESIGN.md in the meta repo, "Notices
-  /// and Cancel"): one line over the logins says so, and nothing more. The
-  /// extension never asks the server.
+  /// Someone is getting back into an account unlocked here (DESIGN.md in the
+  /// meta repo, "Notices and Cancel": every unlock asks, autofill's too): the
+  /// server is asked right after the unlock, with the session it opened
+  /// (`pb_recovery_waiting_now`, off the main queue), and where it can't be,
+  /// what the app last heard counts. One line over the logins says so once
+  /// the answer is in, and nothing more.
   @Published var recoveryWaiting = false
   /// What the person searches for, among all their logins, when the
   /// website's aren't what they want.
@@ -505,9 +507,14 @@ final class Provider: ObservableObject {
       accounts[at].unlocked = true
     }
     verified.insert(account)
-    let kept = Shared.answer(pb_recovery_waiting_kept(account)) as? [String: Any]
-    if kept?["ok"] as? Bool == true, (kept?["waiting"] as? Int ?? 0) > 0 { recoveryWaiting = true }
     show()
+    // The logins don't wait for the server: the line comes when it answers.
+    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+      let now = Shared.answer(pb_recovery_waiting_now(account)) as? [String: Any]
+      DispatchQueue.main.async {
+        if now?["ok"] as? Bool == true, (now?["waiting"] as? Int ?? 0) > 0 { self?.recoveryWaiting = true }
+      }
+    }
   }
 
   /// The accounts still locked here, to unlock for their logins too.

@@ -846,6 +846,14 @@ fn recovery_answer(status: u16, mut body: Value, secrets: &[&str]) -> Result<Val
     if (200..300).contains(&status) {
         return Ok(body);
     }
+    // A gateway's answer or a timeout (a proxy's 502 or 504, Cloudflare's
+    // 524, a 408), with or without words of its own: never the server's
+    // refusal, and it may come after the server saved what was sent, so
+    // it's said by its status alone (app/personal.rs, `sheet_failure`).
+    if status >= 500 || status == 408 {
+        wipe_json(&mut body);
+        return Err(Error::Status(status));
+    }
     let message = [
         "/message",
         "/error_description",

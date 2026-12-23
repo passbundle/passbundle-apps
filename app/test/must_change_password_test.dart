@@ -18,8 +18,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:passbundle/account_password.dart' show passwordChanged;
 import 'package:passbundle/core.dart';
+import 'package:passbundle/getting_back.dart' show recoveryDate;
 import 'package:passbundle/main.dart';
 import 'package:passbundle/must_change_password.dart';
+import 'package:passbundle/vault.dart' show pinTurnedOffLine;
 
 import 'support.dart';
 
@@ -47,6 +49,10 @@ class _Server {
   /// The password changes it took.
   var changes = 0;
 
+  /// What's waiting to get into the account, when the list is answered (a
+  /// server without it answers 404).
+  List<Map<String, dynamic>>? waiting;
+
   (int, Object?) reply(String method, String path, Map<String, dynamic> body) {
     switch ((method, path)) {
       case ('GET', '/api/config'):
@@ -66,6 +72,22 @@ class _Server {
         );
       case ('GET', '/api/sync'):
         return (200, sync);
+      case ('GET', '/api/keykeeper/recovery/waiting') when waiting != null:
+        return (
+          200,
+          {
+            'data': waiting,
+            'recent': [],
+            'waits': {
+              'code': {'hours': 72, 'lowered': null},
+              'secondStep': {'hours': 168, 'lowered': null},
+            },
+            'notice': null,
+            'locationSource': null,
+            'serverDate': DateTime.now().toUtc().toIso8601String(),
+            'object': 'list',
+          },
+        );
       // Any new master password clears the mark.
       case ('POST', '/api/accounts/password'):
         profile['key'] = body['key'];
@@ -338,6 +360,143 @@ void main() {
       );
       await _unlockWithPassword(t);
       await _asked(t);
+    },
+  );
+
+  testWidgets(
+    'while a new master password set on this device waits, the screen says when it takes effect, with Lock and no change to make',
+    (t) async {
+      final ends = DateTime.now().add(const Duration(days: 3));
+      await _signedIn(
+        t,
+        setup: (s) {
+          s.marked = true;
+          s.waiting = [
+            {
+              'id': 'reset-1',
+              'kind': 'pin-reset',
+              'stage': 'waiting',
+              'startedAt': DateTime.now().toUtc().toIso8601String(),
+              'endsAt': ends.toUtc().toIso8601String(),
+              'thisDevice': true,
+              'approved': false,
+              'endsTwoStep': false,
+              'mayCancel': true,
+              'device': 'PassBundle on macOS',
+              'deviceType': 7,
+              'ipAddress': null,
+              'location': null,
+              'organization': null,
+            },
+          ];
+        },
+      );
+      await pumpUntil(t, _screen);
+      final waiting = find.byKey(const ValueKey('must-change-waiting'));
+      await pumpUntil(t, waiting);
+      expect(
+        t.widget<Text>(waiting).data,
+        startsWith(
+          'A new master password set on this device takes effect on ${recoveryDate(ends)} at ',
+        ),
+      );
+      // Nothing to change until then: the change doesn't open by itself,
+      // and isn't offered.
+      await t.pump(const Duration(seconds: 2));
+      expect(_change, findsNothing);
+      expect(find.byKey(const ValueKey('must-change-change')), findsNothing);
+      expect(find.text('Example Mail'), findsNothing);
+      await _tap(t, find.byKey(const ValueKey('must-change-lock-waiting')));
+      await pumpUntil(t, find.text('Unlock PassBundle'));
+    },
+  );
+
+  testWidgets(
+    'after Switch account, All accounts leaves out the marked account\'s items',
+    (t) async {
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(1280, 1000);
+      addTearDown(t.view.reset);
+      final [w, p] = openAccounts(
+        personalProfile: {'keykeeperMustChangePassword': true},
+      );
+      expect(Core().setAccountLabel('Work', null, w).ok, isTrue);
+      expect(Core().setAccountLabel('Personal', null, p).ok, isTrue);
+      await t.pumpWidget(const PassBundleApp());
+      await _unlockWithPassword(t);
+      await pumpUntil(t, find.text('Example Mail'));
+      // No server behind these: past the unlock's sync.
+      await pumpUntil(t, find.textContaining('Sign in again to get changes'));
+      // The marked one, unlocked: its screen, not its vault.
+      await _tap(t, find.byTooltip('Accounts'));
+      await pumpUntil(t, find.byKey(ValueKey('account-$p')));
+      await _tap(t, find.byKey(ValueKey('account-$p')));
+      await pumpUntil(t, find.text('Unlock PassBundle'));
+      await _unlockWithPassword(t);
+      await _asked(t);
+      await _tap(
+        t,
+        find.descendant(of: _change, matching: find.text('Cancel')),
+      );
+      await pumpUntilGone(t, _change, step: _step);
+      // Switched away, both unlocked: All accounts has only the work
+      // account's items.
+      await _tap(t, find.text('Switch account'));
+      await pumpUntil(t, find.byKey(ValueKey('account-$w')));
+      await _tap(t, find.byKey(ValueKey('account-$w')).last);
+      await pumpUntil(t, find.text('Example Mail'));
+      expect(
+        {
+          for (final a in (Core().accounts()['accounts'] as List).cast<Map>())
+            a['id']: a['state'],
+        },
+        {w: 'unlocked', p: 'unlocked'},
+      );
+      await _tap(t, find.text('All accounts'));
+      await t.pump(_step);
+      expect(find.text('Example Mail'), findsOneWidget);
+      expect(find.text('Gate code'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'a new master password that turns this device\'s PIN off says so over the vault, until it\'s closed',
+    (t) async {
+      await _signedIn(t, setup: (s) => s.marked = true, seals: true);
+      await _asked(t);
+      final set = await t.runAsync(() => Core.setPin(samplePassword, _pin));
+      expect(set?.ok, isTrue, reason: set?.error);
+      await t.enterText(
+        find.byKey(const ValueKey('account-current-password')),
+        samplePassword,
+      );
+      await t.enterText(
+        find.byKey(const ValueKey('new-master-password')),
+        _new,
+      );
+      await t.enterText(
+        find.byKey(const ValueKey('new-master-password-again')),
+        _new,
+      );
+      await t.pump();
+      await _tap(t, find.byKey(const ValueKey('account-password-change')));
+      await pumpUntil(
+        t,
+        find.text('Example Mail'),
+        timeout: const Duration(seconds: 40),
+      );
+      final line = find.byKey(const ValueKey('pin-turned-off'));
+      await pumpUntil(t, line);
+      expect(
+        find.descendant(of: line, matching: find.text(pinTurnedOffLine)),
+        findsOneWidget,
+      );
+      final status = await t.runAsync(() => Core.pinStatus());
+      expect(status?['status'], 'off');
+      await _tap(t, find.descendant(of: line, matching: find.text('Close')));
+      await pumpUntilGone(t, line, step: _step);
+      final after = await t.runAsync(() => Core.pinStatus());
+      expect(after?['turnedOff'], false);
     },
   );
 }

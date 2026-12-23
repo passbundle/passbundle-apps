@@ -62,6 +62,11 @@ String whyItWaits(String? unlockedWith, String when) => switch (unlockedWith) {
     "This device can't show our server that it was your fingerprint or face, so your new master password takes effect on $when. $_anyDevice",
 };
 
+/// Counts the new master passwords saved from this device that wait to take
+/// effect: the must-change screen under the reset's pages looks again, so
+/// it says when (must_change_password.dart).
+final resetsWaiting = ValueNotifier<int>(0);
+
 /// A request from this device, as Settings, Getting back in lists it
 /// (getting_back_in.dart).
 String setOnThisDevice(String when) =>
@@ -170,9 +175,11 @@ class _ResetUnlockDialogState extends State<_ResetUnlockDialog> {
       working = true;
       error = null;
     });
+    // The reset's own calls: an ordinary unlock is never the unlock made
+    // for it (the review, RA-R7).
     final answer = await whileBusy(
       () => widget.locked
-          ? Core.unlockWithPin(typed)
+          ? Core.resetUnlockWithPin(typed)
           : Core.resetConfirmPin(Core.account, typed),
     );
     if (!mounted) return;
@@ -612,6 +619,7 @@ class UnlockedResetScreenState extends State<UnlockedResetScreen> {
           saved = body;
           page = ResetPage.waiting;
         });
+        resetsWaiting.value++;
       case 'secondStep':
         setState(() {
           working = false;

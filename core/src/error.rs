@@ -381,8 +381,9 @@ fn status(f: &mut fmt::Formatter<'_>, code: u16) -> fmt::Result {
     match code {
         403 => write!(f, "Your server refused that (error 403). If you should have access, ask whoever runs it."),
         404 => write!(f, "Your server doesn't have that (error 404). It may need an update; if it keeps happening, ask whoever runs it."),
+        408 => write!(f, "Your server didn't answer in time (error 408). Try again in a few minutes."),
         413 => write!(f, "That's larger than your server takes (error 413)."),
-        502..=504 => write!(f, "Your server isn't answering right now (error {code}). Try again in a few minutes."),
+        502..=504 | 524 => write!(f, "Your server isn't answering right now (error {code}). Try again in a few minutes."),
         500.. => write!(f, "Your server had a problem (error {code}). Try again in a few minutes."),
         _ => write!(f, "Your server refused that (error {code}). Try again; if it keeps happening, ask whoever runs it."),
     }

@@ -145,7 +145,8 @@ import UserNotifications
       case "biometricUnlock":
         let reset = (call.arguments as? [String: Any])?["for"] as? String == "reset"
         Shared.unlockWithBiometric(
-          account: Platform.account(call), reason: reset ? "Set a new master password" : "Unlock PassBundle"
+          account: Platform.account(call), reason: reset ? "Set a new master password" : "Unlock PassBundle",
+          forReset: reset
         ) { unlocked, error in
           result(["ok": error == nil, "unlocked": unlocked, "error": error as Any])
         }
@@ -155,7 +156,7 @@ import UserNotifications
         let reset = (call.arguments as? [String: Any])?["for"] as? String == "reset"
         Shared.unlockWithBiometric(
           account: Platform.account(call), reason: reset ? "Set a new master password" : "Approve sign-in",
-          forApproval: true
+          forApproval: true, forReset: reset
         ) {
           confirmed, error in
           result(["ok": error == nil, "confirmed": confirmed, "error": error as Any])

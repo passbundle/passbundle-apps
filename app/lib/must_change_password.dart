@@ -15,6 +15,9 @@
 // main.dart shows the vault. An account without
 // a master password (single sign-on only) can't set one here: it's sent to
 // the web vault, and its vault opens once a sync says the mark is gone.
+// While a new master password set from this device waits to take effect
+// ("I don't remember it", unlocked_reset.dart), there's nothing to change
+// until then: the screen says when, with Lock (the review, RA-R6).
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -22,7 +25,9 @@ import 'package:flutter/material.dart';
 import 'account_password.dart';
 import 'accounts.dart';
 import 'core.dart';
+import 'getting_back.dart' show waitEnds;
 import 'theme.dart';
+import 'unlocked_reset.dart' show resetsWaiting, setOnThisDevice;
 import 'widgets.dart';
 
 /// Why the vault waits, in the web build's words.
@@ -79,18 +84,50 @@ class _MustChangePasswordScreenState extends State<MustChangePasswordScreen> {
   /// The change was opened once already.
   bool asked = false;
 
+  /// When a new master password set from this device takes effect, while
+  /// it waits: nothing to change here until then.
+  DateTime? resetEnds;
+
   @override
   void initState() {
     super.initState();
+    // "I don't remember it" in the change, over this screen, saved one that
+    // waits: say when.
+    resetsWaiting.addListener(findWaitingReset);
     // The unlock's sync, which the vault would have made: the mark may have
     // gone since the kept sync.
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
       if (await check(quietly: true) || !mounted) return;
+      await findWaitingReset();
+      if (!mounted || resetEnds != null) return;
       // Then straight to the change, once: it asks for the current master
       // password itself.
       if (widget.masterPassword && !asked) unawaited(change());
     });
+  }
+
+  @override
+  void dispose() {
+    resetsWaiting.removeListener(findWaitingReset);
+    super.dispose();
+  }
+
+  /// This device's own reset, if one waits (the waiting list's `pin-reset`
+  /// with `thisDevice`): until it ends, the old master password is the one
+  /// forgotten, and the new one doesn't open the vault here.
+  Future<void> findWaitingReset() async {
+    final list = await Core.recoveryWaiting(widget.account);
+    if (!mounted || !list.ok) return;
+    for (final r in (list.body['data'] as List? ?? const []).cast<Map>()) {
+      if (r['kind'] == 'pin-reset' && r['thisDevice'] == true) {
+        final ends = r['endsAt'] is String
+            ? DateTime.tryParse(r['endsAt'] as String)
+            : null;
+        if (ends != null) setState(() => resetEnds = ends);
+        return;
+      }
+    }
   }
 
   Future<void> change() {
@@ -152,7 +189,22 @@ class _MustChangePasswordScreenState extends State<MustChangePasswordScreen> {
         ),
       ),
       const SizedBox(height: 20),
-      if (widget.masterPassword)
+      if (resetEnds case final ends?) ...[
+        Semantics(
+          liveRegion: true,
+          child: Text(
+            setOnThisDevice(waitEnds(context, ends)),
+            key: const ValueKey('must-change-waiting'),
+            textAlign: TextAlign.center,
+          ),
+        ),
+        const SizedBox(height: 20),
+        FilledButton(
+          key: const ValueKey('must-change-lock-waiting'),
+          onPressed: widget.onLock,
+          child: const Text('Lock'),
+        ),
+      ] else if (widget.masterPassword)
         FilledButton(
           key: const ValueKey('must-change-change'),
           onPressed: change,
@@ -190,12 +242,13 @@ class _MustChangePasswordScreenState extends State<MustChangePasswordScreen> {
               : showAccountsDialog(context, menu),
           child: const Text('Switch account'),
         ),
-      TextButton(
-        key: const ValueKey('must-change-lock'),
-        onPressed: widget.onLock,
-        style: TextButton.styleFrom(foregroundColor: context.colors.muted),
-        child: const Text('Lock'),
-      ),
+      if (resetEnds == null)
+        TextButton(
+          key: const ValueKey('must-change-lock'),
+          onPressed: widget.onLock,
+          style: TextButton.styleFrom(foregroundColor: context.colors.muted),
+          child: const Text('Lock'),
+        ),
     ],
   );
 }

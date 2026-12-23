@@ -28,15 +28,21 @@
 // Below them, what's waiting to get into the account, each with Cancel, and
 // after a Cancel the fix for what it shows; a new master password this
 // device set waiting to take effect says so in its own words ("A device that
-// still unlocks (D47.5)", unlocked_reset.dart). A page on a phone, a dialog
-// on a computer, as Settings itself is.
+// still unlocks (D47.5)", unlocked_reset.dart). Then what ended in the last
+// 7 days, as the web vault's page lists it, in the words of the lines over
+// the vault (recovery_notices.dart), with This wasn't me and Make a new
+// recovery code where they apply. A page on a phone, a dialog on a
+// computer, as Settings itself is.
 import 'dart:async';
 
 import 'package:flutter/material.dart';
 
 import 'account_password.dart';
 import 'core.dart';
-import 'getting_back.dart' show newSheetNotSaved, recoveryDate, waitEnds;
+import 'getting_back.dart'
+    show neitherCodeWorks, newSheetNotSaved, recoveryDate, waitEnds;
+import 'recovery_notices.dart'
+    show NoticeAccount, RecoveryLine, answerNotMe, lineWords;
 import 'recovery_sheet.dart';
 import 'secret_copy.dart';
 import 'sign_in_history.dart';
@@ -270,6 +276,10 @@ class _GettingBackInPageState extends State<GettingBackInPage> {
   List<Map<String, dynamic>>? waiting;
   Map<String, dynamic>? locationSource;
 
+  /// What ended in the last 7 days, as the same list has it (`recent`),
+  /// newest first.
+  List<Map<String, dynamic>>? recent;
+
   /// Reading the page, making a change, or reading what's waiting again:
   /// the bar under the title shows.
   bool loading = true, working = false, listing = false;
@@ -332,6 +342,12 @@ class _GettingBackInPageState extends State<GettingBackInPage> {
       listing = false;
       waiting = answer.ok
           ? (answer.body['data'] as List).cast<Map<String, dynamic>>()
+          : null;
+      recent = answer.ok
+          ? ((answer.body['recent'] as List? ?? const [])
+                .cast<Map<String, dynamic>>()
+                .toList()
+              ..sort((x, y) => '${y['at']}'.compareTo('${x['at']}')))
           : null;
       locationSource = answer.ok
           ? answer.body['locationSource'] as Map<String, dynamic>?
@@ -452,11 +468,17 @@ class _GettingBackInPageState extends State<GettingBackInPage> {
       await applied(result);
       return;
     }
-    // The sheet was shown before the server had it (RW-R1).
+    // The sheet was shown before the server had it (RW-R1): a gateway's
+    // answer may have come after it was saved (RA-R1), and Strict turned on
+    // elsewhere deleted the old code too (RA-R2).
     setState(() {
       codeSaid = [
         ?result.error,
-        result.body['unknown'] == true ? _maybeSaved : newSheetNotSaved,
+        result.body['unknown'] == true
+            ? _maybeSaved
+            : result.body['codeGone'] == true
+            ? neitherCodeWorks
+            : newSheetNotSaved,
       ].join(' ');
     });
   }
@@ -629,7 +651,8 @@ class _GettingBackInPageState extends State<GettingBackInPage> {
     final label = switch (action) {
       'newCode' => 'Make a new recovery code',
       'changePassword' => 'Change master password',
-      'signOutDevice' when device.isNotEmpty => 'Sign out $device',
+      // Where it goes: the waiting list carries no device identifier, so
+      // the device is signed out there, with its own Sign out.
       'signOutDevice' => 'Sign-in history',
       'keyChange' => 'Change encryption key',
       _ => null,
@@ -921,6 +944,83 @@ class _GettingBackInPageState extends State<GettingBackInPage> {
     ],
   );
 
+  /// The account as the lines over the vault name it, for their words and
+  /// This wasn't me (recovery_notices.dart).
+  NoticeAccount get noticeAccount =>
+      NoticeAccount(account, widget.email, widget.server);
+
+  /// "Ended in the last 7 days", as the web build has it: each with the
+  /// words its line over the vault has, and its action: This wasn't me
+  /// for a recovery another device finished (with Sign-in history), and
+  /// Make a new recovery code after a wrong second step. A recovery this
+  /// device finished has none.
+  Widget recentGroup(List<Map<String, dynamic>> ended) {
+    final lines = [
+      for (final r in ended) RecoveryLine(noticeAccount, 'ended', r),
+    ].where((l) => lineWords(context, l).isNotEmpty).toList();
+    return SettingsGroup(
+      key: const ValueKey('getting-back-in-recent'),
+      title: 'Ended in the last 7 days',
+      children: [
+        if (lines.isEmpty) line('Nothing ended in the last 7 days.'),
+        for (final l in lines) recentItem(l),
+      ],
+    );
+  }
+
+  Widget recentItem(RecoveryLine l) {
+    const recoveries = {'code', 'second-step', 'pin-reset', 'helper'};
+    final finished = l.what == 'finished' && l.item['thisDevice'] != true;
+    final recovered = finished && recoveries.contains(l.item['kind']);
+    final answers = recovered && l.item['mayAnswer'] != false;
+    final small = TextButton.styleFrom(
+      visualDensity: VisualDensity.compact,
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+    );
+    return ListTile(
+      key: ValueKey('getting-back-in-recent-${l.id}-${l.what}'),
+      title: Text(lineWords(context, l), style: const TextStyle(fontSize: 14)),
+      subtitle: Wrap(
+        spacing: 4,
+        children: [
+          if (finished)
+            TextButton(
+              style: small,
+              onPressed: working
+                  ? null
+                  : () async {
+                      if (!recovered) {
+                        await openSignInHistory(context, account: account);
+                      } else if (await answerNotMe(
+                            context,
+                            noticeAccount,
+                            l.item,
+                          ) &&
+                          mounted) {
+                        await loadWaiting();
+                      }
+                    },
+              child: const Text("This wasn't me"),
+            ),
+          if (answers)
+            TextButton(
+              style: small,
+              onPressed: working
+                  ? null
+                  : () => openSignInHistory(context, account: account),
+              child: const Text('Sign-in history'),
+            ),
+          if (l.what == 'wrong-second-step')
+            TextButton(
+              style: small,
+              onPressed: working ? null : makeCode,
+              child: const Text('Make a new recovery code'),
+            ),
+        ],
+      ),
+    );
+  }
+
   List<Widget> children() {
     final page = settings;
     if (refusal case final words?) {
@@ -948,6 +1048,7 @@ class _GettingBackInPageState extends State<GettingBackInPage> {
         waitsGroup(page),
         strictGroup(),
         ?(waiting == null ? null : waitingGroup(waiting!)),
+        ?(recent == null ? null : recentGroup(recent!)),
       ],
     ];
   }

@@ -1517,24 +1517,31 @@ impl App {
                 let _ = agent.remove();
                 Err(Error::Refused(why))
             }
-            other => other.map(|()| {
-                self.proven(Unlocked::agent());
-                true
-            }),
+            other => other.map(|()| true),
         }
+    }
+
+    /// `unlock_with_biometric`, started from the reset's own prompt (Windows
+    /// Hello's, through the desktop agent): the unlock made for a new master
+    /// password from this device (unlocked_reset.rs).
+    pub fn unlock_for_reset_with_biometric(&mut self) -> Result<bool> {
+        let unlocked = self.unlock_with_biometric()?;
+        if unlocked {
+            self.proven(Unlocked::agent());
+        }
+        Ok(unlocked)
     }
 
     /// Opens the kept vault with a user key the OS kept for biometric unlock
     /// (the desktop agent's, or a phone's Keystore or Keychain), without the
     /// KDF. A key that no longer opens it (the account's keys changed) is
-    /// refused, and the caller turns that unlock off. A reset from this
-    /// device may take it as the unlock made for it (unlocked_reset.rs).
+    /// refused, and the caller turns that unlock off. An ordinary unlock:
+    /// only `unlock_for_reset_with_key` is the unlock made for a reset.
     pub fn unlock_with_key(&mut self, key: SymmetricKey) -> Result<()> {
         let text = self.store.sync().ok_or(Error::SignedOut)?;
         match Vault::open(&Sync::from_json(&text)?, key) {
             Ok(vault) => {
                 self.opened(vault);
-                self.proven(Unlocked::Biometric);
                 Ok(())
             }
             Err(Error::Refused(_)) | Err(Error::Damaged(_)) => Err(Error::Refused(
@@ -1542,6 +1549,15 @@ impl App {
             )),
             Err(e) => Err(e),
         }
+    }
+
+    /// `unlock_with_key`, with the key the reset's own prompt gave (a phone's
+    /// or the Mac's, saying "Set a new master password"): the unlock made for
+    /// a new master password from this device (unlocked_reset.rs).
+    pub fn unlock_for_reset_with_key(&mut self, key: SymmetricKey) -> Result<()> {
+        self.unlock_with_key(key)?;
+        self.proven(Unlocked::Biometric);
+        Ok(())
     }
 
     /// Turns it off (for the extension too: it's one enrollment). On Android
@@ -2223,20 +2239,34 @@ impl App {
     /// key the OS kept for biometric unlock (the phone's Keystore or
     /// Keychain), given back after its prompt, must be the open vault's
     /// (compared in constant time). Only the approval prompt's own call comes
-    /// here (and the same prompt saying "Set a new master password", for a
-    /// reset from this device, which takes it as the unlock made for it and
-    /// uses this confirmation up: unlocked_reset.rs), never unlocking or a
-    /// passkey's check that it's the person. A key that isn't this vault's
+    /// here, never unlocking, a reset's prompt (`confirm_reset_with_key`), or
+    /// a passkey's check that it's the person. A key that isn't this vault's
     /// means that unlock is out of date.
     pub fn confirm_approval_with_key(&mut self, key: SymmetricKey) -> Result<()> {
         self.confirmed = None;
+        self.same_as_open(&key)?;
+        self.confirmed = Some(Instant::now());
+        Ok(())
+    }
+
+    /// The key the OS kept for biometric unlock is the open vault's
+    /// (compared in constant time); else that unlock is out of date.
+    fn same_as_open(&self, key: &SymmetricKey) -> Result<()> {
         let vault = self.vault.as_ref().ok_or(Error::SignedOut)?;
-        if !same_key(vault.user_key(), &key) {
+        if !same_key(vault.user_key(), key) {
             return Err(Error::Refused(
                 "that unlock is out of date; use your master password, then turn it on again",
             ));
         }
-        self.confirmed = Some(Instant::now());
+        Ok(())
+    }
+
+    /// The same key, given back after the reset's own prompt while the vault
+    /// is open ("Set a new master password"): the unlock made for a new
+    /// master password from this device (unlocked_reset.rs). It confirms no
+    /// sign-in's approval.
+    pub fn confirm_reset_with_key(&mut self, key: SymmetricKey) -> Result<()> {
+        self.same_as_open(&key)?;
         self.proven(Unlocked::Biometric);
         Ok(())
     }
@@ -2247,20 +2277,39 @@ impl App {
     /// no longer opens the vault turns that unlock off, as unlocking does.
     pub fn confirm_approval_with_biometric(&mut self) -> Result<bool> {
         self.confirmed = None;
+        self.agent_confirms(Self::confirm_approval_with_key)
+    }
+
+    /// The desktop agent's prompt (Windows Hello's own words), then `with`
+    /// the key it gave. False if the person cancelled; a key that no longer
+    /// opens the vault turns that unlock off.
+    fn agent_confirms(
+        &mut self,
+        with: impl FnOnce(&mut Self, SymmetricKey) -> Result<()>,
+    ) -> Result<bool> {
         let mut agent = self.agent()?;
         let Some(key) = agent.unlock_to_approve()? else {
             return Ok(false);
         };
-        match self.confirm_approval_with_key(key) {
+        match with(self, key) {
             Err(Error::Refused(why)) => {
                 let _ = agent.remove();
                 Err(Error::Refused(why))
             }
-            other => other.map(|()| {
-                self.proven(Unlocked::agent());
-                true
-            }),
+            other => other.map(|()| true),
         }
+    }
+
+    /// Windows Hello through the desktop agent while the vault is open, from
+    /// the reset's own dialog, then `confirm_reset_with_key`: the unlock made
+    /// for a new master password from this device. False if the person
+    /// cancelled.
+    pub fn confirm_reset_with_biometric(&mut self) -> Result<bool> {
+        let confirmed = self.agent_confirms(Self::confirm_reset_with_key)?;
+        if confirmed {
+            self.proven(Unlocked::agent());
+        }
+        Ok(confirmed)
     }
 
     /// Sign-in requests waiting for this account's answer, newest first,

@@ -874,13 +874,20 @@ pub struct SignedIn {
     pub entering: crate::pwned_passwords::Hash,
 }
 
-/// What a refused finish says besides the server's words (RW-R1):
-/// `notSaved`, the new sheet surely wasn't kept; `unknown`, no answer came,
-/// so it can't be told; and `ended`, the request is over and forgotten here.
+/// What a refused finish says besides the server's words (RW-R1, RA-R1,
+/// RA-R2): `notSaved`, the new sheet surely wasn't kept; `unknown`, no
+/// answer came from the server itself, so it can't be told; `codeGone`,
+/// Strict is on now, so neither sheet works; `canceled` beside `notSaved`,
+/// when what canceled it may have been a new recovery code or turning the
+/// code off elsewhere, so the old sheet may not work either; and `ended`,
+/// the request is over and forgotten here.
 pub(crate) fn finish_refused(error: Error, ended: bool) -> Value {
     let field = crate::app::personal::sheet_failure(&error);
     let mut answer = json!({ "ok": false, "error": error.to_string(), "offline": error.offline() });
     answer[field] = true.into();
+    if matches!(&error, Error::Recovery(words) if words == CANCELED) {
+        answer["canceled"] = true.into();
+    }
     answer["ended"] = ended.into();
     answer
 }

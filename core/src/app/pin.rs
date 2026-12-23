@@ -6,9 +6,10 @@
 //! master password re-prompt or a sign-in's approval check (`reprompted`,
 //! `confirmed`), and a vault a PIN opened doesn't hand its user key to the
 //! device's biometric store (`opened_with_pin`). A new master password from
-//! this device (unlocked_reset.rs) takes the PIN as the unlock made for it:
-//! typed to unlock, or typed again while the vault is open
-//! (`confirm_reset_with_pin`).
+//! this device (unlocked_reset.rs) takes the PIN as the unlock made for it
+//! only from the reset's own dialog: typed there to unlock
+//! (`unlock_for_reset_with_pin`), or typed again while the vault is open
+//! (`confirm_reset_with_pin`), never an ordinary unlock.
 
 use super::{App, Unlocked};
 use crate::crypto::SymmetricKey;
@@ -126,14 +127,32 @@ impl App {
             .secrets
             .seal_to_device(&self.id, record.to_json().as_bytes())
             .ok_or(CANT_SEAL)?;
-        Kept::new(protected, &sealed).write(&self.store)
+        Kept::new(protected, &sealed).write(&self.store)?;
+        // A PIN again: the vault's line about the last one going has
+        // nothing left to say.
+        self.store.remove(pin::TURNED_OFF);
+        Ok(())
+    }
+
+    /// Whether a new master password (here or elsewhere, a reset, or a
+    /// recovery) turned this device's PIN off since the vault last said so
+    /// (`pin_turned_off_said`).
+    pub fn pin_turned_off(&self) -> bool {
+        !self.beside && self.store.read(pin::TURNED_OFF).is_some()
+    }
+
+    /// The vault said the PIN went (its line was closed): not said again.
+    pub fn pin_turned_off_said(&self) {
+        if !self.beside {
+            self.store.remove(pin::TURNED_OFF);
+        }
     }
 
     /// Unlocks the vault kept on this device with the account's PIN, without
     /// the network, in the order the design gives (`pin_opens`, steps 1 to
     /// 6), then opens the vault with the key it gave: a right PIN writes the
-    /// count back to zero. A reset from this device may take it as the
-    /// unlock made for it.
+    /// count back to zero. An ordinary unlock: only
+    /// `unlock_for_reset_with_pin` is the unlock made for a reset.
     pub fn unlock_with_pin(&mut self, pin: &str) -> Result<()> {
         let (key, mut kept, sync) = self.pin_opens(pin)?;
         match Vault::open(&sync, key) {
@@ -144,7 +163,6 @@ impl App {
                 let _ = kept.write(&self.store);
                 self.opened(vault);
                 self.opened_with_pin = true;
-                self.proven(Unlocked::Pin);
                 Ok(())
             }
             // The right PIN for a key that no longer opens the vault kept
@@ -155,6 +173,16 @@ impl App {
             }
             Err(e) => Err(e),
         }
+    }
+
+    /// `unlock_with_pin`, typed in the reset's own dialog on the lock screen
+    /// ("Forgot your master password?", "Set a new master password on this
+    /// device"): the unlock made for a new master password from this device
+    /// (unlocked_reset.rs).
+    pub fn unlock_for_reset_with_pin(&mut self, pin: &str) -> Result<()> {
+        self.unlock_with_pin(pin)?;
+        self.proven(Unlocked::Pin);
+        Ok(())
     }
 
     /// The PIN typed again while the vault is open, for a new master
@@ -216,7 +244,7 @@ impl App {
         }
         let sync = Sync::from_json(&text)?;
         if !kept.made_for(sync.profile.key.as_deref()) {
-            pin::forget(&self.store);
+            pin::forget_for_new_master_password(&self.store);
             return Err(Error::NoPin);
         }
         // 3.
@@ -282,7 +310,9 @@ pub(super) fn after_sync(store: &Store, policy: &LockPolicy, protected_user_key:
     let Some(kept) = Kept::read(store) else {
         return;
     };
-    if policy.remove_unlock_with_pin || !kept.made_for(protected_user_key) {
+    if !kept.made_for(protected_user_key) {
+        pin::forget_for_new_master_password(store);
+    } else if policy.remove_unlock_with_pin {
         pin::forget(store);
     }
 }

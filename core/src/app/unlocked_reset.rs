@@ -8,12 +8,16 @@
 //! under a new master key, with a signature by the user key's signing key
 //! over the challenge and those values, which a session alone can't make.
 //!
-//! - **The unlock made for this:** the PIN typed (or typed again while the
+//! - **The unlock made for this:** only the reset's own dialog's: the PIN
+//!   typed there (`unlock_for_reset_with_pin`, or typed again while the
 //!   vault is open, `confirm_reset_with_pin`), the phone's or the Mac's
-//!   biometric prompt that says "Set a new master password", or Windows
-//!   Hello's own prompt. Each unlock or confirmation with one of them is
-//!   noted (`proven`), and the first challenge takes it within two minutes,
-//!   with the approval it may also have confirmed. What it was says why the
+//!   biometric prompt that says "Set a new master password"
+//!   (`unlock_for_reset_with_key`, `confirm_reset_with_key`), or Windows
+//!   Hello's own prompt from that dialog
+//!   (`unlock_for_reset_with_biometric`, `confirm_reset_with_biometric`).
+//!   Each is noted (`proven`), and the first challenge takes it within two
+//!   minutes. An ordinary unlock, or a sign-in's approval confirmed with
+//!   biometrics, never is (the review, RA-R7). What it was says why the
 //!   reset waits (`unlockedWith`).
 //! - **The challenge** (`POST /api/keykeeper/password/without-current/
 //!   challenge`): the second step the account has, as the sign-in's offer
@@ -21,9 +25,11 @@
 //!   by email where the server sends one, and the wait. Kept in memory until
 //!   it's used, replaced, or the account locks; asked again before a second
 //!   step that needs a fresh one (a security key's, Duo's) or once it's 4
-//!   minutes old. Where email codes to the account's own address are among
-//!   the account's methods, the reset's own code stands for the second step
-//!   (the server's `KeykeeperSameCode`, L-d), so nothing more is asked.
+//!   minutes old. The second step is what the server lists, each method
+//!   with its own code: where email codes to the account's own address are
+//!   its only method, the server lists none, and the reset's own code
+//!   stands for it (L-d); beside another method, the server doesn't offer
+//!   them (passbundle-server#157).
 //! - **The new master password:** our rules for the account's email and
 //!   name, the organizations' policy in the sync, and the leaked passwords'
 //!   check (taken when the service can't be reached, and asked again at the
@@ -137,9 +143,6 @@ pub(super) struct Reset {
     asked_at: Instant,
     /// The second step the server offers, as a sign-in's.
     offer: Offer,
-    /// Email codes to the account's own address are a method of its: the
-    /// reset's own code stands for the second step.
-    same_code: bool,
     /// The server sends a code by email for the reset.
     sends_email: bool,
     email_code: Option<Zeroizing<String>>,
@@ -185,16 +188,11 @@ fn not_taken(provider: u8) -> Error {
 }
 
 /// The offer, as the two-step screen draws it (ffi.rs, `step`'s
-/// `twoFactor`): nothing where the reset's own code stands for it.
-fn offer_json(offer: &Offer, same_code: bool) -> Value {
-    let providers = if same_code {
-        &[][..]
-    } else {
-        &offer.providers[..]
-    };
+/// `twoFactor`).
+fn offer_json(offer: &Offer) -> Value {
     json!({
-        "secondStep": !providers.is_empty(),
-        "providers": providers,
+        "secondStep": !offer.providers.is_empty(),
+        "providers": offer.providers,
         "email": offer.email,
         "yubikeyNfc": offer.yubikey_nfc,
         "securityKey": crate::security_key::here(),
@@ -202,18 +200,17 @@ fn offer_json(offer: &Offer, same_code: bool) -> Value {
     })
 }
 
-/// The server's offer, with whether the reset's own code stands for it.
-fn read_offer(answer: &Value, base: &str) -> Result<(Offer, bool)> {
+/// The server's offer, as a sign-in's: what it lists, each method needing
+/// its own code. An older server's `KeykeeperSameCode` isn't read.
+fn read_offer(answer: &Value, base: &str) -> Result<Offer> {
     let asked = answer["TwoFactorProviders"]
         .as_array()
         .ok_or_else(unreadable)?;
     let offer = Offer::read(answer, base).ok_or_else(unreadable)?;
-    let same_code = offer.providers.contains(&two_step::EMAIL)
-        && answer["TwoFactorProviders2"]["1"]["KeykeeperSameCode"] == true;
     if !asked.is_empty() && offer.providers.is_empty() {
         return Err(Error::Recovery(NO_SECOND_STEP.into()));
     }
-    Ok((offer, same_code))
+    Ok(offer)
 }
 
 /// A challenge as the server sent it (the API's 11), checked to be whole.
@@ -221,7 +218,6 @@ struct Challenge {
     bytes: [u8; 32],
     text: String,
     offer: Offer,
-    same_code: bool,
     /// What the screens say about the email and the wait.
     said: Value,
 }
@@ -246,7 +242,7 @@ fn read_challenge(answer: &Value, base: &str) -> Result<Challenge> {
     ) else {
         return Err(unreadable());
     };
-    let (offer, same_code) = read_offer(answer, base)?;
+    let offer = read_offer(answer, base)?;
     let said = json!({
         "emailTo": answer["emailTo"],
         "emailSent": answer["emailSent"],
@@ -258,7 +254,6 @@ fn read_challenge(answer: &Value, base: &str) -> Result<Challenge> {
         bytes,
         text: text.to_owned(),
         offer,
-        same_code,
         said,
     })
 }
@@ -290,9 +285,9 @@ fn read_saved(answer: &Value) -> Result<(Value, u64)> {
 }
 
 impl App {
-    /// The PIN, biometrics, or Windows Hello unlocked the vault, or confirmed
-    /// it's the person while it's open: what a reset's first challenge takes
-    /// as the unlock made for it.
+    /// The reset's own dialog unlocked the vault with the PIN, biometrics, or
+    /// Windows Hello, or confirmed it's the person while it's open: what a
+    /// reset's first challenge takes as the unlock made for it.
     pub(crate) fn proven(&mut self, with: Unlocked) {
         self.personal.proven = Some((Instant::now(), with));
     }
@@ -337,15 +332,10 @@ impl App {
             bytes,
             text,
             offer,
-            same_code,
             mut said,
         } = read?;
         let sends_email = said["sendsEmail"] == true;
-        for (k, v) in offer_json(&offer, same_code)
-            .as_object()
-            .into_iter()
-            .flatten()
-        {
+        for (k, v) in offer_json(&offer).as_object().into_iter().flatten() {
             said[k] = v.clone();
         }
         said["unlockedWith"] = unlocked_with.name().into();
@@ -355,21 +345,18 @@ impl App {
                 reset.challenge_text = text;
                 reset.asked_at = Instant::now();
                 reset.offer = offer;
-                reset.same_code = same_code;
                 reset.sends_email = sends_email;
                 reset.key_request = None;
             }
             None => {
-                // Used up, with an approval the same prompt confirmed.
+                // Used up.
                 self.personal.proven = None;
-                self.confirmed = None;
                 self.personal.reset = Some(Reset {
                     unlocked_with,
                     challenge: bytes,
                     challenge_text: text,
                     asked_at: Instant::now(),
                     offer,
-                    same_code,
                     sends_email,
                     email_code: None,
                     password: None,
@@ -424,9 +411,7 @@ impl App {
     /// challenge first once the last is 4 minutes old.
     pub fn reset_save(&mut self, provider: Option<u8>, token: &str) -> Result<ResetSaved> {
         let reset = self.reset()?;
-        let second = if reset.same_code {
-            Some((two_step::EMAIL, Zeroizing::new(String::new())))
-        } else if reset.offer.providers.is_empty() {
+        let second = if reset.offer.providers.is_empty() {
             None
         } else {
             let provider = provider
@@ -464,7 +449,7 @@ impl App {
             .base()
             .to_owned();
         let reset = self.reset()?;
-        if reset.same_code || !reset.offer.providers.contains(&two_step::SECURITY_KEY) {
+        if !reset.offer.providers.contains(&two_step::SECURITY_KEY) {
             return Err(Error::TwoStep(NO_KEY));
         }
         let options = reset
@@ -507,7 +492,7 @@ impl App {
     pub fn reset_duo_address(&mut self) -> Result<String> {
         self.reset_challenge(false, None)?;
         let reset = self.reset()?;
-        if reset.same_code || !reset.offer.providers.contains(&two_step::DUO) {
+        if !reset.offer.providers.contains(&two_step::DUO) {
             return Err(Error::TwoStep(NO_DUO));
         }
         reset
@@ -583,11 +568,10 @@ impl App {
             let base = self.server.as_ref().ok_or(Error::SignedOut)?.base();
             let read = read_offer(&answer, base);
             crate::server::wipe_json(&mut answer);
-            let (offer, same_code) = read?;
+            let offer = read?;
             let reset = self.reset()?;
-            let mut said = offer_json(&offer, same_code);
+            let mut said = offer_json(&offer);
             reset.offer = offer;
-            reset.same_code = same_code;
             reset.key_request = None;
             said["stage"] = "secondStep".into();
             return Ok(ResetSaved::Answer(said));
@@ -626,7 +610,7 @@ impl App {
         if let Some(settings) = &self.settings {
             super::forget_refresh_token(&*self.secrets, &self.store, settings);
         }
-        crate::pin::forget(&self.store);
+        crate::pin::forget_for_new_master_password(&self.store);
         sync["profile"]["key"] = password.key.clone().into();
         sync["profile"]["keykeeperMustChangePassword"] = false.into();
         if self.store.save_sync(&sync.to_string()).is_err() {

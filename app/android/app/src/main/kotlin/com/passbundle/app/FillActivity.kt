@@ -5,6 +5,8 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.Parcelable
 import android.text.InputType
 import android.view.KeyEvent
@@ -45,6 +47,8 @@ class FillActivity : Activity() {
         const val UNLOCK = "unlock"
         const val TRUST = "trust"
         const val SIGN_IN = "signIn"
+        /** How long the list waits for the server's answer after an unlock, at most. */
+        const val ASKS_FOR_MS = 5_000L
 
         /** How long the fill's own check waits for checking an app's sites (AppSites.kt). */
         private const val SITES_WAIT_MS = 2000L
@@ -129,15 +133,32 @@ class FillActivity : Activity() {
     }
 
     /**
-     * After unlocking here: where the app's last waiting list for the
-     * account had a request to get into it that wasn't this device's own
-     * (Core.recoveryWaitingKept; DESIGN.md in the meta repo, "Notices and
-     * Cancel"), one line says so first, with Review, which opens PassBundle,
-     * whose vault prompts for it; Not now goes on to the list.
+     * After unlocking here: the phone asks the account's server what's
+     * waiting first, with the session the unlock opened (Core.recoveryWaitingNow,
+     * off the main thread; where it can't be asked, what the app last heard),
+     * and where a request to get into the account isn't this device's own
+     * (DESIGN.md in the meta repo, "Notices and Cancel"), one line says so,
+     * with Review, which opens PassBundle, whose vault prompts for it; Not
+     * now goes on to the list. A server that hasn't answered within a few
+     * seconds doesn't hold the list up: it comes without the line, and the
+     * app's vault asks again as it opens.
      */
     private fun afterUnlock(fields: Fields, account: String) {
-        val kept = runCatching { JSONObject(Core.recoveryWaitingKept(account) ?: "{}") }.getOrNull()
-        if (kept == null || !Unlocking.recoveryWaiting(kept.optBoolean("ok"), kept.optInt("waiting"))) {
+        var settled = false
+        fun settle(now: JSONObject?) {
+            if (settled || isFinishing || isDestroyed) return
+            settled = true
+            showRecoveryLine(fields, now)
+        }
+        Handler(Looper.getMainLooper()).postDelayed({ settle(null) }, ASKS_FOR_MS)
+        Thread {
+            val now = runCatching { JSONObject(Core.recoveryWaitingNow(account) ?: "{}") }.getOrNull()
+            runOnUiThread { settle(now) }
+        }.start()
+    }
+
+    private fun showRecoveryLine(fields: Fields, now: JSONObject?) {
+        if (now == null || !Unlocking.recoveryWaiting(now.optBoolean("ok"), now.optInt("waiting"))) {
             return handBackList(fields)
         }
         val dialog = AlertDialog.Builder(this)

@@ -161,6 +161,7 @@ class MainActivity : FlutterActivity() {
                             this,
                             call.argument<String>("account") ?: "",
                             if (call.argument<String>("for") == "reset") "Set a new master password" else "Unlock PassBundle",
+                            forReset = call.argument<String>("for") == "reset",
                         ) { unlocked, error ->
                             result.success(mapOf("ok" to (error == null), "unlocked" to unlocked, "error" to error))
                         }
@@ -172,6 +173,7 @@ class MainActivity : FlutterActivity() {
                             call.argument<String>("account") ?: "",
                             if (call.argument<String>("for") == "reset") "Set a new master password" else "Approve sign-in",
                             forApproval = true,
+                            forReset = call.argument<String>("for") == "reset",
                         ) { confirmed, error ->
                             result.success(mapOf("ok" to (error == null), "confirmed" to confirmed, "error" to error))
                         }

@@ -391,6 +391,22 @@ pub fn forget(store: &Store) {
     store.remove(FILE);
 }
 
+/// The note that a new master password turned the account's PIN off on this
+/// device, for the vault to say so once (DESIGN.md in the meta repo,
+/// "Settled in our apps"): nothing secret, in the account's folder.
+pub const TURNED_OFF: &str = "pin-turned-off.json";
+
+/// Removes the account's PIN because what it was made for changed (a new
+/// master password set here or elsewhere, a reset from this device, a
+/// recovery, new KDF settings, or a new key), and, if there was one, notes
+/// it (`TURNED_OFF`) so the vault says so.
+pub fn forget_for_new_master_password(store: &Store) {
+    if store.read(FILE).is_some() {
+        store.remove(FILE);
+        let _ = store.write(TURNED_OFF, "{}");
+    }
+}
+
 /// A master password unlock clears the count of wrong tries.
 pub fn clear_tries(store: &Store) {
     if let Some(mut kept) = Kept::read(store) {

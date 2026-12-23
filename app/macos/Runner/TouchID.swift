@@ -198,8 +198,10 @@ protocol TouchIDCore {
   /// wiped after; nil while the account is locked or the core is busy.
   func withUserKey<T>(_ account: String, _ body: (UnsafeRawBufferPointer) throws -> T) rethrows -> T?
   /// The user key given back: "" if the core took it, else the words to
-  /// show. The core reads it where it is; the caller wipes it after.
-  func give(_ account: String, key: TouchIDSecret, forApproval: Bool) -> String
+  /// show. The core reads it where it is; the caller wipes it after. With
+  /// `forReset`, after the reset's own prompt: the unlock made for a new
+  /// master password from this Mac.
+  func give(_ account: String, key: TouchIDSecret, forApproval: Bool, forReset: Bool) -> String
 }
 
 /// The core the app loaded (Dart opens it: app/lib/core.dart), found by its
@@ -218,6 +220,8 @@ final class LoadedCore: TouchIDCore {
   private let freeSecret: FreeSecret
   private let unlockWithKey: WithKey
   private let confirmWithKey: WithKey
+  private let resetUnlockWithKey: WithKey
+  private let resetConfirmWithKey: WithKey
   private let free: Free
   private let setRemove: SetRemove
   private let setDeviceSeal: SetDeviceSeal
@@ -241,6 +245,8 @@ final class LoadedCore: TouchIDCore {
       let freeSecret = symbol("pb_free_secret", FreeSecret.self),
       let unlockWithKey = symbol("pb_unlock_with_key", WithKey.self),
       let confirmWithKey = symbol("pb_confirm_approval_with_key", WithKey.self),
+      let resetUnlockWithKey = symbol("pb_reset_unlock_with_key", WithKey.self),
+      let resetConfirmWithKey = symbol("pb_reset_confirm_with_key", WithKey.self),
       let free = symbol("pb_free", Free.self),
       let setRemove = symbol("pb_set_remove_biometric", SetRemove.self),
       let setDeviceSeal = symbol("pb_set_device_seal", SetDeviceSeal.self)
@@ -249,6 +255,8 @@ final class LoadedCore: TouchIDCore {
     self.freeSecret = freeSecret
     self.unlockWithKey = unlockWithKey
     self.confirmWithKey = confirmWithKey
+    self.resetUnlockWithKey = resetUnlockWithKey
+    self.resetConfirmWithKey = resetConfirmWithKey
     self.free = free
     self.setRemove = setRemove
     self.setDeviceSeal = setDeviceSeal
@@ -279,8 +287,14 @@ final class LoadedCore: TouchIDCore {
     return try body(UnsafeRawBufferPointer(start: bytes, count: length))
   }
 
-  func give(_ account: String, key: TouchIDSecret, forApproval: Bool) -> String {
-    let call = forApproval ? confirmWithKey : unlockWithKey
+  func give(_ account: String, key: TouchIDSecret, forApproval: Bool, forReset: Bool) -> String {
+    let call =
+      switch (forApproval, forReset) {
+      case (true, true): resetConfirmWithKey
+      case (true, false): confirmWithKey
+      case (false, true): resetUnlockWithKey
+      case (false, false): unlockWithKey
+      }
     let answer = key.withBytes { raw in
       account.withCString { call($0, raw.bindMemory(to: UInt8.self).baseAddress, raw.count) }
     }
@@ -378,11 +392,13 @@ enum TouchID {
   /// "PassBundle is trying to <reason>"), and the core opens the account's
   /// kept vault with the user key. With `forApproval`, it's the person
   /// confirming it's them to approve a sign-in, and the core only compares
-  /// the key with that account's open vault's. `done(given, error)`: given
-  /// is false if the person cancelled.
+  /// the key with that account's open vault's. With `forReset`, the prompt is
+  /// the reset's own, the unlock made for a new master password from this
+  /// Mac (approving nothing). `done(given, error)`: given is false if the
+  /// person cancelled.
   static func unlock(
     account: String, core: TouchIDCore, reason: String = "unlock your vault", forApproval: Bool = false,
-    files: TouchIDFiles = .app, _ done: @escaping (Bool, String?) -> Void
+    forReset: Bool = false, files: TouchIDFiles = .app, _ done: @escaping (Bool, String?) -> Void
   ) {
     guard let record = files.read(account) else { return done(false, off) }
     // Fingerprints added or removed since: the enclave won't use the key.
@@ -402,7 +418,8 @@ enum TouchID {
         ) { try enclave.sharedSecretFromKeyAgreement(with: $0) }
       }
       DispatchQueue.main.async {
-        finish(opened, account: account, core: core, forApproval: forApproval, files: files, done)
+        finish(
+          opened, account: account, core: core, forApproval: forApproval, forReset: forReset, files: files, done)
       }
     }
   }
@@ -411,11 +428,11 @@ enum TouchID {
   /// user key and zeroes it, or says why not.
   static func finish(
     _ opened: Result<TouchIDSecret, Error>, account: String, core: TouchIDCore, forApproval: Bool,
-    files: TouchIDFiles, _ done: (Bool, String?) -> Void
+    forReset: Bool = false, files: TouchIDFiles, _ done: (Bool, String?) -> Void
   ) {
     switch opened {
     case .success(let key):
-      let why = core.give(account, key: key, forApproval: forApproval)
+      let why = core.give(account, key: key, forApproval: forApproval, forReset: forReset)
       key.wipe()
       done(why.isEmpty, why.isEmpty ? nil : why)
     case .failure(let failure):

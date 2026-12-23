@@ -441,7 +441,9 @@ void main() {
       'Someone is getting back into your account',
       'Someone is getting back into your account from an unlocked app on $_android.',
       'Someone has $_android unlocked. Sign it out.',
-      'Sign out $_android',
+      // It opens the sign-in history, where that device is signed out:
+      // the button says where it goes (the review, RA-R5).
+      'Sign-in history',
     ),
     (
       'delete',

@@ -42,6 +42,7 @@ const _someWords =
 const _notRight = "That recovery code isn't right.";
 const _canceled = 'This was canceled from one of your devices or your email.';
 const _ended = 'This request has ended. Start again.';
+const _strict = 'This account is set to Strict, so this way back is off.';
 const _noEmail =
     "This server can't send email, so these ways back aren't available here. Use your recovery code, or ask whoever runs this server to set up email.";
 const _slow = Duration(seconds: 60);
@@ -114,7 +115,9 @@ class _Server {
   Map<String, dynamic>? policy;
 
   /// What the finish answers: "signIn", "notSaved", "unknown" (no answer
-  /// at all), "ended", or "sso" (saved, but single sign-on signs in).
+  /// at all), "ended", "sso" (saved, but single sign-on signs in),
+  /// "gateway" (a proxy's bare 502, which can come after the save), or
+  /// "strict" (refused: Strict went on meanwhile).
   String finishWith = 'signIn';
 
   // The account, as sign-up sent it, and its user key under the master
@@ -358,6 +361,11 @@ class _Server {
       case 'ended':
         canceled = true;
         return refuse(400, _canceled);
+      case 'gateway':
+        return (502, null);
+      case 'strict':
+        canceled = true;
+        return refuse(400, _strict);
       case 'sso':
         stage = 'done';
         const said =
@@ -1164,6 +1172,33 @@ void main() {
       expect(Core().state()['state'], 'unlocked');
     },
   );
+
+  // What each refusal means for the two sheets (the review, RA-R1 and
+  // RA-R2): a gateway's answer may come after the save, Strict on now
+  // deleted the old code too, and what canceled it may have been a new
+  // code made or the code turned off elsewhere.
+  for (final (finish, said) in [
+    (
+      'gateway',
+      "Your server isn't answering right now (error 502). Try again in a few minutes. $newSheetMaybeSaved",
+    ),
+    ('strict', '$_strict $neitherCodeWorks'),
+    ('ended', '$_canceled $newSheetNotSavedCanceled'),
+  ]) {
+    testWidgets('a finish answered "$finish" says so about both sheets', (
+      t,
+    ) async {
+      final (server, _) = await _open(t);
+      final words = await _account(t, server);
+      await t.pumpWidget(const PassBundleApp());
+      await _toNewPassword(t, server, words);
+      await _newPassword(t, 'seven owls hum softly at dawn near the old mill');
+      server.finishWith = finish;
+      await _newSheet(t);
+      await _shows(t, find.text(said), timeout: _slow);
+      expect(server.finishes.length, 1);
+    });
+  }
 
   testWidgets(
     'a finish refused says whether the new sheet was saved: not saved, unknown, ended with Start again, and saved without a sign-in',

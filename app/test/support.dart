@@ -98,11 +98,14 @@ const gateCode = '60718293-a4b5-4c63-def4-05162738495a';
 /// master password, and none locks when the computer sleeps. The work
 /// account is shown. Their ids on this device, in that order. The work
 /// account's and the personal one's shared folders (by id) have the fields
-/// in [work] and [personal] set as given, such as a `keykeeperLook`.
+/// in [work] and [personal] set as given, such as a `keykeeperLook`, and
+/// the personal one's kept profile those in [personalProfile] (such as
+/// "This wasn't me"'s `keykeeperMustChangePassword`).
 List<String> openAccounts({
   int more = 0,
   Map<String, Map<String, dynamic>> work = const {},
   Map<String, Map<String, dynamic>> personal = const {},
+  Map<String, dynamic> personalProfile = const {},
 }) {
   final dir = Directory.systemTemp.createTempSync('pb-app-test-').path;
   final settings =
@@ -120,6 +123,7 @@ List<String> openAccounts({
     String server, {
     required bool gate,
     Map<String, Map<String, dynamic>> changed = const {},
+    Map<String, dynamic> profile = const {},
   }) {
     final id = '${ids.length}'.padLeft(32, 'a');
     ids.add(id);
@@ -130,6 +134,7 @@ List<String> openAccounts({
     File('${folder.path}/sync.json').writeAsStringSync(
       jsonEncode({
         ...sync,
+        'profile': {...sync['profile'] as Map<String, dynamic>, ...profile},
         'ciphers': [
           for (final c in ciphers)
             if ((c['id'] == gateCode) == gate) c,
@@ -155,6 +160,7 @@ List<String> openAccounts({
     'https://vault.home.example.test',
     gate: true,
     changed: personal,
+    profile: personalProfile,
   );
   for (var i = 1; i <= more; i++) {
     keep('more$i@example.test', 'https://vault.example.test', gate: false);

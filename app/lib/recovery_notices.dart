@@ -538,7 +538,8 @@ Future<void> afterCancel(
   final label = switch (action) {
     'newCode' => 'Make a new recovery code',
     'changePassword' => 'Change master password',
-    'signOutDevice' when device.isNotEmpty => 'Sign out $device',
+    // Where it goes: the waiting list carries no device identifier, so
+    // the device is signed out there, with its own Sign out.
     'signOutDevice' => 'Sign-in history',
     'keyChange' => 'Change encryption key',
     _ => null,

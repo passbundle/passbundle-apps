@@ -437,8 +437,9 @@ fn a_new_master_password_from_a_device_that_still_unlocks_waits_and_another_canc
         laptop.accounts.sign_in(&url, &email, PASSWORD).unwrap(),
         Step::Done
     );
-    // The PIN, then an unlock with it: the unlock made for the reset
-    // (DESIGN.md, "A device that still unlocks (D47.5)").
+    // The PIN, then an unlock with it in the reset's own dialog: the unlock
+    // made for the reset (DESIGN.md, "A device that still unlocks (D47.5)").
+    // An ordinary unlock with it isn't.
     phone
         .accounts
         .app(&id)
@@ -448,6 +449,10 @@ fn a_new_master_password_from_a_device_that_still_unlocks_waits_and_another_canc
     phone.accounts.lock(&id);
     let app = phone.accounts.app(&id).unwrap();
     app.unlock_with_pin("2580").unwrap();
+    assert!(app.reset_challenge(false, None).is_err());
+    phone.accounts.lock(&id);
+    let app = phone.accounts.app(&id).unwrap();
+    app.unlock_for_reset_with_pin("2580").unwrap();
     app.sync().unwrap();
     let challenge = app.reset_challenge(false, None).unwrap();
     assert_eq!(challenge["unlockedWith"], "pin", "{challenge}");

@@ -505,7 +505,7 @@ class MainFlutterWindow: NSWindow {
       let reset = arguments?["for"] as? String == "reset"
       TouchID.unlock(
         account: arguments?["account"] as? String ?? "", core: core,
-        reason: reset ? "set a new master password" : "unlock your vault"
+        reason: reset ? "set a new master password" : "unlock your vault", forReset: reset
       ) { unlocked, error in
         result(["ok": error == nil, "unlocked": unlocked, "error": error as Any])
       }
@@ -516,7 +516,8 @@ class MainFlutterWindow: NSWindow {
       let reset = arguments?["for"] as? String == "reset"
       TouchID.unlock(
         account: arguments?["account"] as? String ?? "", core: core,
-        reason: reset ? "set a new master password" : "approve a sign-in", forApproval: true
+        reason: reset ? "set a new master password" : "approve a sign-in", forApproval: true,
+        forReset: reset
       ) { confirmed, error in
         result(["ok": error == nil, "confirmed": confirmed, "error": error as Any])
       }

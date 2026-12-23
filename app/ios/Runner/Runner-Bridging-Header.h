@@ -22,6 +22,10 @@ void pb_free_secret(uint8_t *bytes, size_t len);
 uint8_t *pb_user_key(const char *account, size_t *len);
 char *pb_unlock_with_key(const char *account, const uint8_t *key, size_t len);
 char *pb_confirm_approval_with_key(const char *account, const uint8_t *key, size_t len);
+// The same after the reset's own prompt ("Set a new master password"): the
+// unlock made for a new master password from this device, locked or open.
+char *pb_reset_unlock_with_key(const char *account, const uint8_t *key, size_t len);
+char *pb_reset_confirm_with_key(const char *account, const uint8_t *key, size_t len);
 void pb_set_remove_biometric(void (*remove)(const char *account));
 // Unlocking with a PIN: the app's seal for what the core keeps, and the
 // opening of it (DeviceSeal.swift), given once at start. Each reads

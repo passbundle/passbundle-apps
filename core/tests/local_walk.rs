@@ -316,6 +316,7 @@ fn every_call_on(on: &On, walked: &mut Walked) {
             pb_recovery_seen(id, gone.as_ptr(), its_me.as_ptr()),
         );
         put("pb_recovery_waiting_kept", pb_recovery_waiting_kept(id));
+        put("pb_recovery_waiting_now", pb_recovery_waiting_now(id));
         put("pb_recovery_cancel", pb_recovery_cancel(id, gone.as_ptr()));
         put("pb_sign_ins", pb_sign_ins(id));
         put("pb_sign_out_device", pb_sign_out_device(id, gone.as_ptr()));
@@ -460,6 +461,7 @@ fn every_call_on(on: &On, walked: &mut Walked) {
             "pb_confirm_approval_with_biometric",
             pb_confirm_approval_with_biometric(id),
         );
+        put("pb_reset_confirm_biometric", pb_reset_confirm_biometric(id));
         put("pb_approvals", pb_approvals(id));
         put("pb_set_approvals", pb_set_approvals(id, yes.as_ptr()));
         let hash = c("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
@@ -490,10 +492,13 @@ fn every_call_on(on: &On, walked: &mut Walked) {
         let pin = c("4826");
         put("pb_pin_set", pb_pin_set(id, typed.as_ptr(), pin.as_ptr()));
         put("pb_pin_unlock", pb_pin_unlock(id, pin.as_ptr()));
+        put("pb_reset_unlock_pin", pb_reset_unlock_pin(id, pin.as_ptr()));
         put("pb_pin_remove", pb_pin_remove(id));
+        put("pb_pin_turned_off_said", pb_pin_turned_off_said(id));
         put("pb_biometric_status", pb_biometric_status(id));
         put("pb_biometric_enroll", pb_biometric_enroll(id));
         put("pb_biometric_unlock", pb_biometric_unlock(id));
+        put("pb_reset_unlock_biometric", pb_reset_unlock_biometric(id));
         put("pb_biometric_remove", pb_biometric_remove(id));
         let to_import = file("import.json");
         put(
@@ -548,6 +553,10 @@ fn every_call_on(on: &On, walked: &mut Walked) {
             walked.put("pb_unlock_with_key", answer(why));
             let why = pb_confirm_approval_with_key(id, wrong.as_ptr(), wrong.len());
             walked.put("pb_confirm_approval_with_key", answer(why));
+            let why = pb_reset_unlock_with_key(id, wrong.as_ptr(), wrong.len());
+            walked.put("pb_reset_unlock_with_key", answer(why));
+            let why = pb_reset_confirm_with_key(id, wrong.as_ptr(), wrong.len());
+            walked.put("pb_reset_confirm_with_key", answer(why));
         }
         let mut put = |name: &str, ptr: *mut c_char| walked.put(name, answer(ptr));
 
@@ -749,6 +758,14 @@ fn built_elsewhere() -> Vec<(String, &'static str)> {
             (
                 "pb_confirm_approval_with_key",
                 "the Mac's and the iPhone's only: approving a sign-in, an account's, so it refuses a local vault's id",
+            ),
+            (
+                "pb_reset_unlock_with_key",
+                "the Mac's and the iPhone's only: the unlock made for a new master password from this device, an account's, so it refuses a local vault's id",
+            ),
+            (
+                "pb_reset_confirm_with_key",
+                "the Mac's and the iPhone's only: the unlock made for a new master password from this device, an account's, so it refuses a local vault's id",
             ),
         ] {
             elsewhere.push((name.to_owned(), why));
@@ -1718,6 +1735,7 @@ fn every_call_on_a_local_vault_sends_nothing_and_each_refusal_says_so() {
         ("pb_recovery_waiting", ACCOUNT),
         ("pb_recovery_seen", ACCOUNT),
         ("pb_recovery_waiting_kept", ACCOUNT),
+        ("pb_recovery_waiting_now", ACCOUNT),
         ("pb_recovery_cancel", ACCOUNT),
         ("pb_sign_ins", ACCOUNT),
         ("pb_sign_out_device", ACCOUNT),
@@ -1732,6 +1750,10 @@ fn every_call_on_a_local_vault_sends_nothing_and_each_refusal_says_so() {
         ("pb_authenticator_finish", ACCOUNT),
         ("pb_change_master_password", ACCOUNT),
         ("pb_reset_confirm_pin", ACCOUNT),
+        ("pb_pin_turned_off_said", ACCOUNT),
+        ("pb_reset_unlock_pin", ACCOUNT),
+        ("pb_reset_unlock_biometric", ACCOUNT),
+        ("pb_reset_confirm_biometric", ACCOUNT),
         ("pb_reset_challenge", ACCOUNT),
         ("pb_reset_email_code", ACCOUNT),
         ("pb_reset_new_password", ACCOUNT),
@@ -1800,6 +1822,8 @@ fn every_call_on_a_local_vault_sends_nothing_and_each_refusal_says_so() {
         assert_eq!(get("pb_user_key")["given"], true);
         assert_eq!(get("pb_unlock_with_key"), "");
         assert_eq!(get("pb_confirm_approval_with_key"), ACCOUNT);
+        assert_eq!(get("pb_reset_unlock_with_key"), ACCOUNT);
+        assert_eq!(get("pb_reset_confirm_with_key"), ACCOUNT);
     }
 
     // Every function is made here, or listed with why.
@@ -2390,4 +2414,82 @@ fn getting_back(url: &str, email: &str, walked: &mut Walked) {
         said("pb_lost_second_step_start"),
         "Sign in with your master password first, then choose I lost my second step."
     );
+}
+
+/// The phones' autofill right after its unlock (`pb_recovery_waiting_now`;
+/// the review, RA-R4): it asks the account's server what's waiting, so a
+/// request that started since the app's last list is counted, and the count
+/// kept is the server's now. Signed out, nothing is asked, and the answer
+/// says it wasn't. A stand-in of its own: the walk's above stops answering
+/// partway through.
+#[test]
+fn autofill_after_an_unlock_asks_what_is_waiting() {
+    let v = core_vectors();
+    let email = v["account"]["salt"].as_str().unwrap().to_owned();
+    let password = v["account"]["password"].as_str().unwrap().to_owned();
+    let account = v["account"]["pbkdf2"].clone();
+    // Nothing the first time it's asked (the app's own list), then a
+    // request from another device.
+    let asked_waiting = std::sync::atomic::AtomicUsize::new(0);
+    let open = json!({"id": "r1", "kind": "code", "stage": "waiting",
+        "startedAt": "2026-12-23T10:41:00.000000Z", "endsAt": "2026-12-26T10:41:00.000000Z",
+        "thisDevice": false, "approved": false, "endsTwoStep": false, "mayCancel": true,
+        "device": "Web vault in Firefox", "deviceType": 10, "ipAddress": null,
+        "location": null, "organization": null});
+    let (url, log) =
+        stand_in::stand_in_answering(vec![], &[], move |method, path| match (method, path) {
+            ("GET", "/api/keykeeper/recovery/waiting") => {
+                let first = asked_waiting.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+                let data = if first { json!([]) } else { json!([open]) };
+                Some((
+                    200,
+                    json!({"data": data, "recent": [],
+                        "waits": {"code": {"hours": 72, "lowered": null},
+                            "secondStep": {"hours": 168, "lowered": null}},
+                        "notice": null, "serverDate": "2026-12-23T10:41:00.000000Z",
+                        "locationSource": null}),
+                ))
+            }
+            ("POST", "/identity/accounts/prelogin") => Some((200, account["prelogin"].clone())),
+            ("POST", "/identity/connect/token") => Some((
+                200,
+                json!({
+                    "access_token": "a.b.c", "expires_in": 3600, "refresh_token": "next",
+                    "token_type": "Bearer", "Key": account["protectedUserKey"],
+                }),
+            )),
+            _ => None,
+        });
+    let network = Recorder::start(Mode::Record);
+    let dir = folder("autofill-asks");
+    let app = c(dir.to_str().unwrap());
+    unsafe {
+        answer(pb_open(app.as_ptr(), true));
+        let (server, mail, typed) = (c(&url), c(&email), c(&password));
+        let signed_in = answer(pb_sign_in(server.as_ptr(), mail.as_ptr(), typed.as_ptr()));
+        assert_eq!(signed_in["step"], "done", "{signed_in}");
+        let id = c(signed_in["account"].as_str().unwrap());
+        let listed = answer(pb_recovery_waiting(id.as_ptr()));
+        assert_eq!(listed["data"], json!([]), "{listed}");
+        assert_eq!(answer(pb_recovery_waiting_kept(id.as_ptr()))["waiting"], 0);
+        // What the app last heard said nothing waited; the server says one
+        // does now.
+        assert_eq!(
+            answer(pb_recovery_waiting_now(id.as_ptr())),
+            json!({"ok": true, "waiting": 1, "asked": true})
+        );
+        assert_eq!(answer(pb_recovery_waiting_kept(id.as_ptr()))["waiting"], 1);
+        // Signed out: nothing asked.
+        answer(pb_sign_out(id.as_ptr()));
+        let gone = answer(pb_recovery_waiting_now(id.as_ptr()));
+        assert_ne!(gone["asked"], true, "{gone}");
+    }
+    drop(network);
+    let asked: Vec<String> = log.lock().unwrap().iter().map(|(a, _)| a.clone()).collect();
+    let lists = asked
+        .iter()
+        .filter(|a| a.as_str() == "GET /api/keykeeper/recovery/waiting")
+        .count();
+    assert_eq!(lists, 2, "{asked:?}");
+    let _ = std::fs::remove_dir_all(&dir);
 }

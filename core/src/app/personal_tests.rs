@@ -954,3 +954,39 @@ fn what_the_notices_keep_and_count() {
         assert_eq!(app.recovery_waiting_kept(), json!({"waiting":1}));
     });
 }
+
+/// Settings' "Make a new recovery code" after a gateway's answer (a proxy's
+/// bare 504, a 502 with a gateway's own words, a 408) can't tell whether
+/// the server saved the new sheet, so it says to keep both (the review,
+/// RA-R1). Strict turned on meanwhile deleted the old code too, so neither
+/// sheet works; any other refusal in the server's words was before
+/// anything was saved.
+#[test]
+fn a_gateway_timeout_after_a_new_code_cannot_say_it_was_not_saved() {
+    sample(|app, password, state| {
+        for (status, body) in [
+            (504, Value::Null),
+            (502, json!({"message": "Bad gateway"})),
+            (408, Value::Null),
+        ] {
+            app.recovery_new_code(password).unwrap();
+            state.lock().unwrap().refusal = Some((status, body));
+            let error = app.recovery_new_code_save().unwrap_err();
+            assert_eq!(
+                personal::sheet_failure(&error),
+                "unknown",
+                "{status}: {error:?}"
+            );
+        }
+        app.recovery_new_code(password).unwrap();
+        let strict = "This account is set to Strict, so this way back is off.";
+        state.lock().unwrap().refusal = Some((400, json!({ "message": strict })));
+        let error = app.recovery_new_code_save().unwrap_err();
+        assert_eq!(error.to_string(), strict);
+        assert_eq!(personal::sheet_failure(&error), "codeGone");
+        app.recovery_new_code(password).unwrap();
+        state.lock().unwrap().refusal = Some((400, json!({ "message": "Not accepted." })));
+        let error = app.recovery_new_code_save().unwrap_err();
+        assert_eq!(personal::sheet_failure(&error), "notSaved");
+    });
+}

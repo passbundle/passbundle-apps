@@ -161,6 +161,17 @@ const wordsAgain =
 const passwordAgain = 'Enter your master password to sign in.';
 const newSheetNotSaved =
     "The recovery code you just wrote down wasn't saved. Your old one still works: keep it.";
+
+/// After a finish refused because it was canceled: a new recovery code, or
+/// turning the code off, on another device cancels too, and then the old
+/// sheet is gone as well (the review, RA-R2).
+const newSheetNotSavedCanceled =
+    "The recovery code you just wrote down wasn't saved. If a new recovery code was made or the code was turned off on another device, your old one doesn't work either.";
+
+/// After a refusal because Strict is on now, which deleted the old code
+/// too (the review, RA-R2).
+const neitherCodeWorks =
+    "Neither recovery code works now: not the one you just wrote down, and not your old one.";
 const newSheetMaybeSaved =
     "PassBundle couldn't tell whether your new recovery code was saved. Keep both sheets until you can sign in.";
 const passwordSet = 'Your new master password is set. Sign in with it.';
@@ -966,13 +977,19 @@ class GettingBackScreenState extends State<GettingBackScreen> {
       return;
     }
     // A new sheet the server never took is said (RW-R1); after a finish
-    // that got no answer, it may have, whatever a try since says.
+    // that got no answer, it may have, whatever a try since says. Strict on
+    // now deleted both; a cancel may have come from a new code made or the
+    // code turned off elsewhere (RA-R2).
     if (answer.body['unknown'] == true) maybeSaved = true;
-    final sheet = maybeSaved
+    final sheet = answer.body['codeGone'] == true
+        ? neitherCodeWorks
+        : maybeSaved
         ? newSheetMaybeSaved
-        : answer.body['notSaved'] == true
-        ? newSheetNotSaved
-        : null;
+        : answer.body['notSaved'] != true
+        ? null
+        : answer.body['canceled'] == true
+        ? newSheetNotSavedCanceled
+        : newSheetNotSaved;
     setState(() {
       finishEnded = answer.body['ended'] == true;
       if (finishEnded) {

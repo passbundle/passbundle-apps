@@ -68,7 +68,7 @@ object Unlocking {
      */
     const val RECOVERY_LINE = "Someone is getting back into your account"
 
-    /** Whether that line shows, from the core's kept count (Core.recoveryWaitingKept): `{ok, waiting}`. */
+    /** Whether that line shows, from the core's count after it asked the server (Core.recoveryWaitingNow): `{ok, waiting}`. */
     fun recoveryWaiting(ok: Boolean, waiting: Int): Boolean = ok && waiting > 0
 
     /** What the master password dialog says, naming the account when there's more than one on the phone. */

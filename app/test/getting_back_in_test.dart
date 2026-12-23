@@ -21,7 +21,8 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:passbundle/core.dart';
-import 'package:passbundle/getting_back.dart' show newSheetNotSaved;
+import 'package:passbundle/getting_back.dart'
+    show neitherCodeWorks, newSheetNotSaved;
 import 'package:passbundle/getting_back_in.dart';
 import 'package:passbundle/main.dart';
 import 'package:passbundle/master_password.dart';
@@ -38,6 +39,8 @@ const _email = 'ana.lopez@example.test';
 const _new = 'Seven mallards fly west past 25 yellow boats!';
 const _totp = '123456';
 const _base = '/api/keykeeper/recovery';
+const _strictRefused =
+    'This account is set to Strict, so this way back is off.';
 const _turning = '0b9e6a1c-7d4f-4e2a-9c3b-5a6f7e8d9c0b';
 const _passkeyTurning = '1c0f7b2d-8e5a-4f3b-8d4c-6b7a8f9e0d1c';
 const _prove =
@@ -145,8 +148,13 @@ class _Server {
   /// What's waiting.
   final requests = <Map<String, dynamic>>[];
 
+  /// What ended in the last 7 days (the list's `recent`).
+  final recent = <Map<String, dynamic>>[];
+
   /// What `POST .../recovery/code` does: saves it, refuses it ("notSaved"),
-  /// or gives no answer at all ("unknown").
+  /// gives no answer at all ("unknown"), a gateway's bare 504 after the
+  /// server may have saved it ("gateway"), or refuses it because Strict went
+  /// on elsewhere ("strict").
   String codeSave = 'save';
 
   /// Two-step login asks for an authenticator app's code at every password
@@ -276,6 +284,8 @@ class _Server {
             "That isn't a recovery code this server can keep. Update the app, then try again.",
           );
         }
+        if (codeSave == 'gateway') return (504, null);
+        if (codeSave == 'strict') return refuse(_strictRefused);
         code = {'createdAt': _iso(DateTime.now())};
         requests.removeWhere((r) => r['kind'] == 'code');
         return (200, settings);
@@ -302,7 +312,7 @@ class _Server {
           200,
           {
             'data': requests,
-            'recent': [],
+            'recent': recent,
             'waits': {'code': codeWait, 'secondStep': secondWait},
             'notice': null,
             'locationSource': {
@@ -911,28 +921,43 @@ void main() {
     },
   );
 
-  for (final refused in ['notSaved', 'unknown']) {
-    testWidgets(
-      'a new sheet the server ${refused == 'notSaved' ? 'refused' : 'never answered'} says ${refused == 'notSaved' ? 'the old one still works' : 'to keep both'}',
-      (t) async {
-        final s = await _signedIn(t, setup: (s) => s.codeSave = refused);
-        await _page(t);
-        await _tap(t, find.text('Make a new recovery code'));
-        await _confirmWith(t, samplePassword);
-        await _sheet(t);
-        await _idle(t);
-        // Once, or again by the connection's own retry: no answer came.
-        expect(s.paths('POST').toSet(), {'$_base/code'});
-        final said = refused == 'notSaved'
-            ? "That isn't a recovery code this server can keep. Update the app, then try again. $newSheetNotSaved"
-            : "PassBundle couldn't tell whether your new recovery code was saved. Keep both sheets until you can check here.";
-        await pumpUntil(t, find.textContaining(said));
-        // The old one, as the server keeps it.
-        expect(find.text('Made ${_day(_on(12, 15))}'), findsOneWidget);
-        // The core forgot it either way: nothing to save again.
-        expect(await _held(t), 'Make a new recovery code first.');
-      },
-    );
+  const maybeSaved =
+      "PassBundle couldn't tell whether your new recovery code was saved. Keep both sheets until you can check here.";
+  for (final (refused, what, said) in [
+    (
+      'notSaved',
+      'refused says the old one still works',
+      "That isn't a recovery code this server can keep. Update the app, then try again. $newSheetNotSaved",
+    ),
+    ('unknown', 'never answered says to keep both', maybeSaved),
+    // A proxy's 504 may come after the server saved it (the review, RA-R1).
+    (
+      'gateway',
+      'answered with a gateway\'s 504 says to keep both',
+      "Your server isn't answering right now (error 504). Try again in a few minutes. $maybeSaved",
+    ),
+    // Strict on now deleted the old code too (the review, RA-R2).
+    (
+      'strict',
+      'refused for Strict says neither works',
+      '$_strictRefused $neitherCodeWorks',
+    ),
+  ]) {
+    testWidgets('a new sheet the server $what', (t) async {
+      final s = await _signedIn(t, setup: (s) => s.codeSave = refused);
+      await _page(t);
+      await _tap(t, find.text('Make a new recovery code'));
+      await _confirmWith(t, samplePassword);
+      await _sheet(t);
+      await _idle(t);
+      // Once, or again by the connection's own retry: no answer came.
+      expect(s.paths('POST').toSet(), {'$_base/code'});
+      await pumpUntil(t, find.textContaining(said));
+      // The old one, as the server keeps it.
+      expect(find.text('Made ${_day(_on(12, 15))}'), findsOneWidget);
+      // The core forgot it either way: nothing to save again.
+      expect(await _held(t), 'Make a new recovery code first.');
+    });
   }
 
   testWidgets(
@@ -1297,7 +1322,8 @@ void main() {
       'pin-reset',
       'Someone is getting back into your account from an unlocked app on An app on Android.',
       'Someone has An app on Android unlocked. Sign it out.',
-      'Sign out An app on Android',
+      // Where it goes: the device is signed out there (the review, RA-R5).
+      'Sign-in history',
     ),
     (
       'delete',
@@ -1618,4 +1644,133 @@ void main() {
       );
     },
   );
+
+  testWidgets(
+    'Ended in the last 7 days lists what ended, newest first, with This wasn\'t me for a recovery another device finished and Make a new recovery code after a wrong second step',
+    (t) async {
+      Map<String, dynamic> ended(
+        String id,
+        String what, {
+        required int day,
+        String kind = 'code',
+        String? device = 'Firefox on Windows',
+        Map<String, dynamic>? by,
+      }) => {
+        'id': id,
+        'kind': kind,
+        'what': what,
+        'at': _iso(_on(12, day)),
+        'afterRelease': false,
+        'device': device,
+        'ipAddress': null,
+        'location': null,
+        'canceledBy': by,
+        'mayAnswer': true,
+      };
+      await _signedIn(
+        t,
+        setup: (s) => s.recent.addAll([
+          ended(
+            'e1',
+            'canceled',
+            day: 16,
+            by: {'by': 'device', 'device': 'Chrome on Android'},
+          ),
+          ended('e2', 'finished', day: 18),
+          ended('e3', 'wrong-second-step', day: 17),
+        ]),
+      );
+      await _page(t);
+      await _scrolledTo(t, find.text('Ended in the last 7 days'));
+      final group = find.byKey(const ValueKey('getting-back-in-recent'));
+      Finder item(String id, String what) =>
+          find.byKey(ValueKey('getting-back-in-recent-$id-$what'));
+      await _scrolledTo(t, item('e1', 'canceled'));
+      expect(
+        find.descendant(
+          of: item('e1', 'canceled'),
+          matching: find.text(
+            'A request to get into your account from Firefox on Windows was canceled by Chrome on Android.',
+          ),
+        ),
+        findsOneWidget,
+      );
+      // Newest first.
+      final order = [
+        for (final key in [
+          'e2-finished',
+          'e3-wrong-second-step',
+          'e1-canceled',
+        ])
+          t.getTopLeft(find.byKey(ValueKey('getting-back-in-recent-$key'))).dy,
+      ];
+      expect(order, [...order]..sort());
+      expect(
+        find.descendant(
+          of: item('e2', 'finished'),
+          matching: find.textContaining(
+            'Your account was recovered on Firefox on Windows at',
+          ),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: item('e3', 'wrong-second-step'),
+          matching: find.textContaining(
+            'but the second step after it was wrong',
+          ),
+        ),
+        findsOneWidget,
+      );
+      // Only a recovery has This wasn't me, and only a wrong second step a
+      // new code.
+      expect(
+        find.descendant(of: group, matching: find.text("This wasn't me")),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: item('e1', 'canceled'),
+          matching: find.byType(TextButton),
+        ),
+        findsNothing,
+      );
+      await _tap(
+        t,
+        find.descendant(
+          of: item('e3', 'wrong-second-step'),
+          matching: find.text('Make a new recovery code'),
+        ),
+      );
+      await pumpUntil(t, _dialog);
+      await _tap(
+        t,
+        find.descendant(of: _dialog, matching: find.text('Cancel')),
+      );
+      await pumpUntilGone(t, _dialog, step: _step);
+      await _scrolledTo(t, item('e2', 'finished'));
+      await _tap(
+        t,
+        find.descendant(
+          of: item('e2', 'finished'),
+          matching: find.text("This wasn't me"),
+        ),
+      );
+      await pumpUntil(t, find.byKey(const ValueKey('not-me-question')));
+      expect(
+        find.text(
+          'Sign out Firefox on Windows and change your master password?',
+        ),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets('with nothing ended lately, it says so', (t) async {
+    await _signedIn(t);
+    await _page(t);
+    await _scrolledTo(t, find.text('Nothing ended in the last 7 days.'));
+    expect(find.text('Ended in the last 7 days'), findsOneWidget);
+  });
 }
