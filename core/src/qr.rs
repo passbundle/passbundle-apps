@@ -381,99 +381,464 @@ pub fn encode_at(text: &str, level: Level) -> Result<Vec<Vec<u8>>> {
 mod tests {
     use super::*;
 
+    // A reader of its own, written again from ISO/IEC 18004 apart from the
+    // encoder (the review, RA-R8): its own tables, its own field
+    // arithmetic, its own masks, and its own map of where the function
+    // patterns are, so a mistake in the encoder's can't pass by being made
+    // twice. It calls nothing above. The outside check is Apple's Core
+    // Image, which read every level and version the encoder makes
+    // (DESIGN.md in the meta repo, "Settled in our apps").
+
+    /// The format information's 15 bits after masking, for each level and
+    /// mask 0 to 7 (Annex C, table C.1).
+    const FORMAT: [(Level, [usize; 8]); 4] = [
+        (
+            Level::L,
+            [
+                0x77c4, 0x72f3, 0x7daa, 0x789d, 0x662f, 0x6318, 0x6c41, 0x6976,
+            ],
+        ),
+        (
+            Level::M,
+            [
+                0x5412, 0x5125, 0x5e7c, 0x5b4b, 0x45f9, 0x40ce, 0x4f97, 0x4aa0,
+            ],
+        ),
+        (
+            Level::Q,
+            [
+                0x355f, 0x3068, 0x3f31, 0x3a06, 0x24b4, 0x2183, 0x2eda, 0x2bed,
+            ],
+        ),
+        (
+            Level::H,
+            [
+                0x1689, 0x13be, 0x1ce7, 0x19d0, 0x0762, 0x0255, 0x0d0c, 0x083b,
+            ],
+        ),
+    ];
+
+    /// The version information, versions 7 to 10 (Annex D, table D.1).
+    const VERSION_INFO: [usize; 4] = [0x07c94, 0x085bc, 0x09a99, 0x0a4d3];
+
+    /// The alignment patterns' row and column centers, versions 1 to 10
+    /// (Annex E, table E.1).
+    const ALIGNMENT: [&[usize]; 10] = [
+        &[],
+        &[6, 18],
+        &[6, 22],
+        &[6, 26],
+        &[6, 30],
+        &[6, 34],
+        &[6, 22, 38],
+        &[6, 24, 42],
+        &[6, 26, 46],
+        &[6, 28, 50],
+    ];
+
+    /// Codewords in all, and the remainder bits after them, versions 1 to
+    /// 10 (table 1).
+    const CODEWORDS: [usize; 10] = [26, 44, 70, 100, 134, 172, 196, 242, 292, 346];
+    const REMAINDER: [usize; 10] = [0, 7, 7, 7, 7, 7, 0, 0, 0, 0];
+
+    /// Table 9, versions 1 to 10: each level's correction codewords per
+    /// block, and its blocks as (how many, data codewords in each).
+    fn blocks(version: usize, level: Level) -> (usize, &'static [(usize, usize)]) {
+        const L9: [(usize, &[(usize, usize)]); 10] = [
+            (7, &[(1, 19)]),
+            (10, &[(1, 34)]),
+            (15, &[(1, 55)]),
+            (20, &[(1, 80)]),
+            (26, &[(1, 108)]),
+            (18, &[(2, 68)]),
+            (20, &[(2, 78)]),
+            (24, &[(2, 97)]),
+            (30, &[(2, 116)]),
+            (18, &[(2, 68), (2, 69)]),
+        ];
+        const M9: [(usize, &[(usize, usize)]); 10] = [
+            (10, &[(1, 16)]),
+            (16, &[(1, 28)]),
+            (26, &[(1, 44)]),
+            (18, &[(2, 32)]),
+            (24, &[(2, 43)]),
+            (16, &[(4, 27)]),
+            (18, &[(4, 31)]),
+            (22, &[(2, 38), (2, 39)]),
+            (22, &[(3, 36), (2, 37)]),
+            (26, &[(4, 43), (1, 44)]),
+        ];
+        const Q9: [(usize, &[(usize, usize)]); 10] = [
+            (13, &[(1, 13)]),
+            (22, &[(1, 22)]),
+            (18, &[(2, 17)]),
+            (26, &[(2, 24)]),
+            (18, &[(2, 15), (2, 16)]),
+            (24, &[(4, 19)]),
+            (18, &[(2, 14), (4, 15)]),
+            (22, &[(4, 18), (2, 19)]),
+            (20, &[(4, 16), (4, 17)]),
+            (24, &[(6, 19), (2, 20)]),
+        ];
+        const H9: [(usize, &[(usize, usize)]); 10] = [
+            (17, &[(1, 9)]),
+            (28, &[(1, 16)]),
+            (22, &[(2, 13)]),
+            (16, &[(4, 9)]),
+            (22, &[(2, 11), (2, 12)]),
+            (28, &[(4, 15)]),
+            (26, &[(4, 13), (1, 14)]),
+            (26, &[(4, 14), (2, 15)]),
+            (24, &[(4, 12), (4, 13)]),
+            (28, &[(6, 15), (2, 16)]),
+        ];
+        match level {
+            Level::L => L9[version - 1],
+            Level::M => M9[version - 1],
+            Level::Q => Q9[version - 1],
+            Level::H => H9[version - 1],
+        }
+    }
+
+    /// Whether mask `mask` flips the module at row `i`, column `j` (table
+    /// 10, in its own i and j).
+    fn flips(mask: usize, i: usize, j: usize) -> bool {
+        match mask {
+            0 => (i + j).is_multiple_of(2),
+            1 => i.is_multiple_of(2),
+            2 => j.is_multiple_of(3),
+            3 => (i + j).is_multiple_of(3),
+            4 => (i / 2 + j / 3).is_multiple_of(2),
+            5 => (i * j) % 2 + (i * j) % 3 == 0,
+            6 => ((i * j) % 2 + (i * j) % 3).is_multiple_of(2),
+            7 => ((i + j) % 2 + (i * j) % 3).is_multiple_of(2),
+            _ => unreachable!(),
+        }
+    }
+
+    /// Whether the module at row `i`, column `j` of a version's symbol is a
+    /// function pattern's or the format or version information's, not data.
+    fn function_module(version: usize, i: usize, j: usize) -> bool {
+        let n = 17 + 4 * version;
+        // Each finder with its separator, and the format information beside
+        // it (with the dark module).
+        let finders = (i < 9 && j < 9) || (i < 9 && j >= n - 8) || (i >= n - 8 && j < 9);
+        let timing = i == 6 || j == 6;
+        let last = n - 7;
+        let alignment = ALIGNMENT[version - 1].iter().any(|&ci| {
+            ALIGNMENT[version - 1].iter().any(|&cj| {
+                let on_a_finder =
+                    (ci == 6 && cj == 6) || (ci == 6 && cj == last) || (ci == last && cj == 6);
+                !on_a_finder && i.abs_diff(ci) <= 2 && j.abs_diff(cj) <= 2
+            })
+        });
+        let version_info = version >= 7
+            && ((i < 6 && (n - 11..n - 8).contains(&j)) || (j < 6 && (n - 11..n - 8).contains(&i)));
+        finders || timing || alignment || version_info
+    }
+
+    /// GF(256) with the standard's 0x11d, as tables of powers and logs.
+    struct Field {
+        exp: [u8; 512],
+        log: [usize; 256],
+    }
+
+    impl Field {
+        fn new() -> Field {
+            let mut field = Field {
+                exp: [0; 512],
+                log: [0; 256],
+            };
+            let mut x: usize = 1;
+            for power in 0..255 {
+                field.exp[power] = x as u8;
+                field.log[x] = power;
+                x <<= 1;
+                if x & 0x100 != 0 {
+                    x ^= 0x11d;
+                }
+            }
+            for power in 255..512 {
+                field.exp[power] = field.exp[power - 255];
+            }
+            field
+        }
+
+        fn times(&self, a: u8, b: u8) -> u8 {
+            if a == 0 || b == 0 {
+                0
+            } else {
+                self.exp[self.log[a as usize] + self.log[b as usize]]
+            }
+        }
+
+        /// A block is a codeword when it vanishes at each of the generator's
+        /// roots, alpha to the 0 through `ecc - 1`.
+        fn vanishes(&self, block: &[u8], ecc: usize) -> bool {
+            (0..ecc).all(|k| {
+                let root = self.exp[k];
+                block.iter().fold(0, |sum, &c| self.times(sum, root) ^ c) == 0
+            })
+        }
+    }
+
+    /// Bits read in order from bytes.
+    struct Bits<'a> {
+        bytes: &'a [u8],
+        at: usize,
+    }
+
+    impl Bits<'_> {
+        fn left(&self) -> usize {
+            self.bytes.len() * 8 - self.at
+        }
+
+        fn take(&mut self, count: usize) -> usize {
+            assert!(count <= self.left(), "past the data");
+            let mut value = 0;
+            for _ in 0..count {
+                let bit = (self.bytes[self.at / 8] >> (7 - self.at % 8)) & 1;
+                value = value << 1 | usize::from(bit);
+                self.at += 1;
+            }
+            value
+        }
+    }
+
     fn read(rows: &Square) -> Vec<u8> {
         read_at(rows).1
     }
 
     /// What a square says, read back as a reader would, with the level its
-    /// format information names.
+    /// format information names; every function pattern, the format and
+    /// version information, the codewords' correction, and the padding
+    /// checked on the way.
     fn read_at(rows: &Square) -> (Level, Vec<u8>) {
         let n = rows.len();
+        assert!(rows.iter().all(|row| row.len() == n), "square");
+        assert!(rows.iter().flatten().all(|&m| m <= 1), "modules only");
+        assert!(
+            n >= 21 && (n - 17).is_multiple_of(4),
+            "a version's size: {n}"
+        );
         let version = (n - 17) / 4;
-        let mut format = 0;
-        for i in 0..15 {
-            let bit = if i < 8 {
-                rows[8][n - 1 - i]
-            } else {
-                rows[n - 15 + i][8]
-            };
-            format |= usize::from(bit) << i;
+        assert!(version <= 10);
+        let dark = |i: usize, j: usize| rows[i][j] == 1;
+
+        // The finders, their separators, the timing, the alignment
+        // patterns, and the dark module.
+        for (top, left) in [(0, 0), (0, n - 7), (n - 7, 0)] {
+            for di in 0..7 {
+                for dj in 0..7 {
+                    let ring = di.min(dj).min(6 - di).min(6 - dj);
+                    assert_eq!(
+                        dark(top + di, left + dj),
+                        ring != 1,
+                        "finder at ({top}, {left})"
+                    );
+                }
+            }
         }
-        // The level and mask whose format word this is.
-        let (level, mask) = [Level::L, Level::M, Level::Q, Level::H]
-            .into_iter()
-            .flat_map(|level| (0..8).map(move |mask| (level, mask)))
-            .find(|&(level, mask)| bch(level.bits() << 3 | mask, 10, 0x537) ^ 0x5412 == format)
-            .unwrap();
-        if version >= 7 {
-            let word = (0..18)
-                .map(|i| usize::from(rows[i / 3][n - 11 + i % 3]) << i)
-                .sum::<usize>();
-            assert_eq!(word, [0x07c94, 0x085bc, 0x09a99, 0x0a4d3][version - 7]);
+        for k in 0..8 {
+            for (i, j) in [
+                (7, k),
+                (k, 7),
+                (7, n - 1 - k),
+                (k, n - 8),
+                (n - 8, k),
+                (n - 1 - k, 7),
+            ] {
+                assert!(!dark(i, j), "separator at ({i}, {j})");
+            }
         }
-        let mut bits = Vec::new();
-        let reserved = patterns(version);
-        let columns: Vec<_> = (0..n).rev().filter(|&x| x != 6).collect();
-        for (stripe, pair) in columns.as_chunks::<2>().0.iter().enumerate() {
-            for i in 0..n {
-                let y = if stripe % 2 == 1 { i } else { n - i - 1 };
-                for &x in pair {
-                    if reserved[y][x] == FREE {
-                        bits.push(rows[y][x] ^ u8::from(masked(mask, x, y)));
+        for k in 8..n - 8 {
+            assert_eq!(
+                dark(6, k),
+                k.is_multiple_of(2),
+                "timing at row 6, column {k}"
+            );
+            assert_eq!(
+                dark(k, 6),
+                k.is_multiple_of(2),
+                "timing at row {k}, column 6"
+            );
+        }
+        let centers = ALIGNMENT[version - 1];
+        for &ci in centers {
+            for &cj in centers {
+                if (ci == 6 && cj == 6) || (ci == 6 && cj == n - 7) || (ci == n - 7 && cj == 6) {
+                    continue;
+                }
+                for di in 0..5 {
+                    for dj in 0..5 {
+                        let ring = di.min(dj).min(4 - di).min(4 - dj);
+                        assert_eq!(
+                            dark(ci + di - 2, cj + dj - 2),
+                            ring != 1,
+                            "alignment at ({ci}, {cj})"
+                        );
                     }
                 }
             }
         }
-        let (size, count, ecc) = level.table()[version - 1];
-        let mut bytes = bits
-            .as_chunks::<8>()
-            .0
-            .iter()
-            .map(|b| b.iter().fold(0u8, |a, &v| a * 2 + v));
-        let mut blocks = vec![vec![]; count];
-        for i in 0..size {
-            let b = if i < size - size % count {
-                i % count
-            } else {
-                count - (size - i)
+        assert!(dark(n - 8, 8), "the dark module");
+
+        // The format information, both copies.
+        let mut first = 0;
+        let mut second = 0;
+        for bit in 0..15 {
+            let (i, j) = match bit {
+                0..=5 => (bit, 8),
+                6 => (7, 8),
+                7 => (8, 8),
+                8 => (8, 7),
+                _ => (8, 14 - bit),
             };
-            blocks[b].push(bytes.next().unwrap());
+            first |= usize::from(dark(i, j)) << bit;
+            let (i, j) = if bit < 8 {
+                (8, n - 1 - bit)
+            } else {
+                (n - 15 + bit, 8)
+            };
+            second |= usize::from(dark(i, j)) << bit;
         }
-        let mut data = Vec::new();
-        for block in &blocks {
-            data.extend_from_slice(block);
+        assert_eq!(first, second, "the format information's two copies");
+        let (level, mask) = FORMAT
+            .iter()
+            .find_map(|(level, words)| {
+                words
+                    .iter()
+                    .position(|&w| w == first)
+                    .map(|mask| (*level, mask))
+            })
+            .expect("a format word");
+
+        // The version information, both copies.
+        if version >= 7 {
+            let mut corner = 0;
+            let mut side = 0;
+            for bit in 0..18 {
+                corner |= usize::from(dark(bit / 3, n - 11 + bit % 3)) << bit;
+                side |= usize::from(dark(n - 11 + bit % 3, bit / 3)) << bit;
+            }
+            assert_eq!(corner, VERSION_INFO[version - 7]);
+            assert_eq!(side, VERSION_INFO[version - 7]);
+        }
+
+        // The data modules, two columns at a time from the right, up then
+        // down, past the timing column, unmasked.
+        let mut bits = Vec::new();
+        let mut right = n - 1;
+        let mut upward = true;
+        loop {
+            for step in 0..n {
+                let i = if upward { n - 1 - step } else { step };
+                for j in [right, right - 1] {
+                    if !function_module(version, i, j) {
+                        bits.push(u8::from(dark(i, j) != flips(mask, i, j)));
+                    }
+                }
+            }
+            upward = !upward;
+            if right < 3 {
+                break;
+            }
+            right -= 2;
+            if right == 6 {
+                right = 5;
+            }
+        }
+        let total = CODEWORDS[version - 1];
+        assert_eq!(
+            bits.len(),
+            8 * total + REMAINDER[version - 1],
+            "data modules"
+        );
+        assert!(bits[8 * total..].iter().all(|&b| b == 0), "remainder bits");
+        let codewords: Vec<u8> = bits[..8 * total]
+            .chunks(8)
+            .map(|byte| byte.iter().fold(0, |b, &bit| b << 1 | bit))
+            .collect();
+
+        // The blocks, out of their interleaving, each a codeword.
+        let (ecc, groups) = blocks(version, level);
+        let sizes: Vec<usize> = groups
+            .iter()
+            .flat_map(|&(count, data)| std::iter::repeat_n(data, count))
+            .collect();
+        assert_eq!(
+            sizes.iter().map(|d| d + ecc).sum::<usize>(),
+            total,
+            "table 9"
+        );
+        let mut blocks: Vec<Vec<u8>> = vec![Vec::new(); sizes.len()];
+        let mut next = codewords.iter();
+        for k in 0..*sizes.iter().max().unwrap() {
+            for (b, &size) in sizes.iter().enumerate() {
+                if k < size {
+                    blocks[b].push(*next.next().unwrap());
+                }
+            }
         }
         for _ in 0..ecc {
             for block in &mut blocks {
-                block.push(bytes.next().unwrap());
+                block.push(*next.next().unwrap());
             }
         }
-        assert!(bytes.next().is_none());
-        for block in blocks {
-            let (part, check) = block.split_at(block.len() - ecc);
-            assert_eq!(check, &correction(part, ecc)[..]);
-            // A valid polynomial vanishes at every generator root.
-            let mut root = 1;
-            for _ in 0..ecc {
-                assert_eq!(block.iter().fold(0, |a, &b| multiply(a, root) ^ b), 0);
-                root = multiply(root, 2);
-            }
+        assert!(next.next().is_none());
+        let field = Field::new();
+        let mut data = Vec::new();
+        for (block, &size) in blocks.iter().zip(&sizes) {
+            assert!(field.vanishes(block, ecc), "a block's correction");
+            data.extend_from_slice(&block[..size]);
         }
-        assert_eq!(data[0] >> 4, 4);
-        let offset = if version < 10 { 1 } else { 2 };
-        // The count's bits, 8 before version 10 and 16 from it, after the
-        // mode's four.
-        let len = data[..=offset]
-            .iter()
-            .fold(0usize, |count, &byte| count << 8 | usize::from(byte))
-            >> 4
-            & if version < 10 { 0xff } else { 0xffff };
-        let text = data[offset..]
-            .windows(2)
-            .take(len)
-            .map(|w| (w[0] << 4) | (w[1] >> 4))
-            .collect();
+
+        // Byte mode, its count, the bytes, the terminator, and the padding.
+        let mut stream = Bits {
+            bytes: &data,
+            at: 0,
+        };
+        assert_eq!(stream.take(4), 0b0100, "byte mode");
+        let len = stream.take(if version < 10 { 8 } else { 16 });
+        let text: Vec<u8> = (0..len).map(|_| stream.take(8) as u8).collect();
+        let terminator = stream.left().min(4);
+        assert_eq!(stream.take(terminator), 0, "the terminator");
+        let to_byte = stream.left() % 8;
+        assert_eq!(stream.take(to_byte), 0, "zeros to the byte");
+        let mut pad = 0;
+        while stream.left() > 0 {
+            assert_eq!(stream.take(8), [0xec, 0x11][pad % 2], "a pad codeword");
+            pad += 1;
+        }
         (level, text)
+    }
+
+    #[test]
+    fn the_readers_own_tables_hold_together() {
+        for version in 1..=10 {
+            let n = 17 + 4 * version;
+            let data = (0..n)
+                .flat_map(|i| (0..n).map(move |j| (i, j)))
+                .filter(|&(i, j)| !function_module(version, i, j))
+                .count();
+            assert_eq!(data, 8 * CODEWORDS[version - 1] + REMAINDER[version - 1]);
+            for level in [Level::L, Level::M, Level::Q, Level::H] {
+                let (ecc, groups) = blocks(version, level);
+                let total: usize = groups
+                    .iter()
+                    .map(|&(count, size)| count * (size + ecc))
+                    .sum();
+                assert_eq!(total, CODEWORDS[version - 1], "{level:?} {version}");
+            }
+        }
+        // The format words are a BCH code: any two differ in at least 7
+        // bits, so a reader tells each from the others.
+        let words: Vec<usize> = FORMAT.iter().flat_map(|(_, w)| w.iter().copied()).collect();
+        for (a, x) in words.iter().enumerate() {
+            for y in &words[a + 1..] {
+                assert!((x ^ y).count_ones() >= 7);
+            }
+        }
     }
 
     #[test]
