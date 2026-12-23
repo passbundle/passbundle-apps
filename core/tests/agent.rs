@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
-use passbundle_core::agent::{Agent, Status};
+use passbundle_core::agent::{Agent, StartedAgent, Status};
 use passbundle_core::crypto::SymmetricKey;
 use passbundle_core::Error;
 
@@ -67,6 +67,16 @@ fn serving(program: &Path, home: &Path, us: bool) -> Command {
         );
     }
     command
+}
+
+/// An agent `Agent::start` started, stopped when the test ends, passed or
+/// not: one left running would keep the test's output open.
+struct Stops(StartedAgent);
+
+impl Drop for Stops {
+    fn drop(&mut self) {
+        self.0.stop();
+    }
 }
 
 /// How long a slow agent waits before it listens, and again before it takes
@@ -262,9 +272,11 @@ fn asking_the_agent_the_app_just_started_waits_for_it_to_listen() {
     let (home, address) = private_home();
     let mut slow = serving(&program, &home, true);
     slow.env("PASSBUNDLE_AGENT_TEST_SLOW_START", SLOW_START);
-    let started = Agent::start(&address, slow)
-        .unwrap()
-        .expect("nothing listens there yet, so it starts one");
+    let started = Stops(
+        Agent::start(&address, slow)
+            .unwrap()
+            .expect("nothing listens there yet, so it starts one"),
+    );
     // It isn't listening yet, and starting it again doesn't start another.
     assert!(passbundle_ipc::connect(&address).is_err());
     assert!(Agent::start(&address, serving(&program, &home, true))
@@ -276,7 +288,7 @@ fn asking_the_agent_the_app_just_started_waits_for_it_to_listen() {
     );
     let asked = Agent::connect_once_started(&address, &program, "ana-user-id")
         .and_then(|mut ana| ana.status());
-    started.stop();
+    drop(started);
     assert_eq!(asked, Ok(Status::NotSetUp));
     let _ = std::fs::remove_dir_all(&home);
 
@@ -285,7 +297,7 @@ fn asking_the_agent_the_app_just_started_waits_for_it_to_listen() {
     let mut ends = Command::new(&program);
     ends.arg("--no-such-thing");
     let since = Instant::now();
-    Agent::start(&address, ends).unwrap().expect("starts one");
+    let _ends = Stops(Agent::start(&address, ends).unwrap().expect("starts one"));
     assert_eq!(
         Agent::connect_once_started(&address, &program, "ana-user-id").err(),
         Some(Error::NoAgent)
