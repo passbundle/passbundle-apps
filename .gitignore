@@ -12,3 +12,6 @@ app/integration_test/fixtures.g.dart
 # and the packing after it).
 /stage/
 /dist/
+
+# Python bytecode from running the tools.
+__pycache__/
