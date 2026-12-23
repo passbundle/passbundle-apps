@@ -195,6 +195,7 @@ pub fn wrap(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::Error;
     use crate::hybrid::HybridKey;
     use serde_json::json;
 
@@ -329,6 +330,13 @@ mod tests {
                 "{}",
                 o["name"]
             );
+            // Made by a newer app (a format or suite this version doesn't
+            // know), or damaged.
+            let outcome = match Error::from(refused) {
+                Error::NewerApp => "newer",
+                _ => "damaged",
+            };
+            assert_eq!(outcome, o["outcome"].as_str().unwrap(), "{}", o["name"]);
         }
     }
 
