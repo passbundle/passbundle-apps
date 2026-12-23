@@ -193,19 +193,61 @@ password="correct horse battery staple autofill"
 # when its tests end). It says how far it got with files in its folder too,
 # since the test runner can hold what it prints until the test ends.
 marker() { [ "$(a shell run-as com.passbundle.app ls "files/$1" 2> /dev/null | tr -d '\r')" = "files/$1" ]; }
-a shell run-as com.passbundle.app rm -f files/autofill-ready files/autofill-saved files/autofill-updated files/autofill-done > /dev/null 2>&1 || true
 setup_log=$(mktemp)
-(cd app && flutter test integration_test/autofill_setup_test.dart -d "$serial" \
-  --dart-define="PB_TEST_SERVER=$PB_TEST_SERVER" --dart-define="PB_TEST_EMAIL=$email" \
-  --dart-define="PB_TEST_PASSWORD=$password" --dart-define=PB_AUTOFILL_SETUP=true) > "$setup_log" 2>&1 &
-setup=$!
-trap 'kill "$setup" 2> /dev/null || true' EXIT
-for _ in $(seq 300); do
-  marker autofill-ready && break
-  kill -0 "$setup" 2> /dev/null || { cat "$setup_log" >&2; echo "The app's half stopped early." >&2; exit 1; }
-  sleep 1
-done
-marker autofill-ready || { cat "$setup_log" >&2; echo "The app's half never got ready." >&2; exit 1; }
+setup=
+trap '[ -z "$setup" ] || kill -- "-$setup" 2> /dev/null || kill "$setup" 2> /dev/null || true' EXIT
+start_setup() {
+  a shell run-as com.passbundle.app rm -f files/autofill-ready files/autofill-saved files/autofill-updated files/autofill-done > /dev/null 2>&1 || true
+  # In a process group of its own (Flutter and what it starts), so a try
+  # that's given up on can be stopped whole. Each test's own output
+  # (--reporter expanded), to tell whether its test started.
+  set -m
+  (cd app && flutter test integration_test/autofill_setup_test.dart -d "$serial" --reporter expanded \
+    --dart-define="PB_TEST_SERVER=$PB_TEST_SERVER" --dart-define="PB_TEST_EMAIL=$email" \
+    --dart-define="PB_TEST_PASSWORD=$password" --dart-define=PB_AUTOFILL_SETUP=true) > "$setup_log" 2>&1 &
+  setup=$!
+  set +m
+}
+# Whether its test started after the install: not the file loading, nor the
+# summary a run that died at loading ends with.
+setup_started() {
+  awk '/^Installing / { installed = 1; next }
+    installed && /^[0-9]+:[0-9][0-9] \+[0-9]/ && !/: loading / && !/: Some tests failed\.$/ && !/: No tests ran\.?$/ { found = 1; exit }
+    END { exit !found }' "$setup_log"
+}
+# Waits for it to be ready: 0 when it is, 1 when it failed, and 2 when its
+# app was installed and stopped or stalled before its test started.
+setup_ready() {
+  local why="The app's half never got ready."
+  for _ in $(seq 300); do
+    marker autofill-ready && return 0
+    kill -0 "$setup" 2> /dev/null || { why="The app's half stopped early."; break; }
+    sleep 1
+  done
+  marker autofill-ready && return 0
+  cat "$setup_log" >&2
+  echo "$why" >&2
+  if grep -q '^Installing ' "$setup_log" && ! setup_started; then return 2; fi
+  return 1
+}
+# On Android 10's emulator the app can die, or stall, before its test
+# starts: the emulator's own GPU library (libOpenglSystemCommon.so) reuses
+# memory it has freed when a window's surface is made (docs/phones.md in the
+# meta repo, "Android 10's emulator"). Only there, and only then, the app's
+# half is started once more. A test that started and then failed isn't.
+start_setup
+ready=0
+setup_ready || ready=$?
+if [ "$ready" = 2 ] && [ "$(a shell getprop ro.build.version.sdk | tr -d '\r')" = 29 ] && [ "$(a shell getprop ro.kernel.qemu | tr -d '\r')" = 1 ]; then
+  echo "The app's half stopped or stalled before its test started, as it does now and then on Android 10's emulator, whose own GPU library (libOpenglSystemCommon.so) reuses memory it has freed; starting it once more." >&2
+  kill -- "-$setup" 2> /dev/null || kill "$setup" 2> /dev/null || true
+  wait "$setup" 2> /dev/null || true
+  a shell am force-stop com.passbundle.app || true
+  start_setup
+  ready=0
+  setup_ready || ready=$?
+fi
+[ "$ready" = 0 ] || exit 1
 
 # The test sites' asset links, as a debug build of PassBundle takes them from
 # a file instead of the network: linked.test (sign-ins) and

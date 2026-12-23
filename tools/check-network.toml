@@ -92,7 +92,7 @@ why = "Duo and single sign-on at sign-in, in the system's sign-in sheets: Duo's 
 
 ["app/android/app/src/main/kotlin/com/passbundle/app/update/Updater.kt"]
 uses = ["HttpURLConnection", "URLConnection", "java.net.URL", "openConnection"]
-why = "Android's updater: GitHub, over HTTPS, refused if it ends at another host."
+why = "Android's updater: GitHub, over HTTPS, refused before it asks any other host a redirect names."
 
 ["app/android/app/src/main/kotlin/com/passbundle/app/Push.kt"]
 uses = ["org.unifiedpush"]
@@ -166,6 +166,10 @@ why = "Tests: a stand-in for the server, on this computer."
 ["core/tests/bulk.rs"]
 uses = ["tiny_http"]
 why = "Tests: stand-ins for the server, on this computer."
+
+["core/tests/delete_account.rs"]
+uses = ["std::net::TcpListener"]
+why = "Tests of deleting an account offline: a port on this computer, loopback only, that nothing answers once let go. The stand-in for the server is support/stand_in.rs."
 
 ["core/tests/card_policy.rs"]
 uses = ["tiny_http"]
@@ -252,6 +256,10 @@ uses = ["HttpServer"]
 why = "Tests: a stand-in for the server, on this computer."
 
 ["app/test/browser_import_test.dart"]
+uses = ["HttpServer"]
+why = "Tests: a stand-in for the server, on this computer."
+
+["app/test/delete_account_test.dart"]
 uses = ["HttpServer"]
 why = "Tests: a stand-in for the server, on this computer."
 

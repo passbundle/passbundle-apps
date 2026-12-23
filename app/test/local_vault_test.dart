@@ -519,6 +519,7 @@ void main() {
         'Account settings',
         'Unlock with a PIN',
         'Plan',
+        'Delete account',
       ]) {
         expect(find.text(gone), findsNothing, reason: gone);
       }

@@ -157,7 +157,8 @@ class PassBundleAutofill : AutofillService() {
             "name" to name,
             "username" to (username ?: ""),
             "password" to password,
-            "uri" to (domain?.let { "https://$it" } ?: "androidapp://${fields.packageName}"),
+            // A page that came over HTTP is saved as that, so filling it there again asks nothing.
+            "uri" to (domain?.let { "${if (fields.webScheme == "http") "http" else "https"}://$it" } ?: "androidapp://${fields.packageName}"),
             // Where it was signed in, to find the login it updates.
             "package" to fields.packageName,
             "domain" to (domain ?: ""),

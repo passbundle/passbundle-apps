@@ -304,6 +304,40 @@ void main() {
   );
 
   testWidgets(
+    'a phone keeps nothing of an export its screens didn\'t wait for',
+    (tester) async {
+      openSample();
+      await unlockHere(tester);
+      // From here on, a phone's: the core writes it in the app's own folder.
+      final phone = PhoneStandIn(tester);
+      final folder = Directory('${phone.exports.path}/export');
+      await tester.tap(await menuEntry(tester, 'Export'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('export-master-password')),
+        samplePassword,
+      );
+      await tester.tap(find.byKey(const ValueKey('export-go')));
+      Future<void> passes(int milliseconds) => tester.runAsync(
+        () => Future<void>.delayed(Duration(milliseconds: milliseconds)),
+      );
+      final end = DateTime.now().add(const Duration(seconds: 20));
+      while (!folder.existsSync() && DateTime.now().isBefore(end)) {
+        await passes(1);
+        await tester.pump();
+      }
+      // The vault locks as it's written, say: the dialog is gone.
+      await tester.pumpWidget(const SizedBox());
+      for (var i = 0; i < 30; i++) {
+        await passes(100);
+        await tester.pump();
+      }
+      expect(phone.handedOn, isEmpty);
+      expect(folder.listSync(), isEmpty);
+    },
+  );
+
+  testWidgets(
     'a browser\'s export: its steps, what came in and what didn\'t before anything is saved, then saved encrypted',
     (tester) async {
       final standIn = await signIn(tester);

@@ -488,6 +488,8 @@ void main() {
             'HOME': home,
             'PASSBUNDLE_AGENT_TEST_HOME': home,
             'PASSBUNDLE_AGENT_TEST_AUTHENTICATOR': home,
+            // This test is the app: the agent answers only what's installed with it.
+            'PASSBUNDLE_AGENT_TEST_PEER': Platform.resolvedExecutable,
           },
         ),
       ))!;

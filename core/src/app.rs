@@ -37,6 +37,8 @@ use crate::vault::{Item, ItemDraft, Sync, Vault};
 
 mod activity;
 pub(crate) mod bulk;
+mod delete_account;
+pub use delete_account::NotDeleted;
 mod fill_plan;
 mod pin;
 mod recovery;
@@ -3468,18 +3470,25 @@ impl App {
     /// item's organization's event log, as upstream's apps note it
     /// (app/activity.rs): nothing for the person's own items.
     pub fn value_to_copy(&self, id: &str, what: &str) -> Result<zeroize::Zeroizing<String>> {
-        if let Some(vault) = self.vault.as_ref() {
-            if let Some(item) = vault.item(id) {
-                if item.is_secret(what) && !vault.grid(item).see_passwords {
-                    return Err(Error::Refused(
-                        "your organization hides this item's passwords from you",
-                    ));
-                }
-            }
+        if self.hides(id, what) {
+            return Err(Error::Refused(
+                "your organization hides this item's passwords from you",
+            ));
         }
         let value = self.value(id, what)?;
         self.note(id, crate::activity::Action::Copied(what));
         Ok(value)
+    }
+
+    /// Whether an item's value is one the person's shared folder hides from
+    /// them (`Item::is_secret`): it may fill where they don't see it, and is
+    /// never shown or copied.
+    pub fn hides(&self, id: &str, what: &str) -> bool {
+        self.vault.as_ref().is_some_and(|vault| {
+            vault
+                .item(id)
+                .is_some_and(|item| item.is_secret(what) && !vault.grid(item).see_passwords)
+        })
     }
 
     /// The value `copy` copies. On phones the app's native piece puts it on

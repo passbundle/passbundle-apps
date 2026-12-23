@@ -168,6 +168,9 @@ class _ExportDialogState extends State<ExportDialog> {
     final path = chosen;
     final secret = protected ? filePassword.text : '';
     final answer = await whileBusy(() => Core.export(format, path, secret));
+    // Locked meanwhile, or not written whole: nobody is here to keep it, so
+    // it doesn't stay in the phone's folder, which this empties.
+    if (isPhone && (!mounted || !answer.ok)) await Core.exportFolder();
     if (!mounted) return;
     if (!answer.ok) {
       setState(() {
@@ -271,6 +274,7 @@ class _ExportDialogState extends State<ExportDialog> {
               key: const ValueKey('file-password'),
               controller: filePassword,
               obscureText: true,
+              enableIMEPersonalizedLearning: false,
               enableSuggestions: false,
               autocorrect: false,
               decoration: const InputDecoration(labelText: 'File password'),
@@ -280,6 +284,7 @@ class _ExportDialogState extends State<ExportDialog> {
               key: const ValueKey('file-password-again'),
               controller: again,
               obscureText: true,
+              enableIMEPersonalizedLearning: false,
               enableSuggestions: false,
               autocorrect: false,
               decoration: InputDecoration(
@@ -299,6 +304,7 @@ class _ExportDialogState extends State<ExportDialog> {
             key: const ValueKey('export-master-password'),
             controller: master,
             obscureText: true,
+            enableIMEPersonalizedLearning: false,
             enableSuggestions: false,
             autocorrect: false,
             decoration: InputDecoration(
@@ -750,6 +756,7 @@ class _ImportDialogState extends State<ImportDialog> {
         key: const ValueKey('import-file-password'),
         controller: password,
         obscureText: true,
+        enableIMEPersonalizedLearning: false,
         autofocus: true,
         enableSuggestions: false,
         autocorrect: false,

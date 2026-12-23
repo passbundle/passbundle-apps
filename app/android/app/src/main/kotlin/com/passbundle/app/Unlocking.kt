@@ -35,6 +35,24 @@ object Unlocking {
             Kind.CARD, Kind.IDENTITY -> "That ${word(kind)} can't be filled now."
         }
 
+    /** What's said when a field would show a password the person's organization hides from them. */
+    const val HIDDEN_PASSWORD = "Your organization hides this password from you, and this field would show it, so it isn't filled."
+
+    /**
+     * Whether a login asks before it fills on a page: one the browser says
+     * came over plain HTTP, for a login saved for that site over HTTPS
+     * (Core.fillable's `https`), as the browser extension asks there.
+     */
+    fun asksUnsecured(webScheme: String?, savedForHttps: Boolean): Boolean =
+        savedForHttps && webScheme.equals("http", ignoreCase = true)
+
+    const val UNSECURED_TITLE = "This page isn't secure"
+
+    /** What's asked then, about the page's domain. */
+    fun unsecured(domain: String?): String =
+        "${domain ?: "This page"} opened over HTTP, so other people on the network could see or change what you send. " +
+            "This login was saved for a secure (HTTPS) page."
+
     private fun word(kind: Kind) =
         when (kind) {
             Kind.LOGIN, Kind.CODE -> "login"
