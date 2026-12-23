@@ -522,15 +522,12 @@ mod tests {
                 .expect_err(r["why"].as_str().unwrap());
             assert_eq!(at.name(), r["refusedAt"].as_str().unwrap(), "{}", r["why"]);
             // And what the asking side makes of it: a key that doesn't work.
-            // But the email in capitals: `open_approval` puts it in lower
-            // case, as every side does, so it opens; the approving side that
-            // didn't is what the vectors refuse.
-            let opened = open_approval(&key, context[0], context[1], wrapped);
-            if context[1] != email && normalize_email(context[1]) == email {
-                assert!(opened.is_ok(), "{}", r["why"]);
-            } else {
-                assert_eq!(opened, Err(BAD_KEY), "{}", r["why"]);
-            }
+            assert_eq!(
+                open_approval(&key, context[0], context[1], wrapped),
+                Err(BAD_KEY),
+                "{}",
+                r["why"]
+            );
         }
         // The old type 4 is the first of them.
         assert!(refused[0]["key"].as_str().unwrap().starts_with("4."));
