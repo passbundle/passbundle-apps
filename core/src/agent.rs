@@ -159,7 +159,7 @@ impl Agent {
 
     /// Starts the agent `command` runs, unless one listens at `address`
     /// already or this program started one there that's still on its way.
-    /// Until it listens, connecting to `address` waits for it (while it runs,
+    /// Until it listens, `connect_once_started` waits for it (while it runs,
     /// and `STARTING_FOR` at most) instead of finding no agent.
     pub fn start(address: &Path, mut command: Command) -> Result<Option<StartedAgent>> {
         if passbundle_ipc::connect(address).is_ok() || starting(address) {
@@ -180,6 +180,27 @@ impl Agent {
     /// Connects to the agent at `address`, which must be the program at
     /// `expected`, and sets up the encrypted channel for `user_id`.
     pub fn connect(address: &Path, expected: &Path, user_id: &str) -> Result<Agent> {
+        Agent::open(address, expected, user_id, |address| {
+            passbundle_ipc::connect(address).map_err(|_| Error::NoAgent)
+        })
+    }
+
+    /// `connect`, except that while an agent this program started
+    /// (`Agent::start`) is on its way, nothing at `address` yet means not
+    /// yet: it waits for the agent to listen, `STARTING_FOR` at most. It can
+    /// wait that long, so it's never called while holding the accounts
+    /// (ffi.rs).
+    pub fn connect_once_started(address: &Path, expected: &Path, user_id: &str) -> Result<Agent> {
+        Agent::open(address, expected, user_id, reach)
+    }
+
+    /// Reaches the agent at `address` with `reach`, and sets up the channel.
+    fn open(
+        address: &Path,
+        expected: &Path,
+        user_id: &str,
+        reach: fn(&Path) -> Result<ClientStream>,
+    ) -> Result<Agent> {
         let mut stream = reach(address)?;
         if !passbundle_ipc::reached(&stream, expected) {
             return Err(Error::Refused(

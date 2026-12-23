@@ -249,9 +249,11 @@ fn checking_the_agent_runs_while_it_starts_doesnt_stop_it_answering() {
 }
 
 /// The app starts the agent as it opens, when it isn't running, and asks it
-/// about Windows Hello right away, before it listens: that waits for the
-/// agent instead of finding none (which left the lock screen without
-/// Windows Hello). An agent that ends without listening isn't waited for.
+/// about Windows Hello right away, before it listens: asked without holding
+/// the accounts (`connect_once_started`), that waits for the agent instead
+/// of finding none, which left the lock screen without Windows Hello.
+/// Anything else doesn't wait, and an agent that ends without listening
+/// isn't waited for.
 #[test]
 fn asking_the_agent_the_app_just_started_waits_for_it_to_listen() {
     let Some(program) = test_build() else {
@@ -268,7 +270,12 @@ fn asking_the_agent_the_app_just_started_waits_for_it_to_listen() {
     assert!(Agent::start(&address, serving(&program, &home, true))
         .unwrap()
         .is_none());
-    let asked = Agent::connect(&address, &program, "ana-user-id").and_then(|mut ana| ana.status());
+    assert_eq!(
+        Agent::connect(&address, &program, "ana-user-id").err(),
+        Some(Error::NoAgent)
+    );
+    let asked = Agent::connect_once_started(&address, &program, "ana-user-id")
+        .and_then(|mut ana| ana.status());
     started.stop();
     assert_eq!(asked, Ok(Status::NotSetUp));
     let _ = std::fs::remove_dir_all(&home);
@@ -280,7 +287,7 @@ fn asking_the_agent_the_app_just_started_waits_for_it_to_listen() {
     let since = Instant::now();
     Agent::start(&address, ends).unwrap().expect("starts one");
     assert_eq!(
-        Agent::connect(&address, &program, "ana-user-id").err(),
+        Agent::connect_once_started(&address, &program, "ana-user-id").err(),
         Some(Error::NoAgent)
     );
     // Not for the most a start is waited for (10 seconds).
