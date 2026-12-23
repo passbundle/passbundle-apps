@@ -24,6 +24,8 @@ import 'device_sign_in.dart';
 import 'master_password.dart';
 import 'new_device.dart';
 import 'secret_copy.dart';
+import 'sign_up_recovery.dart';
+import 'sign_up_second_step.dart';
 import 'sso.dart';
 import 'theme.dart';
 import 'two_step.dart';
@@ -83,6 +85,7 @@ class SignInScreen extends StatefulWidget {
     this.server,
     this.email,
     required this.onSignedIn,
+    this.onSetup,
     this.onCancel,
     this.adding = false,
     this.creating = false,
@@ -92,6 +95,7 @@ class SignInScreen extends StatefulWidget {
   final String? server;
   final String? email;
   final VoidCallback onSignedIn;
+  final VoidCallback? onSetup;
 
   /// Back to the vault kept on this device, when there is one, or to the
   /// first screen ([backLabel]).
@@ -206,7 +210,7 @@ class _SignInScreenState extends State<SignInScreen> {
   /// The form for making an account goes once its server is known to take
   /// none: back to signing in, which says so. Inside setState.
   void leaveFormIfClosed() {
-    if (!creating || !closedHere) return;
+    if (!creating || working || !closedHere) return;
     leaveCreating();
     refused = null;
   }
@@ -248,6 +252,7 @@ class _SignInScreenState extends State<SignInScreen> {
 
   @override
   void dispose() {
+    if (creating) Core.signUpDrop();
     serverFocus.dispose();
     super.dispose();
   }
@@ -255,6 +260,26 @@ class _SignInScreenState extends State<SignInScreen> {
   late final email = TextEditingController(text: widget.email ?? '');
   final password = TextEditingController();
   String? error;
+  final recovery = GlobalKey<SignUpRecoveryState>();
+  final setup = GlobalKey<SignUpSecondStepState>();
+  Map<String, dynamic>? recoveryConfig;
+  bool? registeredStrict;
+  String? settingUp;
+
+  void openAfterSignIn() {
+    if (registeredStrict == null) {
+      widget.onSignedIn();
+      return;
+    }
+    setState(() {
+      working = false;
+      twoStep = null;
+      newDevice = null;
+      settingUp = Core.account;
+    });
+    widget.onSetup?.call();
+  }
+
   bool working = false;
   bool hidden = true;
 
@@ -417,7 +442,7 @@ class _SignInScreenState extends State<SignInScreen> {
         error = null;
       });
     } else if (answer.ok) {
-      widget.onSignedIn();
+      openAfterSignIn();
     } else if (answer.body['sso'] case final String identifier) {
       // The password checked out, and an organization requires its single
       // sign-on: that sign-in, with its identifier filled in.
@@ -461,7 +486,9 @@ class _SignInScreenState extends State<SignInScreen> {
   /// Back to signing in from making an account: the new master password's
   /// fields emptied, and the sign-in's master password hidden again, as a
   /// suggestion shown here left it. Inside setState.
-  void leaveCreating() {
+  void leaveCreating({bool drop = true}) {
+    if (drop) Core.signUpDrop();
+    recoveryConfig = null;
     creating = false;
     error = null;
     formErrors = const {};
@@ -508,14 +535,76 @@ class _SignInScreenState extends State<SignInScreen> {
       serverError = null;
       refused = null;
     });
-    final answer = await whileBusy(
-      () => Core.signUp(
+    final prepared = await whileBusy(
+      () => Core.signUpPrepare(
         signInTo,
         email.text.trim(),
         name.text.trim(),
         typed,
       ),
     );
+    if (!mounted || !creating) {
+      await Core.signUpDrop();
+      return;
+    }
+    if (!prepared.ok) {
+      registrationAnswer(prepared);
+      return;
+    }
+    final config = await Core.serverRecoveryConfig(signInTo);
+    if (!mounted || !creating || !config.ok) {
+      await Core.signUpDrop();
+      if (mounted && creating) registrationAnswer(config);
+      return;
+    }
+    setState(() {
+      working = false;
+      strength = null;
+      hidden = true;
+      recoveryConfig = config.body;
+    });
+  }
+
+  Future<void> leaveRecovery(bool cancel) async {
+    await Core.signUpDrop();
+    if (!mounted) return;
+    setState(() {
+      recoveryConfig = null;
+      if (cancel) leaveCreating(drop: false);
+    });
+  }
+
+  Future<void> finishAccount(bool strict) async {
+    setState(() => working = true);
+    final answer = await whileBusy(() => Core.signUpFinish(strict));
+    if (!answer.ok) await Core.signUpDrop();
+    if (!mounted) {
+      if (answer.body['account'] case final String account) {
+        await Core.twoStepSetupDone(account);
+      }
+      return;
+    }
+    setState(() {
+      working = false;
+      if (answer.ok) {
+        registeredStrict = strict;
+        creating = false;
+      } else {
+        recoveryConfig = null;
+      }
+    });
+    registrationAnswer(answer);
+    // A sheet was shown, and the server never took it (DESIGN.md in the meta
+    // repo, "Settled in the web build": a sheet shown and not saved says so).
+    if (mounted && !answer.ok && !strict && answer.body['accountMade'] != true) {
+      setState(() => error = [
+        if (error case final said? when said.isNotEmpty) said,
+        "Your account wasn't made, so the recovery code you wrote down won't work. You'll get a new one when you try again.",
+      ].join(' '));
+    }
+  }
+
+  void registrationAnswer(Answer answer) {
     if (!mounted || aboutTheServer(answer)) return;
     final why = answer.body['newAccounts'];
     if (!answer.ok && (why == 'closed' || why == 'address')) {
@@ -570,6 +659,13 @@ class _SignInScreenState extends State<SignInScreen> {
     });
   }
 
+  void abandonChallenge() {
+    registeredStrict = null;
+    recoveryConfig = null;
+    newDevice = null;
+    twoStep = null;
+  }
+
   /// Android's Back goes back a step: from two-step login, the new-device
   /// check, single sign-on, or making an account to signing in, and from
   /// adding an account to the one shown, before it leaves the app. Not while
@@ -582,11 +678,15 @@ class _SignInScreenState extends State<SignInScreen> {
         deviceRequest == null &&
         sso == null &&
         ssoUnlock == null &&
-        !creating &&
+        !creating && settingUp == null &&
         widget.onCancel == null,
     onPopInvokedWithResult: (popped, _) {
       if (popped || working) return;
-      if (deviceRequest != null) {
+      if (settingUp != null) {
+        setup.currentState?.skip();
+      } else if (recovery.currentState != null) {
+        recovery.currentState!.back();
+      } else if (deviceRequest != null) {
         // The request is given up, and its key with it.
         deviceSignInCalls.giveUp();
         backToPassword(null);
@@ -597,13 +697,13 @@ class _SignInScreenState extends State<SignInScreen> {
         setState(() => sso = null);
       } else if (newDevice != null) {
         setState(() {
-          newDevice = null;
+          abandonChallenge();
           error = null;
         });
       } else if (twoStep != null) {
         // The two-step screen stops a security key or Duo it was waiting on.
         setState(() {
-          twoStep = null;
+          abandonChallenge();
           error = null;
         });
       } else if (creating) {
@@ -616,6 +716,16 @@ class _SignInScreenState extends State<SignInScreen> {
   );
 
   Widget _screen(BuildContext context) {
+    if (settingUp case final account?) {
+      return SignUpSecondStep(key: setup, account: account, server: _sameServer(signInTo),
+        strict: registeredStrict!, email: recoveryConfig!['sendsEmail'] == true,
+        check: recoveryConfig!['newDeviceCheck'] == true, done: widget.onSignedIn);
+    }
+    if (creating && recoveryConfig != null) {
+      return SignUpRecovery(key: recovery, server: signInTo, email: email.text.trim(),
+        sendsEmail: recoveryConfig!['sendsEmail'] == true, leave: leaveRecovery,
+        finish: finishAccount);
+    }
     final asked = deviceRequest;
     if (asked != null) {
       return DeviceSignInScreen(
@@ -623,7 +733,7 @@ class _SignInScreenState extends State<SignInScreen> {
         key: ObjectKey(asked),
         server: deviceServer,
         answer: asked,
-        onSignedIn: widget.onSignedIn,
+        onSignedIn: openAfterSignIn,
         onTwoStep: (offer) => setState(() {
           deviceRequest = null;
           twoStep = offer;
@@ -636,7 +746,7 @@ class _SignInScreenState extends State<SignInScreen> {
         key: ValueKey(account),
         email: account,
         server: signInTo,
-        onSignedIn: widget.onSignedIn,
+        onSignedIn: openAfterSignIn,
         onStartOver: startOverAfterSso,
       );
     }
@@ -646,12 +756,12 @@ class _SignInScreenState extends State<SignInScreen> {
         // Each sign-in's check starts afresh.
         key: ObjectKey(held),
         answer: held,
-        onSignedIn: widget.onSignedIn,
+        onSignedIn: openAfterSignIn,
         onTwoStep: (offer) => setState(() {
           newDevice = null;
           twoStep = offer;
         }),
-        onStartOver: () => setState(() => newDevice = null),
+        onStartOver: () => setState(abandonChallenge),
       );
     }
     final step = twoStep;
@@ -660,7 +770,7 @@ class _SignInScreenState extends State<SignInScreen> {
         // Each sign-in's second step starts afresh.
         key: ObjectKey(step),
         offer: step,
-        onSignedIn: widget.onSignedIn,
+        onSignedIn: openAfterSignIn,
         onNewDevice: (held) => setState(() {
           twoStep = null;
           newDevice = held;
@@ -669,7 +779,7 @@ class _SignInScreenState extends State<SignInScreen> {
           twoStep = null;
           ssoUnlock = answer['email'] as String? ?? email.text.trim();
         }),
-        onStartOver: () => setState(() => twoStep = null),
+        onStartOver: () => setState(abandonChallenge),
       );
     }
     if (sso case final chosen?) {

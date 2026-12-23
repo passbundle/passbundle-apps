@@ -238,6 +238,14 @@ fn a_refused_registration_waits_for_another_password() {
         assert_eq!(app.signing_key_check()["outcome"], "nothing");
         app.lock();
         app.unlock(password).unwrap();
+        // Without the unlock's sync (offline), nothing is asked, and the
+        // core isn't held while a server doesn't answer.
+        state.lock().unwrap().sent.clear();
+        assert_eq!(app.signing_key_check()["outcome"], "nothing");
+        assert!(state.lock().unwrap().sent.is_empty());
+        app.lock();
+        app.unlock(password).unwrap();
+        app.sync().unwrap();
         assert_eq!(app.signing_key_check()["outcome"], "registered");
     });
 }
@@ -537,8 +545,10 @@ fn signup_code_strict_retry_and_authenticator() {
             "Choose what happens if you forget your master password first."
         );
         let prepared = accounts.prepared_signup().unwrap();
-        let first = prepared.make_code().unwrap();
-        let second = prepared.make_code().unwrap();
+        let first = prepared.sheet_words().unwrap();
+        assert!(first == prepared.sheet_words().unwrap());
+        prepared.forget_code();
+        let second = prepared.sheet_words().unwrap();
         assert!(*first != *second);
         let body = prepared.account.finish_body("token");
         let proof = body["keykeeperRecoveryCodeProofHash"].as_str().unwrap();
@@ -581,6 +591,12 @@ fn signup_code_strict_retry_and_authenticator() {
         assert!(accounts.prepared_signup().is_err());
         let app = accounts.active_app().unwrap();
         assert!(app.vault().unwrap().user_key() == &user);
+        assert!(app.store.read("two-step-skipped").is_none());
+        app.two_step_skipped().unwrap();
+        assert_eq!(
+            app.store.read("two-step-skipped"),
+            Some(super::Date::today().iso())
+        );
         assert_eq!(app.signing_key_check()["outcome"], "registered");
         let start = app.authenticator_start().unwrap();
         assert!(

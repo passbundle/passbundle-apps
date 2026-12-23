@@ -74,6 +74,37 @@ import UserNotifications
           return
         }
         result(Platform.copy(account: arguments?["account"] as? String ?? "", id: id, what: what))
+      case "sheetDate":
+        result(DateFormatter.localizedString(from: Date(), dateStyle: .medium, timeStyle: .none))
+      case "openAuthenticator":
+        guard let text = (call.arguments as? [String: Any])?["url"] as? String,
+          let url = URL(string: text), url.scheme == "otpauth", url.host == "totp"
+        else { result(false); return }
+        UIApplication.shared.open(url) { result($0) }
+      case "printSheet":
+        guard UIPrintInteractionController.isPrintingAvailable,
+          let pdf = (call.arguments as? [String: Any])?["pdf"] as? FlutterStandardTypedData,
+          UIPrintInteractionController.canPrint(pdf.data)
+        else { result(false); return }
+        let printer = UIPrintInteractionController.shared
+        let info = UIPrintInfo(dictionary: nil)
+        info.jobName = "PassBundle recovery code"
+        printer.printInfo = info
+        printer.printingItem = pdf.data
+        let finish: (UIPrintInteractionController, Bool, Error?) -> Void = { controller, completed, error in
+          controller.printingItem = nil
+          if error != nil { result(false) } else if completed { result(true) } else { result(nil) }
+        }
+        let shown: Bool
+        if UIDevice.current.userInterfaceIdiom == .pad,
+          let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+            .flatMap(\.windows).first(where: \.isKeyWindow) {
+          shown = printer.present(from: CGRect(x: window.bounds.midX, y: window.bounds.midY,
+            width: 1, height: 1), in: window, animated: true, completionHandler: finish)
+        } else {
+          shown = printer.present(animated: true, completionHandler: finish)
+        }
+        if !shown { printer.printingItem = nil; result(false) }
       // A login's website, in the browser: only http and https.
       case "openUrl":
         guard let text = (call.arguments as? [String: Any])?["url"] as? String, let url = URL(string: text),

@@ -32,7 +32,7 @@ pub const KDF: Kdf = Kdf::Argon2id {
 /// sign-up, a step of its own"): Strict, sent as `keykeeperStrict` with no
 /// code; or a recovery code, of which only its proof's hash and its wrap of
 /// the user key go with the account ("The recovery code (D47.1)", "Making
-/// it"). The words themselves are handed to the sheet and never kept here.
+/// it"). The words are never part of the registration body.
 pub(crate) enum Choice {
     Strict,
     Code { proof_hash: String, wrap: String },
@@ -51,6 +51,7 @@ pub struct PreparedAccount {
     pub account: NewAccount,
     pub unchecked: bool,
     raw: Zeroizing<Vec<u8>>,
+    sheet: Option<Zeroizing<String>>,
 }
 
 /// Whether a new master password is in Have I Been Pwned's list
@@ -70,7 +71,7 @@ pub fn leaked_check(password: &str) -> Result<bool> {
 
 impl PreparedAccount {
     /// The server checked, the rules and the leaked passwords' check, then
-    /// the new keys, as `pb_sign_up` made them.
+    /// the new keys.
     pub fn prepare(
         server: String,
         email: &str,
@@ -97,7 +98,16 @@ impl PreparedAccount {
             account,
             unchecked,
             raw: key.to_bytes(),
+            sheet: None,
         })
+    }
+
+    /// Back can revisit the same sheet until Strict or leaving sign-up.
+    pub fn sheet_words(&mut self) -> Result<Zeroizing<String>> {
+        if let Some(words) = &self.sheet {
+            return Ok(words.clone());
+        }
+        self.make_code()
     }
 
     /// A new recovery code for this account's user key, which replaces any
@@ -109,12 +119,14 @@ impl PreparedAccount {
             proof_hash: made.proof_hash,
             wrap: made.wrap,
         });
+        self.sheet = Some(made.code.clone());
         Ok(made.code)
     }
 
     /// Strict was picked, or the person went back past the step: the code
     /// made is forgotten, and nothing of it is sent.
     pub fn forget_code(&mut self) {
+        self.sheet = None;
         self.account.choice = None;
     }
 
@@ -122,6 +134,7 @@ impl PreparedAccount {
     /// made for it. Neither is refused here.
     pub fn choose(&mut self, strict: bool) -> Result<()> {
         if strict {
+            self.forget_code();
             self.account.choice = Some(Choice::Strict);
         } else if !matches!(self.account.choice, Some(Choice::Code { .. })) {
             return Err(Error::Recovery(

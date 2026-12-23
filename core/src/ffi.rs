@@ -1435,46 +1435,6 @@ pub unsafe extern "C" fn pb_sign_in(
     })
 }
 
-/// Makes an account on the server, then signs in to it (docs/core.md,
-/// "Making an account"): the same answer as `pb_sign_in`. `name` may be
-/// empty. A master password the rules refuse, or one in a list of leaked
-/// passwords, is refused before the account goes to the server, with `field`
-/// "password" (password_rules.rs, pwned_passwords.rs).
-///
-/// # Safety
-/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
-#[no_mangle]
-pub unsafe extern "C" fn pb_sign_up(
-    server: *const c_char,
-    email: *const c_char,
-    name: *const c_char,
-    password: *const c_char,
-) -> *mut c_char {
-    let (server, email, name) = (text(server), text(email), text(name));
-    let password = Zeroizing::new(text(password));
-    let name = Some(name).filter(|t| !t.trim().is_empty());
-    out(waiting(|| {
-        let prepared = match crate::signup::PreparedAccount::prepare(
-            server,
-            &email,
-            name.as_deref(),
-            password,
-        ) {
-            Ok(p) => p,
-            Err(e) => return failed(e),
-        };
-        accounts_value(|a| {
-            let result = a.register(
-                &prepared.server,
-                &prepared.account,
-                &prepared.password,
-                prepared.unchecked,
-            );
-            signed_in(a, result)
-        })
-    }))
-}
-
 // Personal account recovery (DESIGN.md, "Getting back into a personal account").
 fn recovery_result(result: crate::Result<Value>) -> Value {
     match result {
@@ -1547,13 +1507,13 @@ pub unsafe extern "C" fn pb_sign_up_prepare(
     }))
 }
 
-/// Replaces the prepared sheet. Answers {ok, words} in order.
+/// Makes or revisits the prepared sheet. Answers {ok, words} in order.
 ///
 /// # Safety
 /// No pointers are required.
 #[no_mangle]
 pub extern "C" fn pb_sign_up_recovery_code() -> *mut c_char {
-    with_accounts(|a| sheet_words(a.prepared_signup().and_then(|p| p.make_code())))
+    with_accounts(|a| sheet_words(a.prepared_signup().and_then(|p| p.sheet_words())))
 }
 
 /// Discards just the prepared sheet. Answers {ok}.
@@ -1570,14 +1530,18 @@ pub extern "C" fn pb_sign_up_forget_code() -> *mut c_char {
     })
 }
 
-/// Registers the chosen code or Strict. Answers as pb_sign_up.
+/// Registers the chosen code or Strict. Answers as pb_sign_in.
 ///
 /// # Safety
 /// No pointers are required.
 #[no_mangle]
 pub extern "C" fn pb_sign_up_finish(strict: bool) -> *mut c_char {
     with_accounts_waiting(|a| {
-        let result = a.finish_signup(strict);
+        // As on the original form, identify the server's own refusal.
+        let result = a.finish_signup(strict).map_err(|e| match e {
+            Error::Recovery(message) => Error::Server(message),
+            other => other,
+        });
         signed_in(a, result)
     })
 }
@@ -1966,6 +1930,44 @@ pub unsafe extern "C" fn pb_two_step_checkup_key_answer(
     }))
 }
 
+/// Records the date of Skip on this device. Answers {ok}.
+///
+/// # Safety
+/// The pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_two_step_skipped(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_app_waiting(&account, |app| done(app.two_step_skipped()))
+}
+
+/// Checks the displayed sheet against registration and the signed-in vault.
+///
+/// # Safety
+/// All pointers are null or NUL-terminated UTF-8 strings valid for the call.
+#[cfg(feature = "test-hooks")]
+#[no_mangle]
+pub unsafe extern "C" fn pb_test_signup_sheet(
+    account: *const c_char,
+    words: *const c_char,
+    proof: *const c_char,
+    wrap: *const c_char,
+) -> *mut c_char {
+    use crate::recovery_code::{open_wrap, proof_hash, read, secrets};
+    let account = text(account);
+    let words = Zeroizing::new(text(words));
+    let proof = text(proof);
+    let wrap = text(wrap);
+    with_app(&account, |app| {
+        let matches = read(&words)
+            .ok()
+            .and_then(|code| secrets(&Zeroizing::new(code)).ok())
+            .filter(|s| proof_hash(&s.proof) == proof)
+            .and_then(|s| open_wrap(&wrap, &s.wrap_key).ok())
+            .is_some_and(|key| app.vault().is_some_and(|v| v.user_key() == &key));
+        json!({"ok":matches})
+    })
+}
+
 /// Leaves post-sign-up setup and wipes its credentials. Answers {ok}.
 ///
 /// # Safety
@@ -2049,7 +2051,7 @@ pub unsafe extern "C" fn pb_change_master_password(
 /// (D47.3)"), for the account with this email and name (either may be
 /// empty): `{ok}`, or `{ok: false, error, why}` with the first problem's
 /// words and its name. Every rule but the leaked passwords' one, which
-/// making the account asks (`pb_sign_up`). Nothing is kept or sent.
+/// making the account asks (`pb_sign_up_prepare`). Nothing is kept or sent.
 ///
 /// # Safety
 /// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.

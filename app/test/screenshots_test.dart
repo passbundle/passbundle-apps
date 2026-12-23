@@ -354,15 +354,18 @@ void main() {
       openEmpty();
       final email =
           'history-${DateTime.now().microsecondsSinceEpoch}@example.test';
-      final made = await tester.runAsync(
-        () => Core.signUp(
+      final prepared = await tester.runAsync(
+        () => Core.signUpPrepare(
           server,
           email,
           '',
           'correct horse battery staple 9',
         ),
       );
+      expect(prepared!.ok, isTrue, reason: prepared.error);
+      final made = await tester.runAsync(() => Core.signUpFinish(true));
       expect(made!.ok, isTrue, reason: made.error);
+      await tester.runAsync(() => Core.twoStepSetupDone(Core.account));
       // Not now to the nudge about two-step login, as the website's other
       // screenshots say for their people, so it isn't in the pictures.
       final notNow = await tester.runAsync(Core.dismissTwoStepNudge);

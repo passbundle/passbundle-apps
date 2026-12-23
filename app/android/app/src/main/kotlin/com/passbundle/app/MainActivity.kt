@@ -6,6 +6,13 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.Build
 import android.os.Bundle
+import android.os.CancellationSignal
+import android.os.ParcelFileDescriptor
+import android.print.PageRange
+import android.print.PrintAttributes
+import android.print.PrintDocumentAdapter
+import android.print.PrintDocumentInfo
+import android.print.PrintManager
 import android.view.WindowManager
 import com.passbundle.app.update.Updater
 import io.flutter.embedding.android.FlutterActivity
@@ -193,6 +200,37 @@ class MainActivity : FlutterActivity() {
                         Picker.forget(this)
                         result.success(null)
                     }
+                    "sheetDate" -> result.success(java.text.DateFormat.getDateInstance().format(java.util.Date()))
+                    "openAuthenticator" -> {
+                        val uri = call.argument<String>("url")?.let { android.net.Uri.parse(it) }
+                        result.success(uri?.scheme == "otpauth" && uri.host == "totp" && try {
+                            startActivity(Intent(Intent.ACTION_VIEW, uri))
+                            true
+                        } catch (_: android.content.ActivityNotFoundException) {
+                            false
+                        } catch (_: SecurityException) {
+                            false
+                        })
+                    }
+                    "printSheet" -> {
+                        val pdf = call.argument<ByteArray>("pdf")
+                        val manager = getSystemService(PrintManager::class.java)
+                        if (pdf == null || manager == null) {
+                            result.success(false)
+                        } else {
+                            val paper = if (call.argument<Int>("width") == 2550) {
+                                PrintAttributes.MediaSize.NA_LETTER
+                            } else PrintAttributes.MediaSize.ISO_A4
+                            try {
+                                val attributes = PrintAttributes.Builder().setMediaSize(paper).build()
+                                val job = manager.print("PassBundle recovery code", RecoveryPrint(pdf), attributes)
+                                result.success(job != null)
+                            } catch (_: RuntimeException) {
+                                pdf.fill(0)
+                                result.success(false)
+                            }
+                        }
+                    }
                     // A login's website, in the browser: only http and https.
                     "openUrl" -> {
                         val uri = call.argument<String>("url")?.let { android.net.Uri.parse(it) }
@@ -321,5 +359,41 @@ class MainActivity : FlutterActivity() {
         Links.listener = null
         if (SecurityKeys.activity === this) SecurityKeys.activity = null
         super.cleanUpFlutterEngine(flutterEngine)
+    }
+}
+
+private class RecoveryPrint(private val pdf: ByteArray) : PrintDocumentAdapter() {
+    override fun onLayout(
+        oldAttributes: PrintAttributes?, newAttributes: PrintAttributes,
+        cancellationSignal: CancellationSignal, callback: LayoutResultCallback, extras: Bundle?,
+    ) {
+        if (cancellationSignal.isCanceled) {
+            callback.onLayoutCancelled()
+        } else {
+            val info = PrintDocumentInfo.Builder("PassBundle recovery code.pdf")
+                .setContentType(PrintDocumentInfo.CONTENT_TYPE_DOCUMENT).setPageCount(1).build()
+            callback.onLayoutFinished(info, oldAttributes != newAttributes)
+        }
+    }
+
+    override fun onWrite(
+        pages: Array<out PageRange>, destination: ParcelFileDescriptor,
+        cancellationSignal: CancellationSignal, callback: WriteResultCallback,
+    ) {
+        Thread {
+            try {
+                ParcelFileDescriptor.AutoCloseOutputStream(destination).use { out ->
+                    if (!cancellationSignal.isCanceled) out.write(pdf)
+                }
+                if (cancellationSignal.isCanceled) callback.onWriteCancelled()
+                else callback.onWriteFinished(arrayOf(PageRange.ALL_PAGES))
+            } catch (_: java.io.IOException) {
+                callback.onWriteFailed("PassBundle couldn't print the sheet.")
+            }
+        }.start()
+    }
+
+    override fun onFinish() {
+        pdf.fill(0)
     }
 }

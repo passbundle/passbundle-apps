@@ -457,7 +457,12 @@ class Core {
   late final _changeMasterPassword = _lib.lookupFunction<_Str3, _Str3>(
     'pb_change_master_password',
   );
-  late final _signUp = _lib.lookupFunction<_Str4, _Str4>('pb_sign_up');
+  late final _twoStepSkipped = _lib.lookupFunction<_Str1, _Str1>(
+    'pb_two_step_skipped',
+  );
+  late final _testSignupSheet = _lib.lookupFunction<_Str4, _Str4>(
+    'pb_test_signup_sheet',
+  );
   late final _finish = _lib.lookupFunction<_FinishNative, _Finish>(
     'pb_finish_sign_in',
   );
@@ -1188,7 +1193,7 @@ class Core {
   /// Whether [password] can be the master password of the account with
   /// [email] and [name] (either may be empty), by the rules
   /// (core/src/password_rules.rs): null, or the first problem's words.
-  /// Every rule but the leaked passwords' one, which [signUp] asks. Nothing
+  /// Every rule but the leaked passwords' one, which [signUpPrepare] asks. Nothing
   /// is kept or sent.
   String? masterPasswordProblem(String email, String name, String password) {
     final answer = Answer(
@@ -1260,24 +1265,14 @@ class Core {
     return answer;
   }
 
-  /// Makes an account on the server, then signs in to it (docs/core.md,
-  /// "Making an account"). [name] may be empty.
-  static Future<Answer> signUp(
-    String server,
-    String email,
-    String name,
-    String password,
-  ) => _signedIn(
-    _background(
-      (c, _) => c._with([
-        server,
-        email,
-        name,
-        whole(password),
-      ], (p) => c._answer(c._signUp(p[0], p[1], p[2], p[3]))),
-    ),
-  );
+  @visibleForTesting
+  bool testSignupSheet(String words, String proof, String wrap) =>
+      _with([account, words, proof, wrap], (p) =>
+          _answer(_testSignupSheet(p[0], p[1], p[2], p[3]))['ok'] == true);
 
+  static Future<Answer> twoStepSkipped(String account) => _background(
+    (c, _) => c._with([account], (p) => c._answer(c._twoStepSkipped(p[0]))),
+  );
 
   /// Checks the server and password and makes the keys in memory. Answers {ok}.
   static Future<Answer> signUpPrepare(String server, String email, String name, String password) =>
@@ -1288,7 +1283,7 @@ class Core {
       ),
     );
 
-  /// Replaces the prepared sheet. Answers {ok, words} in order.
+  /// Makes or revisits the prepared sheet. Answers {ok, words} in order.
   static Future<Answer> signUpRecoveryCode() =>
     _background(
       (c, _) => c._answer(c._signUpRecoveryCode()),
@@ -1300,7 +1295,7 @@ class Core {
       (c, _) => c._answer(c._signUpForgetCode()),
     );
 
-  /// Registers the chosen code or Strict. Answers as pb_sign_up.
+  /// Registers the chosen code or Strict. Answers as pb_sign_in.
   static Future<Answer> signUpFinish(bool strict) =>
     _signedIn(_background(
       (c, _) => c._answer(c._signUpFinish(strict)),

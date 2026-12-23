@@ -604,20 +604,26 @@ class _MakeVaultScreenState extends State<MakeVaultScreen> {
 @visibleForTesting
 String? debugSheetPath;
 
-/// Saves the sheet (choice 5) where the person chooses, with the pickers
-/// Export uses: the computer's own save dialog, or a phone's picker, handed
-/// a copy from the app's own folder that's deleted after. The app writes
-/// nothing on it. What to say, or null when nothing was saved.
-Future<String?> saveSheet() async {
-  const name = 'PassBundle sheet.pdf';
+/// Saves the blank local vault sheet or the supplied recovery PDF using
+/// Export's pickers. Delete the phone's hand-off copy even on failure.
+/// What to say, or null when nothing was saved.
+Future<String?> saveSheet({Uint8List? recovery}) async {
+  final name = recovery == null
+      ? 'PassBundle sheet.pdf'
+      : 'PassBundle recovery code.pdf';
   try {
-    final bytes = (await rootBundle.load(sheetAsset)).buffer.asUint8List();
+    final bytes = recovery ?? (await rootBundle.load(sheetAsset)).buffer.asUint8List();
     if (isPhone) {
       final folder = await Core.exportFolder();
       if (folder == null) return null;
       final path = '$folder/$name';
-      await File(path).writeAsBytes(bytes, flush: true);
-      return await Core.handOnFile(path, name) ? 'Saved the sheet.' : null;
+      final copy = File(path);
+      try {
+        await copy.writeAsBytes(bytes, flush: true);
+        return await Core.handOnFile(path, name) ? 'Saved the sheet.' : null;
+      } finally {
+        if (await copy.exists()) await copy.delete();
+      }
     }
     final path =
         debugSheetPath ?? await Core.chooseSaveLocation(name, sheet: true);

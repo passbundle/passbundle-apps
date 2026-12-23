@@ -330,6 +330,7 @@ fn every_call_on(on: &On, walked: &mut Walked) {
             "pb_two_step_checkup_key_answer",
             pb_two_step_checkup_key_answer(id, none.as_ptr(), false),
         );
+        put("pb_two_step_skipped", pb_two_step_skipped(id));
         put("pb_two_step_setup_done", pb_two_step_setup_done(id));
         put("pb_authenticator_start", pb_authenticator_start(id));
         put(
@@ -541,7 +542,7 @@ const NOT_ABOUT_A_VAULT: [(&str, &str); 74] = [
     ("pb_server_recovery_config", "checking a server"),
     ("pb_recovery_after_cancel", "wording after cancellation"),
     ("pb_qr", "encoding text"),
-    ("pb_sign_up", "making an account"),
+    ("pb_test_signup_sheet", "a test hook"),
     ("pb_finish_sign_in", "signing in: two-step login"),
     ("pb_sign_in_with_device", "signing in with another device"),
     ("pb_device_sign_in_status", "signing in with another device"),
@@ -1662,6 +1663,7 @@ fn every_call_on_a_local_vault_sends_nothing_and_each_refusal_says_so() {
         ("pb_two_step_checkup_answer", ACCOUNT),
         ("pb_two_step_checkup_key_request", ACCOUNT),
         ("pb_two_step_checkup_key_answer", ACCOUNT),
+        ("pb_two_step_skipped", ACCOUNT),
         ("pb_two_step_setup_done", ACCOUNT),
         ("pb_authenticator_start", ACCOUNT),
         ("pb_authenticator_finish", ACCOUNT),

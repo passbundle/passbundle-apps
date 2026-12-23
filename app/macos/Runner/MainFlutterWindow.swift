@@ -1,5 +1,6 @@
 import AuthenticationServices
 import Cocoa
+import PDFKit
 import FlutterMacOS
 
 class MainFlutterWindow: NSWindow {
@@ -386,6 +387,22 @@ class MainFlutterWindow: NSWindow {
     let arguments = call.arguments as? [String: Any]
     let updater = self.updater
     switch call.method {
+    case "sheetDate":
+      result(DateFormatter.localizedString(from: Date(), dateStyle: .medium, timeStyle: .none))
+    case "openAuthenticator":
+      guard let text = arguments?["url"] as? String, let url = URL(string: text),
+        url.scheme == "otpauth", url.host == "totp"
+      else { result(false); return }
+      result(NSWorkspace.shared.open(url))
+    case "printSheet":
+      guard let pdf = arguments?["pdf"] as? FlutterStandardTypedData,
+        let document = PDFDocument(data: pdf.data),
+        let operation = document.printOperation(for: NSPrintInfo.shared,
+          scalingMode: PDFPrintScalingMode(rawValue: 1)!, autoRotate: true)
+      else { result(false); return }
+      operation.jobTitle = "PassBundle recovery code"
+      operation.runModal(for: self, delegate: nil, didRun: nil, contextInfo: nil)
+      result(true)
     // A login's website, in the browser: only http and https.
     case "openUrl":
       guard let text = arguments?["url"] as? String, let url = URL(string: text),

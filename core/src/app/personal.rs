@@ -246,8 +246,12 @@ impl App {
         }
         let server = self.server.as_ref().ok_or(Error::SignedOut)?;
         let session = self.session.as_mut().ok_or(Error::SignedOut)?;
-        if session.access_token.is_empty() {
-            server.refresh(session)?;
+        // The check follows the unlock's sync, which got a fresh session:
+        // without one (offline, or the server didn't answer), nothing is
+        // asked now, and never while the core is held for the screens. The
+        // next unlock with the master password tries again.
+        if session.access_token.is_empty() || session.expires_at <= crate::server::now() + 60 {
+            return Ok(SigningCall::Nothing);
         }
         let pending = Arc::new(Mutex::new(Some(Registration { key, hash, id })));
         self.personal.registering = Some(Arc::downgrade(&pending));
@@ -488,6 +492,11 @@ impl App {
         self.personal.key_request = None;
         let token = Zeroizing::new(pending.token(answer)?);
         self.two_step_checkup_answer(super::two_step::SECURITY_KEY, &token)
+    }
+
+    /// The week-after-skipping reminder belongs to this device and account.
+    pub fn two_step_skipped(&self) -> Result<()> {
+        self.store.write("two-step-skipped", &Date::today().iso())
     }
 
     pub fn two_step_setup_done(&mut self) {

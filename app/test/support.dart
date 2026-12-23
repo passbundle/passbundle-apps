@@ -5,6 +5,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/material.dart' show LinearProgressIndicator;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -642,5 +643,25 @@ class AndroidStandIn {
     opened.add('passkeys');
     if (yes) passkeysOn = true;
     return true;
+  }
+}
+
+/// Continue through sign-up in tests of the server's registration answer.
+Future<void> chooseStrict(WidgetTester tester) async {
+  await pumpUntil(tester, find.text('Strict: no way back'),
+      timeout: const Duration(seconds: 60));
+  for (final label in [
+    'Strict: no way back',
+    'I understand nobody can get me back in',
+    'Turn on Strict',
+  ]) {
+    final target = find.text(label);
+    await tester.ensureVisible(target);
+    await tester.pumpAndSettle();
+    await tester.tap(target);
+    await tester.pump();
+    if (label == 'Strict: no way back') {
+      await pumpUntilGone(tester, find.byType(LinearProgressIndicator));
+    }
   }
 }

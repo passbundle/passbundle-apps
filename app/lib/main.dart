@@ -127,6 +127,23 @@ class _PassBundleAppState extends State<PassBundleApp> {
   /// Adding another account: the sign-in screen, and back to the one shown.
   bool adding = false;
 
+  // Opening the authenticator or the browser hides this app. On resume
+  // keep setup on screen while its account is still unlocked, including
+  // when a different account locks in the meantime.
+  String? setupScreen;
+
+  void beginSetup() {
+    setupScreen = screen;
+    accounts = core.accounts();
+    watch();
+  }
+
+  void enterVault() {
+    setupScreen = null;
+    adding = false;
+    refresh(withPassword: true);
+  }
+
   /// On a first start (local_vault.dart): "Sign in" or "Create account"
   /// picked on the first screen, and which; the sign-in screen opens then.
   bool started = false;
@@ -251,6 +268,14 @@ class _PassBundleAppState extends State<PassBundleApp> {
     final before = signedIn;
     setState(() {
       accounts = core.accounts();
+      if (setupScreen != null) {
+        final stillOpen = (accounts['accounts'] as List).cast<Map>().any(
+          (a) => a['id'] == Core.account && a['state'] == 'unlocked',
+        );
+        if (stillOpen) return;
+        setupScreen = null;
+        adding = false;
+      }
       // The one the core shows, unless another is being added.
       if (!adding) Core.account = accounts['active'] as String? ?? '';
       state = core.state();
@@ -437,7 +462,7 @@ class _PassBundleAppState extends State<PassBundleApp> {
   /// The person used the app: the core hears it at most once a second.
   void used() {
     final now = DateTime.now();
-    if (state['state'] != 'unlocked' ||
+    if ((state['state'] != 'unlocked' && setupScreen == null) ||
         now.difference(lastUsed) < const Duration(seconds: 1)) {
       return;
     }
@@ -500,10 +525,8 @@ class _PassBundleAppState extends State<PassBundleApp> {
     } else if (adding) {
       home = SignInScreen(
         adding: true,
-        onSignedIn: () {
-          adding = false;
-          refresh(withPassword: true);
-        },
+        onSetup: beginSetup,
+        onSignedIn: enterVault,
         onCancel: cancelSigningIn,
       );
     } else if (firstScreen && !started && !signingInAgain) {
@@ -520,7 +543,8 @@ class _PassBundleAppState extends State<PassBundleApp> {
         email: email,
         creating: fromFirst && startCreating,
         backLabel: fromFirst ? 'Back' : null,
-        onSignedIn: () => refresh(withPassword: true),
+        onSetup: beginSetup,
+        onSignedIn: enterVault,
         onCancel: signingInAgain
             ? cancelSigningIn
             : fromFirst
@@ -614,11 +638,11 @@ class _PassBundleAppState extends State<PassBundleApp> {
     // whatever was open over the one shown, as locking does.
     // Making a vault keeps its page while the vault it made shows behind
     // it (the core shows a vault as it's made), and restoring one its own.
-    screen = makingVault
+    screen = setupScreen ?? (makingVault
         ? 'making'
         : restoring
         ? 'restoring'
-        : '${adding ? 'adding' : Core.account} ${state['state']}';
+        : '${adding ? 'adding' : Core.account} ${state['state']}');
     final shown = pages.putIfAbsent(screen, WindowPages.new);
     if (screen != startScreen) start = null;
     return Listener(
