@@ -150,10 +150,12 @@ pub fn fingerprint(public_key: &[u8]) -> String {
 }
 
 /// A pin as an administrator set it, if it is one: 43 base64url characters,
-/// as the install command carries it, with spaces around them trimmed.
-/// Anything else is none, and with none nothing is sent.
+/// as the install command carries it, with spaces around them trimmed, and
+/// only spaces (U+0020), as the web clients and Go read it: a tab, a line
+/// break or any other white space around it makes it none. Anything else is
+/// none, and with none nothing is sent.
 pub fn pin(value: Option<&str>) -> Option<String> {
-    let value = value?.trim();
+    let value = value?.trim_matches(' ');
     (value.len() == 43
         && value
             .bytes()
