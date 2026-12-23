@@ -48,16 +48,32 @@ fn main() -> ExitCode {
 /// Starts serving the extension (and the app) on the agent's socket, on its
 /// own thread; the app's expiration reminders go to `reminders`.
 fn start_serving(reminders: Arc<Reminders>) -> Result<std::thread::JoinHandle<()>, ExitCode> {
+    slow_start_for_tests();
     let listener = ipc::Listener::bind(&ipc::address()).map_err(|e| {
         eprintln!("can't listen for the extension: {e}");
         ExitCode::FAILURE
     })?;
     let server = Server::new(biometrics::platform(), reminders);
     Ok(std::thread::spawn(move || {
+        slow_start_for_tests();
         if let Err(e) = server.serve(listener) {
             eprintln!("stopped serving the extension: {e}");
         }
     }))
+}
+
+/// Test builds only: PASSBUNDLE_AGENT_TEST_SLOW_START (milliseconds) waits
+/// that long before the socket is there, and again before the first
+/// connection is taken, as a computer busy signing in can, so the core's
+/// tests (core/tests/agent.rs) reach the agent at both moments every time.
+fn slow_start_for_tests() {
+    #[cfg(feature = "test-authenticator")]
+    if let Some(ms) = std::env::var("PASSBUNDLE_AGENT_TEST_SLOW_START")
+        .ok()
+        .and_then(|ms| ms.parse().ok())
+    {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
 }
 
 #[cfg(any(windows, target_os = "macos"))]
