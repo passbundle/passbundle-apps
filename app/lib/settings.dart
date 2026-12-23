@@ -48,6 +48,7 @@ import 'unlock_offer.dart';
 import 'updates.dart';
 import 'widgets.dart';
 import 'window_chrome.dart';
+import 'delete_account.dart';
 
 /// What Settings says under the account about the organizations that see
 /// what the person does with their items in the apps (meta DESIGN.md,
@@ -714,6 +715,9 @@ class _SettingsListState extends State<SettingsList> {
                   ),
                   onTap: signOut,
                 ),
+              // Deleting it, on its server, with its master password
+              // (delete_account.dart).
+              DeleteAccountRow(email: email, server: widget.server),
             ],
           ),
         if (unlockGroup)
@@ -970,6 +974,11 @@ class _SettingsListState extends State<SettingsList> {
               if (named ?? (widget.local ? menu.entry(menu.shown) : null)
                   case final entry?)
                 AccountLabelEditor(key: ValueKey(entry.id), entry: entry),
+              // Deleting the account these settings are for, which the
+              // footer names where there are others (delete_account.dart).
+              // A local vault has its own "Delete this vault".
+              if (!widget.local && email != null)
+                DeleteAccountRow(email: email, server: widget.server),
             ],
           ),
         ],

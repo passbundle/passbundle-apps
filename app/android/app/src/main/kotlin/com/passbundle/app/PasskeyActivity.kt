@@ -538,9 +538,12 @@ class PasskeyActivity : Activity() {
      * A dialog that asks for something, made hard to trick: touches through
      * anything drawn over it don't count, overlays are hidden (Android 12 and
      * later), and its first button waits a moment, so a tap meant for the
-     * other app doesn't land on it.
+     * other app doesn't land on it. And it's out of screenshots and
+     * recordings, as FillActivity's are.
      */
     private fun guard(dialog: AlertDialog) {
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) window.setHideOverlayWindows(true)
         dialog.setOnShowListener {
             dialog.window?.decorView?.filterTouchesWhenObscured = true
@@ -643,7 +646,7 @@ class PasskeyActivity : Activity() {
         val password =
             EditText(this).apply {
                 inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-                imeOptions = EditorInfo.IME_ACTION_GO
+                imeOptions = EditorInfo.IME_ACTION_GO or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
                 hint = "Master password"
             }
         fun check() {

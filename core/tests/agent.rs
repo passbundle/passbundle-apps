@@ -1,8 +1,9 @@
 //! The core against a real desktop agent, built with its stand-in for Windows
 //! Hello (agent: `cargo build --features test-authenticator`), over a real
 //! socket: turning unlock on, unlocking, another account, cancelling, turning
-//! it off, and a program pretending to be the agent. Set PB_TEST_AGENT to that
-//! build's `passbundle-agent`; without it, these tests say so and pass.
+//! it off, a program pretending to be the agent, and the agent hanging up on
+//! a program that isn't installed with it. Set PB_TEST_AGENT to that build's
+//! `passbundle-agent`; without it, these tests say so and pass.
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -21,7 +22,14 @@ struct TestAgent {
 }
 
 impl TestAgent {
+    /// One that answers this test program, as it answers the app.
     fn start() -> Option<TestAgent> {
+        Self::answering(true)
+    }
+
+    /// One that answers this test program only if `us`: otherwise only what's
+    /// installed with it, which this isn't.
+    fn answering(us: bool) -> Option<TestAgent> {
         let Some(program) = std::env::var_os("PB_TEST_AGENT").map(PathBuf::from) else {
             eprintln!("PB_TEST_AGENT isn't set; skipping the agent tests.");
             return None;
@@ -34,15 +42,21 @@ impl TestAgent {
         };
         let home = base.join(format!("pb-core-agent-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&home).unwrap();
-        let child = Command::new(&program)
+        let mut command = Command::new(&program);
+        command
             .arg("--serve")
             .env("HOME", &home)
             .env("USERPROFILE", &home)
             .env("LOCALAPPDATA", &home)
             .env("PASSBUNDLE_AGENT_TEST_HOME", &home)
-            .env("PASSBUNDLE_AGENT_TEST_AUTHENTICATOR", &home)
-            .spawn()
-            .expect("the agent starts");
+            .env("PASSBUNDLE_AGENT_TEST_AUTHENTICATOR", &home);
+        if us {
+            command.env(
+                "PASSBUNDLE_AGENT_TEST_PEER",
+                std::env::current_exe().unwrap(),
+            );
+        }
+        let child = command.spawn().expect("the agent starts");
         let address = passbundle_ipc::address_for(
             home.as_os_str(),
             passbundle_core::brand::NAME,
@@ -176,6 +190,22 @@ fn tells_the_agent_how_many_items_expire_and_zeros_clear_them() {
     );
     assert_eq!(ben.reminders(Counts::default()).unwrap(), None);
     // Nobody was asked for Windows Hello or Touch ID.
+    assert_eq!(agent.prompts(), "");
+}
+
+#[test]
+fn the_agent_hangs_up_on_a_program_not_installed_with_it() {
+    let Some(agent) = TestAgent::answering(false) else {
+        return;
+    };
+    // This test program is the agent's, and reaches it, but isn't beside it.
+    let refused = Agent::connect(&agent.address, &agent.program, "ana-user-id").err();
+    // It hangs up before reading anything: as the app sees it, the agent
+    // stopped, or never answered.
+    assert!(
+        matches!(refused, Some(Error::NoAgent | Error::AgentStopped)),
+        "{refused:?}"
+    );
     assert_eq!(agent.prompts(), "");
 }
 

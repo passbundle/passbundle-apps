@@ -1522,6 +1522,21 @@ impl Server {
         Self::checked(status, body).map(|_| ())
     }
 
+    /// Deletes the account and everything that's its own, as upstream's
+    /// apps ask it, with the master password's hash typed for it, which the
+    /// server checks (the meta repo's DESIGN.md, "Deleting an account (R6,
+    /// decided)"). While the person is an organization's only owner the
+    /// server keeps it, and says so in its words (app/delete_account.rs).
+    pub fn delete_account(&self, session: &mut Session, master_password_hash: &str) -> Result<()> {
+        self.call(
+            session,
+            "DELETE",
+            "/api/accounts",
+            Some(json!({ "masterPasswordHash": master_password_hash })),
+        )
+        .map(|_| ())
+    }
+
     /// Calls the API with the session, refreshing it first when it's about to expire.
     fn call(
         &self,

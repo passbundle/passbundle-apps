@@ -19,6 +19,13 @@
 //! account's (`with_app`), never falling through to `App::nobody`. Its life
 //! has calls of its own (`pb_local_*`), which take its master password as
 //! bytes and a length, never as text, and so do its backups' (piece 5).
+//!
+//! A panic never crosses into Dart or Swift: each call catches it and
+//! answers `STOPPED` (`caught` and the helpers around it). One that got
+//! past them would stop the app at the function's edge, as Rust does for
+//! `extern "C"` since 1.81, and never unwind into code that can't.
+//! tests/bridge.rs checks each function here for both this and its null
+//! pointers.
 
 use std::ffi::{c_char, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -72,6 +79,46 @@ fn out(value: Value) -> *mut c_char {
 /// trying again usually works.
 const STOPPED: &str =
     "Something went wrong inside PassBundle. Try again; if it keeps happening, quit PassBundle and open it again.";
+
+/// Runs a call that needs no accounts, turning a panic into an error.
+fn caught(call: impl FnOnce() -> Value) -> *mut c_char {
+    out(catch_unwind(AssertUnwindSafe(call))
+        .unwrap_or_else(|_| json!({ "ok": false, "error": STOPPED })))
+}
+
+/// Hands bytes over to Swift, which frees them with `pb_free_secret`: null
+/// if there are none, if the call panicked, or if there's nowhere to say how
+/// many. `len` gets how many.
+///
+/// # Safety
+/// `len` is null or points to writable memory, for the call.
+#[cfg(any(target_os = "ios", target_os = "macos"))]
+unsafe fn hand_over<T: AsRef<[u8]> + zeroize::Zeroize>(
+    len: *mut usize,
+    call: impl FnOnce() -> Option<Zeroizing<T>>,
+) -> *mut u8 {
+    if len.is_null() {
+        return std::ptr::null_mut();
+    }
+    let Some(value) = catch_unwind(AssertUnwindSafe(call)).ok().flatten() else {
+        return std::ptr::null_mut();
+    };
+    let bytes: Box<[u8]> = (*value).as_ref().into();
+    *len = bytes.len();
+    Box::into_raw(bytes).cast()
+}
+
+/// What Swift does with a key it opened: "" if it worked, else the words to
+/// show.
+#[cfg(any(target_os = "ios", target_os = "macos"))]
+fn words(call: impl FnOnce() -> Result<(), String>) -> *mut c_char {
+    let why = match catch_unwind(AssertUnwindSafe(call)) {
+        Ok(Ok(())) => String::new(),
+        Ok(Err(why)) => why,
+        Err(_) => STOPPED.to_owned(),
+    };
+    CString::new(why).unwrap_or_default().into_raw()
+}
 
 /// Runs a call on the accounts, turning a panic into an error instead of
 /// unwinding into Dart.
@@ -339,9 +386,9 @@ fn local_done(result: Result<(), LocalError>) -> Value {
     }
 }
 
-/// A password given as bytes and a length, wiped when it's dropped: never
-/// cut at a zero byte or changed where it isn't UTF-8 (`text` would do
-/// both). Null, or a length of 0, is nothing.
+/// A password (or a key) given as bytes and a length, wiped when it's
+/// dropped: never cut at a zero byte or changed where it isn't UTF-8 (`text`
+/// would do both). Null, or a length of 0, is nothing.
 ///
 /// # Safety
 /// `bytes` is null, or points to `len` readable bytes, for the call.
@@ -944,10 +991,12 @@ pub extern "C" fn pb_cancel_sign_in() -> *mut c_char {
 }
 
 /// Talks to the agent whose home folder is `home` and whose program is
-/// `program`, instead of the one installed next to the app: for tests.
+/// `program`, instead of the one installed next to the app: for tests (the
+/// test-hooks feature). No other build has it.
 ///
 /// # Safety
 /// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[cfg(feature = "test-hooks")]
 #[no_mangle]
 pub unsafe extern "C" fn pb_use_agent_home(
     home: *const c_char,
@@ -1019,7 +1068,7 @@ fn biometric_status_here(said: crate::Result<Status>) -> &'static str {
 /// (its tray, and Windows Hello). `started` says whether it started one.
 #[no_mangle]
 pub extern "C" fn pb_start_agent() -> *mut c_char {
-    out(match crate::agent::Agent::start_installed() {
+    caught(|| match crate::agent::Agent::start_installed() {
         Ok(started) => json!({ "ok": true, "started": started }),
         Err(e) => failed(e),
     })
@@ -1312,11 +1361,13 @@ pub extern "C" fn pb_version() -> *mut c_char {
 /// PassBundle's server takes no new ones.
 #[no_mangle]
 pub extern "C" fn pb_servers() -> *mut c_char {
-    out(json!({
-        "ours": crate::brand::SERVER,
-        "managed": crate::managed::server(),
-        "contactPage": crate::brand::CONTACT_PAGE,
-    }))
+    caught(|| {
+        json!({
+            "ours": crate::brand::SERVER,
+            "managed": crate::managed::server(),
+            "contactPage": crate::brand::CONTACT_PAGE,
+        })
+    })
 }
 
 /// An account's state: signed out, locked, or unlocked, with the server and
@@ -1920,14 +1971,13 @@ pub unsafe extern "C" fn pb_sso_unlock(password: *const c_char) -> *mut c_char {
 #[no_mangle]
 pub unsafe extern "C" fn pb_hand_over_link(link: *const c_char) -> *mut c_char {
     let link = text(link);
-    let left = crate::two_step::hand_over(&Store::default_dir(), &link);
-    out(json!({ "ok": left }))
+    caught(|| json!({ "ok": crate::two_step::hand_over(&Store::default_dir(), &link) }))
 }
 
 /// The link a second copy of the app left (`pb_hand_over_link`), once, or null.
 #[no_mangle]
 pub extern "C" fn pb_handed_over_link() -> *mut c_char {
-    out(json!(crate::two_step::handed_over(&Store::default_dir())))
+    caught(|| json!(crate::two_step::handed_over(&Store::default_dir())))
 }
 
 /// # Safety
@@ -2120,8 +2170,10 @@ pub unsafe extern "C" fn pb_password_strength(
         .chain(hints.iter().map(String::as_str))
         .filter(|w| w.chars().count() >= 3)
         .collect();
-    let score = crate::health::strength(&password, &words);
-    out(json!({ "score": score, "word": crate::health::word(score) }))
+    caught(|| {
+        let score = crate::health::strength(&password, &words);
+        json!({ "score": score, "word": crate::health::word(score) })
+    })
 }
 
 /// Saves the generator's settings to the server now, or takes its newer ones
@@ -2209,6 +2261,14 @@ pub(crate) fn value_for_fill(account: &str, id: &str, what: &str) -> Option<Zero
     on_phone(account, |app| app.value(id, what).ok())
 }
 
+/// Whether an item's value is one its organization hides from the person
+/// (`App::hides`), for Android's autofill, which knows whether a field would
+/// show it. True for an account that's locked or busy.
+#[cfg(target_os = "android")]
+pub(crate) fn hides_value(account: &str, id: &str, what: &str) -> bool {
+    on_phone(account, |app| Some(app.hides(id, what))).unwrap_or(true)
+}
+
 /// An item's value for the iOS app's Swift to put on the pasteboard
 /// ("username", "password", "totp", "notes", or "field:<index>"; or, with
 /// no id, "typed": what the person selected in a secret field, taken once),
@@ -2227,12 +2287,8 @@ pub unsafe extern "C" fn pb_secret(
     what: *const c_char,
     len: *mut usize,
 ) -> *mut u8 {
-    let Some(value) = value_for_copy(&text(account), &text(id), &text(what)) else {
-        return std::ptr::null_mut();
-    };
-    let bytes: Box<[u8]> = value.as_bytes().into();
-    *len = bytes.len();
-    Box::into_raw(bytes).cast()
+    let (account, id, what) = (text(account), text(id), text(what));
+    hand_over(len, || value_for_copy(&account, &id, &what))
 }
 
 /// Wipes and frees what `pb_secret` or `pb_user_key` returned.
@@ -2264,12 +2320,8 @@ pub unsafe extern "C" fn pb_free_secret(bytes: *mut u8, len: usize) {
 #[cfg(any(target_os = "ios", target_os = "macos"))]
 #[no_mangle]
 pub unsafe extern "C" fn pb_user_key(account: *const c_char, len: *mut usize) -> *mut u8 {
-    let Some(key) = user_key_for_biometric(&text(account)) else {
-        return std::ptr::null_mut();
-    };
-    let bytes: Box<[u8]> = key.as_slice().into();
-    *len = bytes.len();
-    Box::into_raw(bytes).cast()
+    let account = text(account);
+    hand_over(len, || user_key_for_biometric(&account))
 }
 
 /// Opens an account's kept vault with the user key Swift opened after Face
@@ -2279,8 +2331,8 @@ pub unsafe extern "C" fn pb_user_key(account: *const c_char, len: *mut usize) ->
 /// is out of date, and is turned off. Free the answer with `pb_free`.
 ///
 /// # Safety
-/// `account` is a NUL-terminated UTF-8 string, and `key` points to `len`
-/// readable bytes, for the call.
+/// `account` is a NUL-terminated UTF-8 string, and `key` is null or points
+/// to `len` readable bytes, for the call.
 #[cfg(any(target_os = "ios", target_os = "macos"))]
 #[no_mangle]
 pub unsafe extern "C" fn pb_unlock_with_key(
@@ -2288,12 +2340,8 @@ pub unsafe extern "C" fn pb_unlock_with_key(
     key: *const u8,
     len: usize,
 ) -> *mut c_char {
-    let key = Zeroizing::new(std::slice::from_raw_parts(key, len).to_vec());
-    let why = match unlock_with_key_for_biometric(&text(account), &key) {
-        Ok(()) => String::new(),
-        Err(why) => why,
-    };
-    CString::new(why).unwrap_or_default().into_raw()
+    let (account, key) = (text(account), password_bytes(key, len));
+    words(|| unlock_with_key_for_biometric(&account, &key))
 }
 
 /// The user key Swift opened after Face ID or Touch ID, as for
@@ -2302,8 +2350,8 @@ pub unsafe extern "C" fn pb_unlock_with_key(
 /// vault's, else the words to show. Free the answer with `pb_free`.
 ///
 /// # Safety
-/// `account` is a NUL-terminated UTF-8 string, and `key` points to `len`
-/// readable bytes, for the call.
+/// `account` is a NUL-terminated UTF-8 string, and `key` is null or points
+/// to `len` readable bytes, for the call.
 #[cfg(any(target_os = "ios", target_os = "macos"))]
 #[no_mangle]
 pub unsafe extern "C" fn pb_confirm_approval_with_key(
@@ -2311,12 +2359,8 @@ pub unsafe extern "C" fn pb_confirm_approval_with_key(
     key: *const u8,
     len: usize,
 ) -> *mut c_char {
-    let key = Zeroizing::new(std::slice::from_raw_parts(key, len).to_vec());
-    let why = match confirm_approval_with_key_for_biometric(&text(account), &key) {
-        Ok(()) => String::new(),
-        Err(why) => why,
-    };
-    CString::new(why).unwrap_or_default().into_raw()
+    let (account, key) = (text(account), password_bytes(key, len));
+    words(|| confirm_approval_with_key_for_biometric(&account, &key))
 }
 
 /// What Swift does when the core turns an account's biometric unlock off
@@ -2371,15 +2415,19 @@ pub unsafe extern "C" fn pb_autofill_open(dir: *const c_char) -> *mut c_char {
 #[cfg(target_os = "ios")]
 #[no_mangle]
 pub extern "C" fn pb_autofill_close() -> *mut c_char {
-    let mut guard = APP.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(accounts) = guard.as_mut() {
-        let ids: Vec<String> = accounts.summaries().into_iter().map(|a| a.id).collect();
-        for id in ids {
-            accounts.lock(&id);
+    let app = || APP.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let locked = caught(|| {
+        if let Some(accounts) = app().as_mut() {
+            let ids: Vec<String> = accounts.summaries().into_iter().map(|a| a.id).collect();
+            for id in ids {
+                accounts.lock(&id);
+            }
         }
-    }
-    *guard = None;
-    out(json!({ "ok": true }))
+        json!({ "ok": true })
+    });
+    // Let go whatever happened above.
+    *app() = None;
+    locked
 }
 
 /// The logins for a website, for iOS's AutoFill extension, as `fillable`
@@ -2391,7 +2439,7 @@ pub extern "C" fn pb_autofill_close() -> *mut c_char {
 #[cfg(target_os = "ios")]
 #[no_mangle]
 pub unsafe extern "C" fn pb_fillable(domain: *const c_char) -> *mut c_char {
-    out(fillable("", &text(domain)))
+    caught(|| fillable("", &text(domain)))
 }
 
 /// A login's value for iOS's AutoFill extension to fill ("username" or
@@ -2411,12 +2459,8 @@ pub unsafe extern "C" fn pb_fill_secret(
     what: *const c_char,
     len: *mut usize,
 ) -> *mut u8 {
-    let Some(value) = value_for_fill(&text(account), &text(id), &text(what)) else {
-        return std::ptr::null_mut();
-    };
-    let bytes: Box<[u8]> = value.as_bytes().into();
-    *len = bytes.len();
-    Box::into_raw(bytes).cast()
+    let (account, id, what) = (text(account), text(id), text(what));
+    hand_over(len, || value_for_fill(&account, &id, &what))
 }
 
 /// What iOS may suggest above the keyboard, for the app to give iOS after
@@ -2552,6 +2596,7 @@ pub(crate) fn fillable(package: &str, domain: &str) -> Value {
                     "username": i.username,
                     "reprompt": i.kept.reprompt != 0,
                     "totp": has_code(account, i),
+                    "https": crate::matching::saved_for_https(i, &target),
                 })
             })
             .collect();
@@ -2935,6 +2980,62 @@ pub unsafe extern "C" fn pb_sign_out(account: *const c_char) -> *mut c_char {
         accounts.sign_out(&account);
         opened(accounts)
     })
+}
+
+/// Deletes an account on its server, and everything that's its own (every
+/// item, attachment, and Send), with its master password typed for it
+/// (DESIGN.md in the meta repo, "Deleting an account (R6, decided)";
+/// app/delete_account.rs), then signs this device out of it and removes
+/// everything of it kept here (`Accounts::delete_account`). Once it's gone,
+/// answers as `pb_sign_out`. Otherwise nothing changed, and the words to
+/// show come with what the screens need to say more: `onlyOwner` (and
+/// `owns`, the organizations the person owns, by name) while they're an
+/// organization's only owner, `noMasterPassword` for an account without
+/// one, each with `webVault`, the web vault's address; and `offline` and
+/// `signedOut`, as every call's. A local vault is refused: "Delete this
+/// vault" is its own (`pb_local_delete`).
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_delete_account(
+    account: *const c_char,
+    password: *const c_char,
+) -> *mut c_char {
+    let account = text(account);
+    let password = Zeroizing::new(text(password));
+    with_accounts_waiting(|accounts| {
+        if accounts.is_local(&account) {
+            return NotLocal::Account.refused();
+        }
+        match accounts.delete_account(&account, &password) {
+            Ok(()) => opened(accounts),
+            Err(why) => not_deleted(why),
+        }
+    })
+}
+
+/// Why an account wasn't deleted (`pb_delete_account`), for the screens.
+fn not_deleted(why: crate::app::NotDeleted) -> Value {
+    use crate::app::NotDeleted;
+    let mut answer = match &why {
+        NotDeleted::Error(e) => failed(e.clone()),
+        _ => json!({ "ok": false, "offline": false, "signedOut": false }),
+    };
+    answer["error"] = json!(why.to_string());
+    match why {
+        NotDeleted::OnlyOwner { owns, web_vault } => {
+            answer["onlyOwner"] = json!(true);
+            answer["owns"] = json!(owns);
+            answer["webVault"] = json!(web_vault);
+        }
+        NotDeleted::NoMasterPassword { web_vault } => {
+            answer["noMasterPassword"] = json!(true);
+            answer["webVault"] = json!(web_vault);
+        }
+        NotDeleted::Error(_) | NotDeleted::ChangedElsewhere => {}
+    }
+    answer
 }
 
 /// Where items live, as the web vault's menu has it (places.rs): the
@@ -4522,7 +4623,7 @@ pub unsafe extern "C" fn pb_attach_file(
 ) -> *mut c_char {
     let account = text(account);
     let (id, path, name) = (text(id), text(path), text(name));
-    out(attach_file(&account, &id, &path, &name))
+    caught(|| attach_file(&account, &id, &path, &name))
 }
 
 /// What `pb_attach_file` does. A local vault's attachments are piece 12's:
@@ -4681,7 +4782,7 @@ pub(crate) fn write_attachment_to(account: &str, id: &str, attachment_id: &str, 
 /// `rp_id` is null or a NUL-terminated UTF-8 string, valid for the call.
 #[no_mangle]
 pub unsafe extern "C" fn pb_passkeys(rp_id: *const c_char) -> *mut c_char {
-    out(passkeys(&text(rp_id)))
+    caught(|| passkeys(&text(rp_id)))
 }
 
 /// The unlocked accounts, the one the screens show first, as `{id, label}`:
@@ -4916,7 +5017,7 @@ impl PasskeyRequest {
 /// `request` is null or a NUL-terminated UTF-8 string, valid for the call.
 #[no_mangle]
 pub unsafe extern "C" fn pb_passkey_logins(request: *const c_char) -> *mut c_char {
-    out(passkey_logins(&text(request)))
+    caught(|| passkey_logins(&text(request)))
 }
 
 /// `pb_passkey_logins`, for Android's JNI too.
@@ -5239,7 +5340,7 @@ pub(crate) fn waiting_sign_ins(account: &str) -> Value {
 /// `account` is null or a NUL-terminated UTF-8 string, valid for the call.
 #[no_mangle]
 pub unsafe extern "C" fn pb_push_settings(account: *const c_char) -> *mut c_char {
-    out(push_settings(&text(account)))
+    caught(|| push_settings(&text(account)))
 }
 
 /// `push_register`.
@@ -5253,12 +5354,14 @@ pub unsafe extern "C" fn pb_push_register(
     public_key: *const c_char,
     auth: *const c_char,
 ) -> *mut c_char {
-    out(push_register(
-        &text(account),
-        &text(endpoint),
-        &text(public_key),
-        &text(auth),
-    ))
+    caught(|| {
+        push_register(
+            &text(account),
+            &text(endpoint),
+            &text(public_key),
+            &text(auth),
+        )
+    })
 }
 
 /// `push_unregister`.
@@ -5267,7 +5370,7 @@ pub unsafe extern "C" fn pb_push_register(
 /// `account` is null or a NUL-terminated UTF-8 string, valid for the call.
 #[no_mangle]
 pub unsafe extern "C" fn pb_push_unregister(account: *const c_char) -> *mut c_char {
-    out(push_unregister(&text(account)))
+    caught(|| push_unregister(&text(account)))
 }
 
 /// `waiting_sign_ins`.
@@ -5276,7 +5379,7 @@ pub unsafe extern "C" fn pb_push_unregister(account: *const c_char) -> *mut c_ch
 /// `account` is null or a NUL-terminated UTF-8 string, valid for the call.
 #[no_mangle]
 pub unsafe extern "C" fn pb_waiting_sign_ins(account: *const c_char) -> *mut c_char {
-    out(waiting_sign_ins(&text(account)))
+    caught(|| waiting_sign_ins(&text(account)))
 }
 
 fn sign_in_requests(requests: &[crate::device_approval::SignInRequest]) -> Vec<Value> {
@@ -6171,7 +6274,7 @@ pub extern "C" fn pb_update_install() -> *mut c_char {
 #[cfg(not(phone))]
 #[no_mangle]
 pub extern "C" fn pb_update_progress() -> *mut c_char {
-    out(crate::updates::progress())
+    caught(crate::updates::progress)
 }
 
 /// Turns the daily check on or off.
@@ -6518,20 +6621,22 @@ pub extern "C" fn pb_test_browsers_read() -> *mut c_char {
 /// nothing else (`pb_state` says its own words). Read again at each call.
 #[no_mangle]
 pub extern "C" fn pb_local_allowed() -> *mut c_char {
-    let here = crate::managed::local_vaults();
-    let mut answer = json!({
-        "ok": true,
-        "allowed": here == crate::managed::LocalVaults::Allowed,
-        "why": here.why(),
-    });
-    if here != crate::managed::LocalVaults::Allowed {
-        answer["words"] = json!(LocalError::Off {
-            why: here,
-            existing: false
+    caught(|| {
+        let here = crate::managed::local_vaults();
+        let mut answer = json!({
+            "ok": true,
+            "allowed": here == crate::managed::LocalVaults::Allowed,
+            "why": here.why(),
+        });
+        if here != crate::managed::LocalVaults::Allowed {
+            answer["words"] = json!(LocalError::Off {
+                why: here,
+                existing: false
+            }
+            .to_string());
         }
-        .to_string());
-    }
-    out(answer)
+        answer
+    })
 }
 
 /// The iPhone's app delegate hands the core the MDM's managed app
@@ -6690,7 +6795,7 @@ pub unsafe extern "C" fn pb_local_check_password(
 ) -> *mut c_char {
     let password = password_bytes(password, len);
     let again = password_bytes(again, again_len);
-    out(match LocalVault::check_new_password(&password, &again) {
+    caught(|| match LocalVault::check_new_password(&password, &again) {
         Ok(()) => json!({ "ok": true }),
         Err((why, field)) => {
             let mut answer = local_failed(why);
@@ -6705,8 +6810,7 @@ pub unsafe extern "C" fn pb_local_check_password(
 /// password}`. Nothing is kept.
 #[no_mangle]
 pub extern "C" fn pb_local_suggest() -> *mut c_char {
-    let suggested = crate::local::suggest();
-    out(json!({ "ok": true, "password": suggested.as_str() }))
+    caught(|| json!({ "ok": true, "password": crate::local::suggest().as_str() }))
 }
 
 /// Deletes a local vault without its master password, for someone who has

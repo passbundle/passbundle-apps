@@ -150,6 +150,13 @@ object Core {
      */
     @JvmStatic external fun copyValue(account: String, id: String, what: String): ByteArray?
 
+    /**
+     * Whether an organization hides one of an item's values from the person
+     * (its password, "password"): then it's filled only where it stays
+     * hidden. True too when the core can't say (locked, or busy).
+     */
+    @JvmStatic external fun hidesValue(account: String, id: String, what: String): Boolean
+
     /** An unlocked account's user key, to seal for its biometric unlock; zero it after use. Null while locked. */
     @JvmStatic external fun userKey(account: String): ByteArray?
 
@@ -198,7 +205,8 @@ object Core {
      * The logins for an app or a page, as JSON, from every unlocked
      * account: names and usernames only, each with its `account` and
      * whether it has a one-time code to fill (`totp`: false for a key whose
-     * code needs Premium, core/src/codes.rs); or `locked`, with the
+     * code needs Premium, core/src/codes.rs) and whether it was saved for
+     * the page over HTTPS (`https`); or `locked`, with the
      * `account` to unlock and its `accountLabel` when there's more than
      * one; or `signedOut` (Responses.kt).
      */
