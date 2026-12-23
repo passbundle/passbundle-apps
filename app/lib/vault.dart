@@ -367,6 +367,7 @@ class VaultScreenState extends State<VaultScreen> {
         final account = Core.account;
         unawaited(() async {
           await sync();
+          unawaited(Core.signingKeyCheck(account));
           await Core.recoveryAtUnlock(account);
           if (!mounted) return;
           await checkMasterPasswordAtUnlock(

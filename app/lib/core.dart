@@ -37,6 +37,10 @@ typedef _Str5 = Pointer<Utf8> Function(
   Pointer<Utf8>,
   Pointer<Utf8>,
 );
+typedef _WaitsNative = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, Int32, Int32);
+typedef _Waits = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, int, int);
+typedef _CheckupNative = Pointer<Utf8> Function(Pointer<Utf8>, Uint8, Pointer<Utf8>);
+typedef _Checkup = Pointer<Utf8> Function(Pointer<Utf8>, int, Pointer<Utf8>);
 typedef _FlagNative = Pointer<Utf8> Function(Bool);
 typedef _Flag = Pointer<Utf8> Function(bool);
 typedef _FinishNative = Pointer<Utf8> Function(Uint8, Pointer<Utf8>, Bool);
@@ -350,6 +354,108 @@ class Core {
   );
   late final _testPwnedPasswords = _lib.lookupFunction<_Str1, _Str1>(
     'pb_test_pwned_passwords',
+  );
+  late final _signUpPrepare = _lib.lookupFunction<_Str4, _Str4>(
+    'pb_sign_up_prepare',
+  );
+  late final _signUpRecoveryCode = _lib.lookupFunction<_Str0, _Str0>(
+    'pb_sign_up_recovery_code',
+  );
+  late final _signUpForgetCode = _lib.lookupFunction<_Str0, _Str0>(
+    'pb_sign_up_forget_code',
+  );
+  late final _signUpFinish = _lib.lookupFunction<_FlagNative, _Flag>(
+    'pb_sign_up_finish',
+  );
+  late final _signUpDrop = _lib.lookupFunction<_Str0, _Str0>(
+    'pb_sign_up_drop',
+  );
+  late final _serverRecoveryConfig = _lib.lookupFunction<_Str1, _Str1>(
+    'pb_server_recovery_config',
+  );
+  late final _signingKeyCheck = _lib.lookupFunction<_Str1, _Str1>(
+    'pb_signing_key_check',
+  );
+  late final _recoveryFlags = _lib.lookupFunction<_Str1, _Str1>(
+    'pb_recovery_flags',
+  );
+  late final _recoveredNotice = _lib.lookupFunction<_Str1, _Str1>(
+    'pb_recovered_notice',
+  );
+  late final _recoveredNoticeSeen = _lib.lookupFunction<_Str2, _Str2>(
+    'pb_recovered_notice_seen',
+  );
+  late final _recoveredNotMe = _lib.lookupFunction<_Str2, _Str2>(
+    'pb_recovered_not_me',
+  );
+  late final _recoverySettings = _lib.lookupFunction<_Str1, _Str1>(
+    'pb_recovery_settings',
+  );
+  late final _recoverySetWaits = _lib.lookupFunction<_WaitsNative, _Waits>(
+    'pb_recovery_set_waits',
+  );
+  late final _recoveryNewCode = _lib.lookupFunction<_Str2, _Str2>(
+    'pb_recovery_new_code',
+  );
+  late final _recoveryNewCodeSave = _lib.lookupFunction<_Str1, _Str1>(
+    'pb_recovery_new_code_save',
+  );
+  late final _recoveryNewCodeDrop = _lib.lookupFunction<_Str1, _Str1>(
+    'pb_recovery_new_code_drop',
+  );
+  late final _recoveryCodeOff = _lib.lookupFunction<_Str2, _Str2>(
+    'pb_recovery_code_off',
+  );
+  late final _recoveryStrictOn = _lib.lookupFunction<_Str2, _Str2>(
+    'pb_recovery_strict_on',
+  );
+  late final _recoveryStrictOff = _lib.lookupFunction<_Str2FlagNative, _Str2Flag>(
+    'pb_recovery_strict_off',
+  );
+  late final _recoveryWaiting = _lib.lookupFunction<_Str1, _Str1>(
+    'pb_recovery_waiting',
+  );
+  late final _recoveryCancel = _lib.lookupFunction<_Str2, _Str2>(
+    'pb_recovery_cancel',
+  );
+  late final _recoveryAfterCancel = _lib.lookupFunction<_Str2FlagNative, _Str2Flag>(
+    'pb_recovery_after_cancel',
+  );
+  late final _signIns = _lib.lookupFunction<_Str1, _Str1>(
+    'pb_sign_ins',
+  );
+  late final _signOutDevice = _lib.lookupFunction<_Str2, _Str2>(
+    'pb_sign_out_device',
+  );
+  late final _twoStepCheckup = _lib.lookupFunction<_Str1, _Str1>(
+    'pb_two_step_checkup',
+  );
+  late final _twoStepCheckupNotNow = _lib.lookupFunction<_Str1, _Str1>(
+    'pb_two_step_checkup_not_now',
+  );
+  late final _twoStepCheckupAnswer = _lib.lookupFunction<_CheckupNative, _Checkup>(
+    'pb_two_step_checkup_answer',
+  );
+  late final _twoStepCheckupKeyRequest = _lib.lookupFunction<_Str1, _Str1>(
+    'pb_two_step_checkup_key_request',
+  );
+  late final _twoStepCheckupKeyAnswer = _lib.lookupFunction<_Str2FlagNative, _Str2Flag>(
+    'pb_two_step_checkup_key_answer',
+  );
+  late final _twoStepSetupDone = _lib.lookupFunction<_Str1, _Str1>(
+    'pb_two_step_setup_done',
+  );
+  late final _authenticatorStart = _lib.lookupFunction<_Str1, _Str1>(
+    'pb_authenticator_start',
+  );
+  late final _authenticatorFinish = _lib.lookupFunction<_Str3, _Str3>(
+    'pb_authenticator_finish',
+  );
+  late final _qr = _lib.lookupFunction<_Str1, _Str1>(
+    'pb_qr',
+  );
+  late final _changeMasterPassword = _lib.lookupFunction<_Str3, _Str3>(
+    'pb_change_master_password',
   );
   late final _signUp = _lib.lookupFunction<_Str4, _Str4>('pb_sign_up');
   late final _finish = _lib.lookupFunction<_FinishNative, _Finish>(
@@ -1171,6 +1277,316 @@ class Core {
       ], (p) => c._answer(c._signUp(p[0], p[1], p[2], p[3]))),
     ),
   );
+
+
+  /// Checks the server and password and makes the keys in memory. Answers {ok}.
+  static Future<Answer> signUpPrepare(String server, String email, String name, String password) =>
+    _background(
+      (c, _) => c._with(
+        [server, email, name, whole(password)],
+        (p) => c._answer(c._signUpPrepare(p[0], p[1], p[2], p[3])),
+      ),
+    );
+
+  /// Replaces the prepared sheet. Answers {ok, words} in order.
+  static Future<Answer> signUpRecoveryCode() =>
+    _background(
+      (c, _) => c._answer(c._signUpRecoveryCode()),
+    );
+
+  /// Discards just the prepared sheet. Answers {ok}.
+  static Future<Answer> signUpForgetCode() =>
+    _background(
+      (c, _) => c._answer(c._signUpForgetCode()),
+    );
+
+  /// Registers the chosen code or Strict. Answers as pb_sign_up.
+  static Future<Answer> signUpFinish(bool strict) =>
+    _signedIn(_background(
+      (c, _) => c._answer(c._signUpFinish(strict)),
+    ));
+
+  /// Leaves sign-up and forgets the keys and code. Answers {ok}.
+  static Future<Answer> signUpDrop() =>
+    _background(
+      (c, _) => c._answer(c._signUpDrop()),
+    );
+
+  /// Checks the server before sign-up. Answers {ok, known, sendsEmail, newDeviceCheck}.
+  static Future<Answer> serverRecoveryConfig(String server) =>
+    _background(
+      (c, _) => c._with(
+        [server],
+        (p) => c._answer(c._serverRecoveryConfig(p[0])),
+      ),
+    );
+
+  /// Tries registration once this unlock. Answers {ok, outcome, why?}.
+  static Future<Answer> signingKeyCheck(String account) =>
+    _background(
+      (c, _) => c._with(
+        [account],
+        (p) => c._answer(c._signingKeyCheck(p[0])),
+      ),
+    );
+
+  /// Reads the kept sync even while locked. Answers {ok, mustChangePassword, recoveryCode, strict, emailStopped, masterPassword}.
+  static Future<Answer> recoveryFlags(String account) =>
+    _background(
+      (c, _) => c._with(
+        [account],
+        (p) => c._answer(c._recoveryFlags(p[0])),
+      ),
+    );
+
+  /// Answers {ok, notice} for an unseen recovery on another device.
+  static Future<Answer> recoveredNotice(String account) =>
+    _background(
+      (c, _) => c._with(
+        [account],
+        (p) => c._answer(c._recoveredNotice(p[0])),
+      ),
+    );
+
+  /// Remembers the recovery shown on this device. Answers {ok}.
+  static Future<Answer> recoveredNoticeSeen(String account, String id) =>
+    _background(
+      (c, _) => c._with(
+        [account, id],
+        (p) => c._answer(c._recoveredNoticeSeen(p[0], p[1])),
+      ),
+    );
+
+  static Future<Answer> _deviceResult(String id, Future<Answer> call) async {
+    final answer = await call;
+    if (answer.body['thisDeviceSignedOut'] == true) {
+      _listed(answer.body);
+      if (account == id) account = answer.body['active'] as String? ?? '';
+    }
+    return answer;
+  }
+
+  /// Reports another device's recovery. Answers {ok, signedOut, mustChangePassword, newPasswordSet}.
+  static Future<Answer> recoveredNotMe(String account, String id) =>
+      _deviceResult(
+        account,
+        _background(
+          (c, _) => c._with(
+            [account, id],
+            (p) => c._answer(c._recoveredNotMe(p[0], p[1])),
+          ),
+        ),
+      );
+
+  /// Gets this account's ways back. Answers {ok, code, waits, strict, sendsEmail}.
+  static Future<Answer> recoverySettings(String account) =>
+    _background(
+      (c, _) => c._with(
+        [account],
+        (p) => c._answer(c._recoverySettings(p[0])),
+      ),
+    );
+
+  /// Changes waits in hours, leaving -1 unchanged. Answers with ok and Settings.
+  static Future<Answer> recoverySetWaits(String account, String password, int codeHours, int secondStepHours) =>
+    _background(
+      (c, _) => c._with(
+        [account, whole(password)],
+        (p) => c._answer(c._recoverySetWaits(p[0], p[1], codeHours, secondStepHours)),
+      ),
+    );
+
+  /// Prepares a replacement sheet. Answers {ok, words} before sending anything.
+  static Future<Answer> recoveryNewCode(String account, String password) =>
+    _background(
+      (c, _) => c._with(
+        [account, whole(password)],
+        (p) => c._answer(c._recoveryNewCode(p[0], p[1])),
+      ),
+    );
+
+  /// Sends and forgets the prepared code. Answers with ok and Settings, or notSaved or unknown.
+  static Future<Answer> recoveryNewCodeSave(String account) =>
+    _background(
+      (c, _) => c._with(
+        [account],
+        (p) => c._answer(c._recoveryNewCodeSave(p[0])),
+      ),
+    );
+
+  /// Discards the unsent sheet and hash. Answers {ok}.
+  static Future<Answer> recoveryNewCodeDrop(String account) =>
+    _background(
+      (c, _) => c._with(
+        [account],
+        (p) => c._answer(c._recoveryNewCodeDrop(p[0])),
+      ),
+    );
+
+  /// Turns off the recovery code. Answers with ok and Settings.
+  static Future<Answer> recoveryCodeOff(String account, String password) =>
+    _background(
+      (c, _) => c._with(
+        [account, whole(password)],
+        (p) => c._answer(c._recoveryCodeOff(p[0], p[1])),
+      ),
+    );
+
+  /// Turns on Strict. Answers with ok and Settings.
+  static Future<Answer> recoveryStrictOn(String account, String password) =>
+    _background(
+      (c, _) => c._with(
+        [account, whole(password)],
+        (p) => c._answer(c._recoveryStrictOn(p[0], p[1])),
+      ),
+    );
+
+  /// Starts turning off Strict or just its passkey rule. Answers with ok and Settings.
+  static Future<Answer> recoveryStrictOff(String account, String password, bool passkeyOnly) =>
+    _background(
+      (c, _) => c._with(
+        [account, whole(password)],
+        (p) => c._answer(c._recoveryStrictOff(p[0], p[1], passkeyOnly)),
+      ),
+    );
+
+  /// Lists requests even while locked. Answers with ok, data, recent, waits, notice, locationSource and serverDate.
+  static Future<Answer> recoveryWaiting(String account) =>
+    _background(
+      (c, _) => c._with(
+        [account],
+        (p) => c._answer(c._recoveryWaiting(p[0])),
+      ),
+    );
+
+  /// Cancels a request. Answers {ok, canceled, id, kind, device, afterRelease}.
+  static Future<Answer> recoveryCancel(String account, String id) =>
+    _background(
+      (c, _) => c._with(
+        [account, id],
+        (p) => c._answer(c._recoveryCancel(p[0], p[1])),
+      ),
+    );
+
+  /// Answers {sentence, action} for a canceled request.
+  static Future<Answer> recoveryAfterCancel(String kind, String device, bool afterRelease) =>
+    _background(
+      (c, _) => c._with(
+        [kind, device],
+        (p) => c._answer(c._recoveryAfterCancel(p[0], p[1], afterRelease)),
+      ),
+    );
+
+  /// Gets sign-in history. Answers {ok, signedIn, data, keptDays, locationSource}.
+  static Future<Answer> signIns(String account) =>
+    _background(
+      (c, _) => c._with(
+        [account],
+        (p) => c._answer(c._signIns(p[0])),
+      ),
+    );
+
+  /// Signs out one device, here too if this one. Answers {ok, signedOut, thisDeviceSignedOut}.
+  static Future<Answer> signOutDevice(String account, String deviceIdentifier) =>
+      _deviceResult(
+        account,
+        _background(
+          (c, _) => c._with(
+            [account, deviceIdentifier],
+            (p) => c._answer(c._signOutDevice(p[0], p[1])),
+          ),
+        ),
+      );
+
+  /// Asks whether to check the second step. Answers {ok, due, providers}.
+  static Future<Answer> twoStepCheckup(String account) =>
+    _background(
+      (c, _) => c._with(
+        [account],
+        (p) => c._answer(c._twoStepCheckup(p[0])),
+      ),
+    );
+
+  /// Hides the check-up until tomorrow. Answers {ok}.
+  static Future<Answer> twoStepCheckupNotNow(String account) =>
+    _background(
+      (c, _) => c._with(
+        [account],
+        (p) => c._answer(c._twoStepCheckupNotNow(p[0])),
+      ),
+    );
+
+  /// Checks a second step. Answers {ok, works}.
+  static Future<Answer> twoStepCheckupAnswer(String account, int provider, String token) =>
+    _background(
+      (c, _) => c._with(
+        [account, token],
+        (p) => c._answer(c._twoStepCheckupAnswer(p[0], provider, p[1])),
+      ),
+    );
+
+  /// Prepares the check-up's own WebAuthn challenge. Answers {ok}.
+  static Future<Answer> twoStepCheckupKeyRequest(String account) =>
+    _background(
+      (c, _) => c._with(
+        [account],
+        (p) => c._answer(c._twoStepCheckupKeyRequest(p[0])),
+      ),
+    );
+
+  /// Asks the key with an optional PIN and sends its answer. Answers {ok, works} or securityKeyPin.
+  static Future<Answer> twoStepCheckupKeyAnswer(String account, String pin, bool lastTry) =>
+    _background(
+      (c, _) => c._with(
+        [account, pin],
+        (p) => c._answer(c._twoStepCheckupKeyAnswer(p[0], p[1], lastTry)),
+      ),
+    );
+
+  /// Leaves post-sign-up setup and wipes its credentials. Answers {ok}.
+  static Future<Answer> twoStepSetupDone(String account) =>
+    _background(
+      (c, _) => c._with(
+        [account],
+        (p) => c._answer(c._twoStepSetupDone(p[0])),
+      ),
+    );
+
+  /// Starts setup after sign-up. Answers {ok, key, uri}.
+  static Future<Answer> authenticatorStart(String account) =>
+    _background(
+      (c, _) => c._with(
+        [account],
+        (p) => c._answer(c._authenticatorStart(p[0])),
+      ),
+    );
+
+  /// Checks the first code. Answers {ok, twoStepRecoveryCode?}.
+  static Future<Answer> authenticatorFinish(String account, String key, String code) =>
+    _background(
+      (c, _) => c._with(
+        [account, key, code],
+        (p) => c._answer(c._authenticatorFinish(p[0], p[1], p[2])),
+      ),
+    );
+
+  /// Encodes a link on this device. Answers {ok, size, modules} in rows.
+  static Future<Answer> qr(String input) =>
+    _background(
+      (c, _) => c._with(
+        [input],
+        (p) => c._answer(c._qr(p[0])),
+      ),
+    );
+
+  /// Changes the master password and signs in again. Answers as pb_sign_in.
+  static Future<Answer> changeMasterPassword(String account, String current, String newPassword) =>
+    _signedIn(_background(
+      (c, _) => c._with(
+        [account, whole(current), whole(newPassword)],
+        (p) => c._answer(c._changeMasterPassword(p[0], p[1], p[2])),
+      ),
+    ));
 
   static Future<Answer> finishSignIn(
     int provider,

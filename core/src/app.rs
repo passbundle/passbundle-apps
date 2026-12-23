@@ -38,6 +38,7 @@ use crate::vault::{Item, ItemDraft, Sync, Vault};
 mod activity;
 pub(crate) mod bulk;
 mod delete_account;
+pub mod personal;
 pub use delete_account::NotDeleted;
 mod fill_plan;
 mod pin;
@@ -179,6 +180,7 @@ pub(crate) fn keep_in_history(history: &mut Vec<(Zeroizing<String>, u64)>, shown
 }
 
 pub struct App {
+    personal: personal::Personal,
     /// This account's own id on this device (accounts.rs): its folder's
     /// name, and what a phone's biometric unlock keeps its key under. Empty
     /// for an app opened on a folder of its own (`App::open`).
@@ -438,6 +440,7 @@ impl App {
             crate::icons::forget_kept(dir);
         }
         App {
+            personal: Default::default(),
             id: id.to_owned(),
             store,
             device,
@@ -549,6 +552,7 @@ impl App {
     /// device's approval (whose private key goes with it): the account is
     /// as it was kept (its server and email as on this device).
     pub fn cancel_sign_in(&mut self) {
+        self.personal.signing_up = false;
         self.pending = None;
         self.asking = None;
         self.entering_with = None;
@@ -1226,10 +1230,20 @@ impl App {
         }
         self.store.save_settings(settings)?;
         keep_refresh_token(&*self.secrets, &self.store, settings, &session);
+        let signing_up = std::mem::take(&mut self.personal.signing_up);
+        let signing_hash = session.signing_hash.take();
+        let recovered = session.recovered.take();
         self.session = Some(session);
         // Signing in is an unlock too: account recovery gets its try.
         self.recovery_tried = false;
         self.sync()?;
+        if signing_up {
+            if let Some(hash) = &signing_hash {
+                self.setup_after_signup(hash.clone());
+            }
+        }
+        self.personal.signing_hash = signing_hash;
+        self.keep_recovered(recovered);
         self.autolock = AutoLock::new(Instant::now(), SystemTime::now());
         // With the master password (not a device's approval or single
         // sign-on without one): a check that waits is asked now.
@@ -1242,8 +1256,13 @@ impl App {
     pub fn unlock(&mut self, password: &str) -> Result<()> {
         let settings = self.settings.as_ref().ok_or(Error::SignedOut)?;
         let text = self.store.sync().ok_or(Error::SignedOut)?;
-        let vault = Vault::unlock(&Sync::from_json(&text)?, &settings.prelogin(), password)?;
-        self.opened(vault);
+        let sync = Sync::from_json(&text)?;
+        let (key, master) =
+            crate::vault::user_key_from_password(&sync, &settings.prelogin(), password)?;
+        self.opened(Vault::open(&sync, key)?);
+        if !self.beside {
+            self.personal.signing_hash = Some(Zeroizing::new(master.login_hash(password)));
+        }
         // The master password, typed and right: wrong PINs before it no
         // longer count (app/pin.rs). Never from beside the app.
         if !self.beside {
@@ -1402,9 +1421,12 @@ impl App {
     }
 
     fn opened(&mut self, vault: Vault) {
+        self.personal = Default::default();
         let settings = self.settings.as_ref().expect("checked before opening");
         self.session = kept_refresh_token(&*self.secrets, &self.store, settings, vault.user_key())
             .map(|refresh_token| Session {
+                recovered: None,
+                signing_hash: None,
                 access_token: Default::default(),
                 refresh_token,
                 expires_at: 0,
@@ -2069,6 +2091,7 @@ impl App {
 
     /// Drops every key and everything decrypted.
     pub fn lock(&mut self) {
+        self.personal = Default::default();
         self.own_health = None;
         self.own_health_unheard = false;
         self.own_health_seen_by.clear();
@@ -4309,6 +4332,8 @@ mod device_token_tests {
         let (url, _) = stand_in(vec![]);
         app.server = Some(Server::new(&url, Device::this_one("device-1")).unwrap());
         let session = Session {
+            recovered: None,
+            signing_hash: None,
             access_token: Zeroizing::new("access".into()),
             refresh_token: Zeroizing::new("refresh".into()),
             expires_at: u64::MAX,
@@ -4558,3 +4583,6 @@ mod master_password_check_tests {
         let _ = std::fs::remove_dir_all(root);
     }
 }
+
+#[cfg(test)]
+mod personal_tests;

@@ -1,0 +1,732 @@
+//! The first part of "Getting back into a personal account" against an
+//! in-memory stand-in. It sees the HTTP requests, including the sign-in
+//! after changing a password, without needing a socket or an external site.
+
+use super::*;
+use crate::accounts::Accounts;
+use crate::net::pretend::answering;
+use crate::recovery_code::{self, open_wrap};
+use crate::secrets::MemorySecretStore;
+use crate::user_key_signing::{proof_checks, register_hash, Purpose, SigningKey};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use serde_json::{json, Value};
+use std::sync::{Arc, Mutex};
+
+const SERVER: &str = "https://vault.example.test";
+const SETTINGS: &str = "/api/keykeeper/recovery";
+const SIGNING: &str = "/api/keykeeper/user-key-signing-key";
+const SECRET: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+
+fn vectors() -> Value {
+    serde_json::from_str(include_str!("../../tests/vectors/core-v1.json")).unwrap()
+}
+fn settings() -> Value {
+    json!({"code":{"createdAt":"today"},"waits":{
+        "code":{"hours":72,"lowered":{"hours":0,"takesEffect":"later"}},
+        "secondStep":{"hours":168,"lowered":null}},
+        "strict":{"on":false,"passkeyOnly":false,"turningOff":null,"passkeyOnlyTurningOff":null,"policy":"members","organization":null},
+        "sendsEmail":true})
+}
+struct Folder(PathBuf);
+impl Folder {
+    fn new() -> Self {
+        Self(std::env::temp_dir().join(format!("pb-personal-{}", uuid::Uuid::new_v4())))
+    }
+}
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+// One server per test. Unrecognized paths get a refusal, never the network.
+struct StandIn {
+    sync: Value,
+    sent: Vec<(String, String, Value)>,
+    refusal: Option<(u16, Value)>,
+    recovered: Value,
+    second: bool,
+    expired: bool,
+    remembered: bool,
+    checkups: usize,
+}
+impl StandIn {
+    fn new() -> Self {
+        Self {
+            sync: vectors()["sync"].take(),
+            sent: vec![],
+            refusal: None,
+            recovered: Value::Null,
+            second: false,
+            expired: false,
+            remembered: false,
+            checkups: 0,
+        }
+    }
+    fn reply(&mut self, method: &str, path: &str, text: &str) -> (u16, String) {
+        let body: Value = serde_json::from_str(text).unwrap_or_default();
+        self.sent.push((method.into(), path.into(), body.clone()));
+        if path.starts_with("/range/") {
+            return (0, String::new());
+        }
+        let answer = match path {
+            "/api/config" => json!({"version":"2026"}),
+            "/identity/accounts/prelogin" => vectors()["account"]["pbkdf2"]["prelogin"].take(),
+            "/identity/accounts/register/send-verification-email" => json!("a.b.c"),
+            "/identity/accounts/register/finish" => {
+                if let Some((status, v)) = self.refusal.take() {
+                    return (status, v.to_string());
+                }
+                self.sync = json!({"profile":{"id":"new-user","email":body["email"],"name":"Ana",
+                  "key":body["userSymmetricKey"],"privateKey":body["userAsymmetricKeys"]["encryptedPrivateKey"],
+                  "keykeeperKemPublicKey":body["keykeeperKemPublicKey"],"keykeeperKemPrivateKey":body["keykeeperKemPrivateKey"],
+                  "organizations":[]},"ciphers":[],"folders":[],"collections":[],"policies":[],"sends":[]});
+                json!({"object":"registerFinish"})
+            }
+            "/identity/connect/token" => {
+                if self.expired {
+                    assert!(text.contains("grant_type=refresh_token"));
+                    return (400, "{}".into());
+                }
+                if self.second && text.contains("grant_type=password") {
+                    return (
+                        400,
+                        json!({"TwoFactorProviders":["0"],"TwoFactorProviders2":{"0":null}})
+                            .to_string(),
+                    );
+                }
+                self.remembered = text.contains("twoFactorProvider=5")
+                    && text.contains("twoFactorToken=remembered");
+                json!({"access_token":"a.b.c","expires_in":3600,"refresh_token":"next","TwoFactorToken":"remembered","Key":self.sync["profile"]["key"],"KeykeeperRecovered":self.recovered})
+            }
+            "/api/sync" => self.sync.clone(),
+            _ if self.refusal.is_some() => {
+                let (status, v) = self.refusal.take().unwrap();
+                return (status, v.to_string());
+            }
+            "/api/keykeeper/user-key-signing-key/challenge" => {
+                json!({"challenge":STANDARD.encode([9u8;32])})
+            }
+            SIGNING => json!({"registered":true}),
+            "/api/keykeeper/recovery/waiting" => {
+                json!({"data":[],"recent":[],"waits":settings()["waits"],"notice":null,"serverDate":"now","locationSource":null})
+            }
+            "/api/keykeeper/recovery/requests/request-1/cancel" => {
+                json!({"id":"request-1","canceled":true,"kind":"code","device":null,"afterRelease":true})
+            }
+            "/api/keykeeper/recovered/request-1/not-me" => {
+                json!({"signedOut":"Phone","mustChangePassword":true,"newPasswordSet":false})
+            }
+            "/api/keykeeper/sign-ins" => {
+                json!({"signedIn":[],"data":[],"locationSource":null,"keptDays":90})
+            }
+            _ if path.ends_with("/sign-out") => json!({"signedOut":"Phone"}),
+            _ if path.starts_with(SETTINGS) => settings(),
+            "/api/accounts/password" => {
+                self.sync["profile"]["key"] = body["key"].clone();
+                Value::Null
+            }
+            "/api/keykeeper/two-step-checkup" if method == "GET" => {
+                json!({"due":true,"providers":[0,7]})
+            }
+            "/api/keykeeper/two-step-checkup" => {
+                self.checkups += 1;
+                if body.get("twoFactorToken").is_none() {
+                    return (400,json!({"TwoFactorProviders":["7"],"TwoFactorProviders2":{"7":{"challenge":STANDARD.encode([7u8;32]),"rpId":"vault.example.test","allowCredentials":[{"id":"AQID","type":"public-key"}]}}}).to_string());
+                }
+                json!({"works":body["twoFactorProvider"]==7})
+            }
+            "/api/two-factor/get-authenticator" => {
+                json!({"authenticator":{"enabled":false,"key":SECRET},"userVerificationToken":"verified"})
+            }
+            "/api/two-factor/authenticator" => {
+                json!({"authenticator":{"enabled":true,"key":SECRET},"keykeeperRecoveryCode":"once"})
+            }
+            _ => return (404, "{}".into()),
+        };
+        (200, answer.to_string())
+    }
+}
+type StateOfServer = Arc<Mutex<StandIn>>;
+fn server(test: impl FnOnce(StateOfServer, &Folder)) {
+    let folder = Folder::new();
+    let state = Arc::new(Mutex::new(StandIn::new()));
+    let answering_state = state.clone();
+    answering(
+        move |m, p, b| answering_state.lock().unwrap().reply(m, p, b),
+        || test(state, &folder),
+    );
+}
+
+fn sample(test: impl FnOnce(&mut App, &str, StateOfServer)) {
+    server(|state, folder| {
+        let v = vectors();
+        let mut app = App::open(
+            Store::new(&folder.0),
+            Box::new(MemorySecretStore::default()),
+        );
+        let password = v["account"]["password"].as_str().unwrap();
+        let email = v["account"]["salt"].as_str().unwrap();
+        assert_eq!(app.sign_in(SERVER, email, password).unwrap(), Step::Done);
+        state.lock().unwrap().sent.clear();
+        test(&mut app, password, state)
+    });
+}
+
+fn last(state: &StateOfServer, method: &str, path: &str) -> Value {
+    let s = state.lock().unwrap();
+    let (m, p, body) = s.sent.last().unwrap();
+    assert_eq!(m, method);
+    assert_eq!(p, path);
+    body.clone()
+}
+
+#[test]
+fn signing_once_per_password_unlock() {
+    sample(|app, password, state| {
+        let vault = app.vault().unwrap();
+        let id = vault.user_id.clone();
+        let key = SigningKey::derive(vault.user_key(), &id).unwrap();
+        assert_eq!(app.signing_key_check()["outcome"], "registered");
+        let body = last(&state, "PUT", SIGNING);
+        assert!(body["masterPasswordHash"] == vectors()["account"]["pbkdf2"]["loginHash"]);
+        assert_eq!(body["publicKey"], key.public_key_text());
+        assert_eq!(body["challenge"], STANDARD.encode([9u8; 32]));
+        assert!(proof_checks(
+            &key.public_key(),
+            Purpose::Register,
+            &id,
+            &[9; 32],
+            &register_hash(&key.public_key()),
+            body["signature"].as_str().unwrap()
+        ));
+        state.lock().unwrap().sent.clear();
+        assert_eq!(app.signing_key_check()["outcome"], "nothing");
+        assert!(state.lock().unwrap().sent.is_empty());
+        for (stored, expected) in [
+            (key.public_key_text(), "same"),
+            ("different".into(), "registered"),
+        ] {
+            state.lock().unwrap().sync["profile"]["keykeeperSigningKey"] = stored.into();
+            app.lock();
+            app.unlock(password).unwrap();
+            app.sync().unwrap();
+            state.lock().unwrap().sent.clear();
+            assert_eq!(app.signing_key_check()["outcome"], expected);
+            assert_eq!(
+                state.lock().unwrap().sent.len(),
+                if expected == "same" { 0 } else { 2 }
+            );
+        }
+        app.set_pin(password, "2580").unwrap();
+        app.lock();
+        app.unlock_with_pin("2580").unwrap();
+        state.lock().unwrap().sent.clear();
+        assert_eq!(app.signing_key_check()["outcome"], "nothing");
+        assert!(state.lock().unwrap().sent.is_empty());
+    });
+}
+
+#[test]
+fn a_refused_registration_waits_for_another_password() {
+    sample(|app, password, state| {
+        state.lock().unwrap().refusal = Some((429, json!({"message":"Wait a bit."})));
+        assert_eq!(
+            app.signing_key_check(),
+            json!({"outcome":"failed","why":"Wait a bit."})
+        );
+        assert_eq!(app.signing_key_check()["outcome"], "nothing");
+        app.lock();
+        app.unlock(password).unwrap();
+        assert_eq!(app.signing_key_check()["outcome"], "registered");
+    });
+}
+
+#[test]
+fn settings_bodies_and_sheet_lifetime() {
+    sample(|app, password, state| {
+        let hash = &vectors()["account"]["pbkdf2"]["loginHash"];
+        assert_eq!(app.recovery_settings().unwrap(), settings());
+        last(&state, "GET", SETTINGS);
+        assert_eq!(app.recovery_set_waits(password, 0, -1).unwrap(), settings());
+        assert!(
+            last(&state, "PUT", "/api/keykeeper/recovery/waits")
+                == json!({"masterPasswordHash":hash,"code":0})
+        );
+        app.recovery_set_waits(password, -1, 2160).unwrap();
+        assert!(
+            last(&state, "PUT", "/api/keykeeper/recovery/waits")
+                == json!({"masterPasswordHash":hash,"secondStep":2160})
+        );
+        let code = app.recovery_new_code(password).unwrap();
+        let secrets = recovery_code::secrets(&code).unwrap();
+        assert_eq!(app.recovery_new_code_save().unwrap(), settings());
+        let body = last(&state, "POST", "/api/keykeeper/recovery/code");
+        assert!(
+            body["masterPasswordHash"] == *hash
+                && body["recoveryCodeProofHash"] == recovery_code::proof_hash(&secrets.proof)
+        );
+        let user = open_wrap(
+            body["recoveryCodeWrap"].as_str().unwrap(),
+            &secrets.wrap_key,
+        )
+        .unwrap();
+        assert!(user == *app.vault().unwrap().user_key());
+        assert!(app.recovery_new_code_save().is_err());
+        assert_eq!(app.recovery_code_off(password).unwrap(), settings());
+        assert!(
+            last(&state, "DELETE", "/api/keykeeper/recovery/code")
+                == json!({"masterPasswordHash":hash})
+        );
+        assert_eq!(app.recovery_strict_on(password).unwrap(), settings());
+        assert!(
+            last(&state, "PUT", "/api/keykeeper/recovery/strict")
+                == json!({"masterPasswordHash":hash,"passkeyOnly":false})
+        );
+        assert_eq!(app.recovery_strict_off(password, true).unwrap(), settings());
+        assert!(
+            last(&state, "POST", "/api/keykeeper/recovery/strict/off")
+                == json!({"masterPasswordHash":hash,"passkeyOnly":true})
+        );
+        app.recovery_new_code(password).unwrap();
+        app.recovery_new_code_drop();
+        assert!(app.recovery_new_code_save().is_err());
+        app.recovery_new_code(password).unwrap();
+        app.lock();
+        assert!(app.recovery_new_code_save().is_err());
+    });
+}
+
+#[test]
+fn refusals_before_and_after_sending() {
+    sample(|app, password, state| {
+        for result in [
+            app.recovery_set_waits("bad", 0, 0),
+            app.recovery_code_off("bad"),
+            app.recovery_strict_on("bad"),
+            app.recovery_strict_off("bad", false),
+        ] {
+            assert_eq!(result, Err(Error::WrongPassword));
+        }
+        assert!(matches!(
+            app.recovery_new_code("bad"),
+            Err(Error::WrongPassword)
+        ));
+        assert!(app.recovery_set_waits(password, 2161, 0).is_err());
+        assert!(app.recovery_set_waits(password, 0, -2).is_err());
+        assert!(app.recovery_cancel("../elsewhere").is_err());
+        assert!(state.lock().unwrap().sent.is_empty());
+        let refusals = [
+            (
+                400,
+                json!({"message":"First.","error_description":"Other."}),
+                "First.",
+            ),
+            (
+                429,
+                json!({"message":"","error_description":"Second."}),
+                "Second.",
+            ),
+            (
+                401,
+                json!({"ErrorModel":{"Message":"Your session has ended, so nothing was saved. Sign in again."}}),
+                "Your session has ended, so nothing was saved. Sign in again.",
+            ),
+            (400, json!({"errorModel":{"message":"Fourth."}}), "Fourth."),
+            (400, json!({"message":"Fifth."}), "Fifth."),
+            (400, json!({"message":"Sixth."}), "Sixth."),
+        ];
+        for (index, (status, body, words)) in refusals.into_iter().enumerate() {
+            state.lock().unwrap().refusal = Some((status, body));
+            let result = match index {
+                0 => app.recovery_settings(),
+                1 => app.recovery_set_waits(password, 0, 0),
+                2 => app.recovery_code_off(password),
+                3 => app.recovery_strict_on(password),
+                4 => app.recovery_strict_off(password, false),
+                _ => {
+                    app.recovery_new_code(password).unwrap();
+                    app.recovery_new_code_save()
+                }
+            };
+            let error = result.unwrap_err();
+            assert_eq!(error.signed_out(), status == 401);
+            assert_eq!(error.to_string(), words);
+        }
+        assert!(app.recovery_new_code_save().is_err());
+        state.lock().unwrap().refusal = Some((400, json!({"message":"Invalid code 012345."})));
+        let refusal = app.two_step_checkup_answer(0, "012345").unwrap_err();
+        assert!(!refusal.to_string().contains("012345"));
+        state.lock().unwrap().refusal = Some((200, json!({"code":null})));
+        assert!(app.recovery_settings().is_err());
+    });
+}
+
+#[test]
+fn locked_flags_notices_waiting_and_history() {
+    server(|state, folder| {
+        let v = vectors();
+        let email = v["account"]["salt"].as_str().unwrap();
+        let password = v["account"]["password"].as_str().unwrap();
+        let store = Store::new(&folder.0);
+        let secrets = Arc::new(MemorySecretStore::default());
+        let open = || App::open(store.clone(), Box::new(secrets.clone()));
+        let mut app = open();
+        {
+            let mut s = state.lock().unwrap();
+            s.recovered = json!({"Id":"request-1","Kind":"second-step","Device":"Phone","DeviceIdentifier":"other","At":"now","ignored":"omit"});
+            s.sync["profile"]["keykeeperRecoveryCode"] = true.into();
+            s.sync["profile"]["keykeeperEmailStopped"] = true.into();
+            s.sync["userDecryption"] = json!({"masterPasswordUnlock":null});
+        }
+        app.sign_in(SERVER, email, password).unwrap();
+        let device = app.device_identifier();
+        assert_eq!(app.sign_ins().unwrap()["keptDays"], 90);
+        assert_eq!(
+            app.sign_out_device("other").unwrap()["thisDeviceSignedOut"],
+            false
+        );
+        assert_eq!(
+            app.sign_out_device(&device).unwrap()["thisDeviceSignedOut"],
+            true
+        );
+        assert_eq!(
+            app.recovered_not_me("request-1").unwrap()["mustChangePassword"],
+            true
+        );
+        assert_eq!(
+            app.recovery_cancel("request-1").unwrap()["afterRelease"],
+            true
+        );
+        app.lock();
+        let mut app = open();
+        assert_eq!(
+            app.recovery_flags().unwrap(),
+            json!({"mustChangePassword":true,"recoveryCode":true,"strict":false,"emailStopped":true,"masterPassword":false})
+        );
+        assert_eq!(
+            app.recovered_notice()["notice"],
+            json!({"id":"request-1","kind":"second-step","device":"Phone","at":"now","mayAnswer":true})
+        );
+        app.recovered_notice_seen("request-1").unwrap();
+        assert!(open().recovered_notice()["notice"].is_null());
+        assert_eq!(app.recovery_waiting().unwrap()["data"], json!([]));
+        assert!(app.vault().is_none());
+        state.lock().unwrap().recovered = json!({"Id":"request-2","Kind":"code","Device":"Phone","DeviceIdentifier":device,"At":"now"});
+        app.sign_in(SERVER, email, password).unwrap();
+        assert!(app.recovered_notice()["notice"].is_null());
+        // Once the sessions ended after it, the server says so.
+        state.lock().unwrap().recovered = json!({"Id":"request-3","Kind":"code","Device":"Phone","DeviceIdentifier":"other","At":"now","MayAnswer":false});
+        app.sign_in(SERVER, email, password).unwrap();
+        assert_eq!(app.recovered_notice()["notice"]["mayAnswer"], false);
+    });
+}
+
+#[test]
+fn checkup_has_its_own_challenge() {
+    use sha2::{Digest, Sha256};
+    sample(|app, _, state| {
+        assert_eq!(app.two_step_checkup().unwrap()["due"], true);
+        app.two_step_checkup_not_now().unwrap();
+        assert_eq!(app.two_step_checkup().unwrap()["due"], false);
+        assert_eq!(
+            app.two_step_checkup_answer(0, "012345").unwrap()["works"],
+            false
+        );
+        assert!(
+            last(&state, "POST", "/api/keykeeper/two-step-checkup")
+                == json!({"twoFactorToken":"012345","twoFactorProvider":0})
+        );
+        app.checkup_key_request().unwrap();
+        let request = app.checkup_request().unwrap();
+        assert_eq!(request.origin, SERVER);
+        let mut auth = Sha256::digest(request.rp_id.as_bytes()).to_vec();
+        auth.extend([1, 0, 0, 0, 0]);
+        let answer = KeyAnswer {
+            credential_id: vec![1, 2, 3],
+            authenticator_data: auth,
+            signature: vec![1],
+            user_handle: None,
+            used_app_id: false,
+        };
+        assert_eq!(
+            app.checkup_key_answer(&request, &answer).unwrap()["works"],
+            true
+        );
+        let body = last(&state, "POST", "/api/keykeeper/two-step-checkup");
+        assert_eq!(body["twoFactorProvider"], 7);
+        assert!(body["twoFactorToken"] == request.token(&answer).unwrap());
+        assert!(app.checkup_request().is_err());
+        assert!(app.authenticator_start().is_err());
+    });
+}
+
+const NEW: &str = "Seven mallards fly west past 25 yellow boats!";
+#[test]
+fn changing_a_password_rewraps_the_same_key_and_remembers_the_device() {
+    sample(|app, password, state| {
+        let user = app.vault().unwrap().user_key().clone();
+        let email = app.account().unwrap().1.to_string();
+        assert_eq!(
+            app.change_master_password("wrong", NEW),
+            Err(Error::WrongPassword)
+        );
+        assert!(app.change_master_password(password, "short").is_err());
+        assert!(state.lock().unwrap().sent.is_empty());
+        assert_eq!(
+            app.change_master_password(password, NEW).unwrap(),
+            Step::Done
+        );
+        let master = crate::kdf::MasterKey::derive(
+            NEW,
+            &email,
+            &crate::kdf::Kdf::from_prelogin(&app.settings.as_ref().unwrap().prelogin()).unwrap(),
+        )
+        .unwrap();
+        let s = state.lock().unwrap();
+        let (_, _, body) = s
+            .sent
+            .iter()
+            .find(|(m, p, _)| m == "POST" && p == "/api/accounts/password")
+            .unwrap();
+        assert_eq!(body.as_object().unwrap().len(), 3);
+        assert!(body["masterPasswordHash"] == vectors()["account"]["pbkdf2"]["loginHash"]);
+        assert!(body["newMasterPasswordHash"] == master.login_hash(NEW));
+        assert!(
+            EncString::parse(body["key"].as_str().unwrap())
+                .unwrap()
+                .decrypt_key(&master.stretch())
+                .unwrap()
+                == user
+        );
+        assert!(s.remembered);
+        assert!(app.master_password_to_check().is_some());
+    });
+}
+
+#[test]
+fn password_change_can_need_the_second_step() {
+    sample(|app, password, state| {
+        state.lock().unwrap().second = true;
+        assert!(matches!(
+            app.change_master_password(password, NEW),
+            Ok(Step::TwoFactor(_))
+        ));
+        assert!(app.signing_in());
+        app.cancel_sign_in();
+        assert_eq!(app.unlock(password), Err(Error::WrongPassword));
+        app.unlock(NEW).unwrap();
+    });
+}
+
+#[test]
+fn signup_code_strict_retry_and_authenticator() {
+    server(|state, folder| {
+        let mut accounts = Accounts::open(&folder.0, Arc::new(MemorySecretStore::default()));
+        let generation = accounts.drop_signup();
+        let prepared = crate::signup::PreparedAccount::prepare(
+            SERVER.into(),
+            "ana+mobile@example.test",
+            Some("Ana"),
+            Zeroizing::new(NEW.to_owned()),
+        )
+        .unwrap();
+        accounts.keep_signup(generation, prepared).unwrap();
+        assert_eq!(
+            accounts.finish_signup(false).unwrap_err().to_string(),
+            "Choose what happens if you forget your master password first."
+        );
+        let prepared = accounts.prepared_signup().unwrap();
+        let first = prepared.make_code().unwrap();
+        let second = prepared.make_code().unwrap();
+        assert!(*first != *second);
+        let body = prepared.account.finish_body("token");
+        let proof = body["keykeeperRecoveryCodeProofHash"].as_str().unwrap();
+        let wrap = body["keykeeperRecoveryCodeWrap"].as_str().unwrap();
+        assert!(recovery_code::is_proof_form(proof) && recovery_code::is_wrap_form(wrap));
+        assert!(body.get("keykeeperStrict").is_none());
+        let secrets = recovery_code::secrets(&second).unwrap();
+        let user = open_wrap(wrap, &secrets.wrap_key).unwrap();
+        assert!(proof == recovery_code::proof_hash(&secrets.proof));
+        assert!(open_wrap(wrap, &recovery_code::secrets(&first).unwrap().wrap_key).is_err());
+        prepared.forget_code();
+        let dropped = prepared.account.finish_body("token");
+        assert!(
+            dropped.get("keykeeperRecoveryCodeWrap").is_none()
+                && dropped.get("keykeeperRecoveryCodeProofHash").is_none()
+        );
+        assert!(prepared.choose(false).is_err());
+        prepared.make_code().unwrap();
+        prepared.choose(true).unwrap();
+        let strict = prepared.account.finish_body("token");
+        assert_eq!(strict["keykeeperStrict"], true);
+        assert!(
+            strict.get("keykeeperRecoveryCodeWrap").is_none()
+                && strict.get("keykeeperRecoveryCodeProofHash").is_none()
+        );
+        state.lock().unwrap().refusal = Some((429, json!({"message":"Try again."})));
+        assert_eq!(
+            accounts.finish_signup(true).unwrap_err().to_string(),
+            "Try again."
+        );
+        assert!(
+            accounts
+                .prepared_signup()
+                .unwrap()
+                .account
+                .finish_body("token")
+                == strict
+        );
+        assert_eq!(accounts.finish_signup(true).unwrap(), Step::Done);
+        assert!(accounts.prepared_signup().is_err());
+        let app = accounts.active_app().unwrap();
+        assert!(app.vault().unwrap().user_key() == &user);
+        assert_eq!(app.signing_key_check()["outcome"], "registered");
+        let start = app.authenticator_start().unwrap();
+        assert!(
+            last(&state, "POST", "/api/two-factor/get-authenticator")["masterPasswordHash"]
+                == body["masterPasswordHash"]
+        );
+        assert!(start["key"] == SECRET);
+        assert!(start["uri"]==format!("otpauth://totp/PassBundle:ana%2Bmobile%40example.test?secret={SECRET}&issuer=PassBundle"));
+        assert!(
+            app.authenticator_finish(SECRET, "012345").unwrap()["twoStepRecoveryCode"] == "once"
+        );
+        assert!(
+            last(&state, "PUT", "/api/two-factor/authenticator")
+                == json!({"key":SECRET,"token":"012345","userVerificationToken":"verified"})
+        );
+        assert!(app.authenticator_start().is_err());
+    });
+}
+
+#[test]
+fn cancel_advice_and_older_config() {
+    use personal::after_cancel;
+    for (kind, action) in [
+        ("code", "newCode"),
+        ("second-step", "changePassword"),
+        ("pin-reset", "signOutDevice"),
+    ] {
+        assert_eq!(after_cancel(kind, "Phone", false)["action"], action);
+        assert_eq!(after_cancel(kind, "Phone", true)["action"], "keyChange");
+    }
+    assert_eq!(
+        after_cancel("delete", "", false),
+        json!({"sentence":"Someone may have your email. Change its password and turn on its own two-step login.","action":null})
+    );
+    server(|_, _| {
+        assert_eq!(
+            Server::new(SERVER, Device::this_one("d"))
+                .unwrap()
+                .recovery_config()
+                .unwrap(),
+            json!({"known":false,"sendsEmail":true,"newDeviceCheck":true})
+        )
+    });
+    answering(
+        |_, _, _| {
+            (
+                200,
+                json!({"version":"1","keykeeper":{"sendsEmail":false,"newDeviceCheck":false}})
+                    .to_string(),
+            )
+        },
+        || {
+            assert_eq!(
+                Server::new(SERVER, Device::this_one("d"))
+                    .unwrap()
+                    .recovery_config()
+                    .unwrap(),
+                json!({"known":true,"sendsEmail":false,"newDeviceCheck":false})
+            );
+        },
+    );
+}
+
+#[test]
+fn a_refused_sheet_differs_from_a_lost_answer() {
+    sample(|app, password, state| {
+        for (status, expected) in [(400, "notSaved"), (0, "unknown"), (200, "unknown")] {
+            app.recovery_new_code(password).unwrap();
+            state.lock().unwrap().refusal = Some((status, json!({"message":"Not accepted."})));
+            let error = app.recovery_new_code_save().unwrap_err();
+            assert_eq!(personal::sheet_failure(&error), expected);
+            assert!(app.recovery_new_code_save().is_err());
+        }
+    });
+}
+
+#[test]
+fn locking_cancels_a_registration_and_post_signup_setup() {
+    sample(|app, password, state| {
+        let registration = app.signing_call();
+        app.setup_after_signup(Zeroizing::new("test".into()));
+        app.two_step_setup_done();
+        assert!(app.authenticator_start().is_err());
+        app.setup_after_signup(Zeroizing::new("test".into()));
+        app.lock();
+        app.unlock(password).unwrap();
+        assert!(app.authenticator_start().is_err());
+        assert_eq!(
+            personal::signing_outcome(registration)["outcome"],
+            "nothing"
+        );
+        assert!(!state
+            .lock()
+            .unwrap()
+            .sent
+            .iter()
+            .any(|(_, path, _)| path == SIGNING));
+    });
+}
+
+#[test]
+fn locked_waiting_cannot_sign_back_in() {
+    sample(|app, _, state| {
+        app.lock();
+        state.lock().unwrap().expired = true;
+        assert_eq!(app.recovery_waiting(), Err(Error::SignedOut));
+        let s = state.lock().unwrap();
+        assert_eq!(s.sent.len(), 1);
+        assert_eq!(s.sent[0].1, "/identity/connect/token");
+        assert!(app.vault().is_none());
+    });
+}
+
+#[test]
+fn only_the_last_signup_sheet_is_registered() {
+    server(|state, folder| {
+        let mut accounts = Accounts::open(&folder.0, Arc::new(MemorySecretStore::default()));
+        let generation = accounts.drop_signup();
+        let prepared = crate::signup::PreparedAccount::prepare(
+            SERVER.into(),
+            "ana@example.test",
+            None,
+            Zeroizing::new(NEW.to_owned()),
+        )
+        .unwrap();
+        accounts.keep_signup(generation, prepared).unwrap();
+        let first = accounts.prepared_signup().unwrap().make_code().unwrap();
+        let last = accounts.prepared_signup().unwrap().make_code().unwrap();
+        assert_eq!(accounts.finish_signup(false).unwrap(), Step::Done);
+        assert!(accounts.prepared_signup().is_err());
+        let app = accounts.active_app().unwrap();
+        app.two_step_setup_done();
+        assert!(app.authenticator_start().is_err());
+        let s = state.lock().unwrap();
+        let (_, _, body) = s
+            .sent
+            .iter()
+            .find(|(m, p, _)| m == "POST" && p == "/identity/accounts/register/finish")
+            .unwrap();
+        assert!(body.get("keykeeperStrict").is_none());
+        let wrap = body["keykeeperRecoveryCodeWrap"].as_str().unwrap();
+        let secrets = recovery_code::secrets(&last).unwrap();
+        assert!(
+            body["keykeeperRecoveryCodeProofHash"] == recovery_code::proof_hash(&secrets.proof)
+        );
+        assert!(app.vault().unwrap().user_key() == &open_wrap(wrap, &secrets.wrap_key).unwrap());
+        assert!(open_wrap(wrap, &recovery_code::secrets(&first).unwrap().wrap_key).is_err());
+    });
+}

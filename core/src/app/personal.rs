@@ -1,0 +1,666 @@
+//! A signed-in account's side of getting back in (DESIGN.md in the meta
+//! repo, "Getting back into a personal account", its first part; the API is
+//! passbundle-server's `keykeeper_recovery`, `keykeeper_sign_in_history`, and
+//! `two_factor/authenticator`):
+//!
+//! - The user key's signing key ("What the server stores and answers"):
+//!   compared after every unlock or sign-in with the master password, and
+//!   registered with that password's hash when the server has none or
+//!   another. The hash is kept from that unlock until its one check, then
+//!   wiped, as locking wipes it.
+//! - What the sync says (must change the master password, a recovery code,
+//!   Strict, email stopped) and a sign-in's latest finished recovery, for the
+//!   notice "Your account was recovered on <device> at <time>." and its
+//!   "This wasn't me".
+//! - Settings, "Getting back in": the code, the waits, and Strict, each
+//!   change with the master password typed for it, checked against the open
+//!   vault first, so a wrong one sends nothing. A new code's sheet is shown
+//!   before the server has it, so a save that fails says whether it surely
+//!   didn't happen (`notSaved`) or can't be told (`unknown`), as the web
+//!   build's review asked (RW-R1).
+//! - What's waiting, Cancel, and what to offer after one; the sign-in
+//!   history and signing a device out; the two-step check-up; an
+//!   authenticator app set up right after sign-up (R7); and changing the
+//!   master password, by our rules and the organizations' policy.
+//!
+//! Nothing here is written to disk but the recovered notice and the dates
+//! "Not now" keeps, none of them secret.
+
+use super::{App, Date, SecurityKeyRequest, Step};
+use crate::server::{Recovered, RecoveryRequest as Request};
+use crate::user_key_signing::{register_hash, Purpose, SigningKey};
+use crate::{recovery_code, Error, Result};
+use serde_json::{json, Value};
+use std::sync::{Arc, Mutex, Weak};
+use zeroize::Zeroizing;
+
+#[derive(Default)]
+pub(super) struct Personal {
+    pub(super) signing_hash: Option<Zeroizing<String>>,
+    registering: Option<Weak<Mutex<Option<Registration>>>>,
+    sheet: Option<Sheet>,
+    setup: Option<Setup>,
+    pub(super) signing_up: bool,
+    key_request: Option<SecurityKeyRequest>,
+}
+
+/// Locking while the server is still preparing a challenge cancels the
+/// proof and wipes the hash. The call itself owns it for at most one try.
+impl Drop for Personal {
+    fn drop(&mut self) {
+        if let Some(pending) = self.registering.take().and_then(|w| w.upgrade()) {
+            pending.lock().unwrap_or_else(|e| e.into_inner()).take();
+        }
+    }
+}
+
+pub(crate) struct Registration {
+    key: SigningKey,
+    hash: Zeroizing<String>,
+    id: String,
+}
+
+pub(crate) enum SigningCall {
+    Nothing,
+    Same,
+    Register {
+        server: super::Server,
+        access: Zeroizing<String>,
+        pending: Arc<Mutex<Option<Registration>>>,
+    },
+}
+
+impl SigningCall {
+    fn run(self) -> Result<&'static str> {
+        let (server, access, pending) = match self {
+            Self::Nothing => return Ok("nothing"),
+            Self::Same => return Ok("same"),
+            Self::Register {
+                server,
+                access,
+                pending,
+            } => (server, access, pending),
+        };
+        let answer = server.recovery_as(&access, Request::Challenge)?;
+        let challenge = answer["challenge"].as_str().ok_or_else(unreadable)?;
+        let bytes = recovery_code::decode_strict_base64(challenge)
+            .and_then(|v| v.try_into().ok())
+            .ok_or_else(unreadable)?;
+        let Some(Registration { key, hash, id }) =
+            pending.lock().unwrap_or_else(|e| e.into_inner()).take()
+        else {
+            return Ok("nothing");
+        };
+        let signature = key.sign(
+            Purpose::Register,
+            &id,
+            &bytes,
+            &register_hash(&key.public_key()),
+        );
+        let public = key.public_key_text();
+        drop(key);
+        let registered = server.recovery_as(
+            &access,
+            Request::Register {
+                hash: &hash,
+                public: &public,
+                challenge,
+                signature: &signature,
+            },
+        )?;
+        if registered["registered"] != true {
+            return Err(unreadable());
+        }
+        Ok("registered")
+    }
+}
+
+pub(crate) fn signing_outcome(call: Result<SigningCall>) -> Value {
+    match call.and_then(SigningCall::run) {
+        Ok(outcome) => json!({"outcome":outcome}),
+        Err(e) => json!({"outcome":"failed","why":e.to_string()}),
+    }
+}
+
+struct Sheet {
+    hash: Zeroizing<String>,
+    proof: String,
+    wrap: String,
+}
+
+struct Setup {
+    hash: Zeroizing<String>,
+    verification: Option<Zeroizing<String>>,
+}
+
+fn unreadable() -> Error {
+    Error::Malformed("an account recovery answer".into())
+}
+fn checked(value: Value, valid: bool) -> Result<Value> {
+    if valid {
+        Ok(value)
+    } else {
+        Err(unreadable())
+    }
+}
+
+fn fields(value: &Value, strings: &[&str], flags: &[&str]) -> bool {
+    strings.iter().all(|k| value[k].is_string()) && flags.iter().all(|k| value[k].is_boolean())
+}
+fn nullable(value: &Value, key: &str, valid: impl FnOnce(&Value) -> bool) -> bool {
+    value.get(key).is_some_and(|v| v.is_null() || valid(v))
+}
+fn rows(value: &Value, key: &str, valid: impl Fn(&Value) -> bool) -> bool {
+    value[key]
+        .as_array()
+        .is_some_and(|list| list.iter().all(valid))
+}
+fn source(value: &Value) -> bool {
+    nullable(value, "locationSource", |v| {
+        fields(v, &["name", "url"], &[])
+    })
+}
+fn waits(value: &Value) -> bool {
+    let hours = |v: &Value| v["hours"].as_u64().is_some_and(|n| n <= 2160);
+    ["code", "secondStep"].iter().all(|k| {
+        let w = &value["waits"][k];
+        hours(w) && nullable(w, "lowered", |v| hours(v) && v["takesEffect"].is_string())
+    })
+}
+fn settings(value: Value) -> Result<Value> {
+    let strict = &value["strict"];
+    let valid = nullable(&value, "code", |c| c["createdAt"].is_string())
+        && waits(&value)
+        && fields(strict, &["policy"], &["on", "passkeyOnly"])
+        && nullable(strict, "organization", Value::is_string)
+        && ["turningOff", "passkeyOnlyTurningOff"]
+            .iter()
+            .all(|k| nullable(strict, k, |v| fields(v, &["id", "endsAt"], &["mayCancel"])))
+        && value["sendsEmail"].is_boolean();
+    checked(value, valid)
+}
+fn hours(n: i32) -> Result<Option<u16>> {
+    match n {
+        -1 => Ok(None),
+        0..=2160 => Ok(Some(n as u16)),
+        _ => Err(Error::Recovery(
+            "Choose a whole number of hours from 0 to 2160.".into(),
+        )),
+    }
+}
+
+impl App {
+    fn kept_profile(&self) -> Result<Value> {
+        serde_json::from_str(&self.store.sync().ok_or(Error::SignedOut)?).map_err(|_| unreadable())
+    }
+
+    fn request(&mut self, request: Request<'_>) -> Result<Value> {
+        let server = self.server.as_ref().ok_or(Error::SignedOut)?;
+        let session = self.session.as_mut().ok_or(Error::SignedOut)?;
+        server.recovery(session, request)
+    }
+
+    fn checked_hash(&self, password: &str) -> Result<Zeroizing<String>> {
+        let settings = self.settings.as_ref().ok_or(Error::SignedOut)?;
+        let sync = super::Sync::from_json(&self.store.sync().ok_or(Error::SignedOut)?)?;
+        let vault = self.vault.as_ref().ok_or(Error::SignedOut)?;
+        let (user, master) =
+            crate::vault::user_key_from_password(&sync, &settings.prelogin(), password)?;
+        if user != *vault.user_key() {
+            return Err(Error::WrongPassword);
+        }
+        Ok(Zeroizing::new(master.login_hash(password)))
+    }
+
+    pub fn recovery_flags(&self) -> Result<Value> {
+        let sync = self.kept_profile()?;
+        let profile = &sync["profile"];
+        let flag = |key: &str| match profile.get(key) {
+            None => Ok(false),
+            Some(value) => value.as_bool().ok_or_else(unreadable),
+        };
+        Ok(json!({
+            "mustChangePassword":flag("keykeeperMustChangePassword")?,
+            "recoveryCode":flag("keykeeperRecoveryCode")?,
+            "strict":flag("keykeeperStrict")?,
+            "emailStopped":flag("keykeeperEmailStopped")?,
+            "masterPassword":!super::delete_account::no_master_password(&sync),
+        }))
+    }
+
+    pub fn signing_key_check(&mut self) -> Value {
+        signing_outcome(self.signing_call())
+    }
+
+    /// Only the comparison needs the open vault. In particular neither
+    /// round trip to the server should hold the accounts lock.
+    pub(crate) fn signing_call(&mut self) -> Result<SigningCall> {
+        let Some(hash) = self.personal.signing_hash.take() else {
+            return Ok(SigningCall::Nothing);
+        };
+        let vault = self.vault.as_ref().ok_or(Error::SignedOut)?;
+        let id = vault.user_id.clone();
+        let key = SigningKey::derive(vault.user_key(), &id)?;
+        if self.kept_profile()?["profile"]["keykeeperSigningKey"] == key.public_key_text() {
+            return Ok(SigningCall::Same);
+        }
+        let server = self.server.as_ref().ok_or(Error::SignedOut)?;
+        let session = self.session.as_mut().ok_or(Error::SignedOut)?;
+        if session.access_token.is_empty() {
+            server.refresh(session)?;
+        }
+        let pending = Arc::new(Mutex::new(Some(Registration { key, hash, id })));
+        self.personal.registering = Some(Arc::downgrade(&pending));
+        Ok(SigningCall::Register {
+            server: server.clone(),
+            access: session.access_token.clone(),
+            pending,
+        })
+    }
+
+    pub fn recovery_settings(&mut self) -> Result<Value> {
+        settings(self.request(Request::Settings)?)
+    }
+    pub fn recovery_set_waits(&mut self, password: &str, code: i32, second: i32) -> Result<Value> {
+        let (code, second) = (hours(code)?, hours(second)?);
+        let hash = self.checked_hash(password)?;
+        settings(self.request(Request::Waits {
+            hash: &hash,
+            code,
+            second,
+        })?)
+    }
+    pub fn recovery_new_code(&mut self, password: &str) -> Result<Zeroizing<String>> {
+        self.recovery_new_code_drop();
+        let hash = self.checked_hash(password)?;
+        let made = recovery_code::make(self.vault.as_ref().ok_or(Error::SignedOut)?.user_key())?;
+        self.personal.sheet = Some(Sheet {
+            hash,
+            proof: made.proof_hash,
+            wrap: made.wrap,
+        });
+        Ok(made.code)
+    }
+    pub fn recovery_new_code_drop(&mut self) {
+        self.personal.sheet = None;
+    }
+    pub fn recovery_new_code_save(&mut self) -> Result<Value> {
+        let sheet = self
+            .personal
+            .sheet
+            .take()
+            .ok_or_else(|| Error::Recovery("Make a new recovery code first.".into()))?;
+        settings(self.request(Request::Code {
+            hash: &sheet.hash,
+            proof: &sheet.proof,
+            wrap: &sheet.wrap,
+        })?)
+    }
+    pub fn recovery_code_off(&mut self, password: &str) -> Result<Value> {
+        let hash = self.checked_hash(password)?;
+        let result = settings(self.request(Request::CodeOff(&hash))?)?;
+        self.recovery_new_code_drop();
+        Ok(result)
+    }
+    pub fn recovery_strict_on(&mut self, password: &str) -> Result<Value> {
+        let hash = self.checked_hash(password)?;
+        let result = settings(self.request(Request::StrictOn(&hash))?)?;
+        self.recovery_new_code_drop();
+        Ok(result)
+    }
+    pub fn recovery_strict_off(&mut self, password: &str, only: bool) -> Result<Value> {
+        let hash = self.checked_hash(password)?;
+        settings(self.request(Request::StrictOff(&hash, only))?)
+    }
+
+    pub fn recovery_waiting(&mut self) -> Result<Value> {
+        let v = if self.session.is_some() {
+            self.request(Request::Waiting)?
+        } else {
+            self.push_call()?.recovery_waiting()?
+        };
+        let common = |r: &Value| {
+            ["device", "ipAddress", "location"]
+                .iter()
+                .all(|k| nullable(r, k, Value::is_string))
+        };
+        let valid = waits(&v)
+            && v["serverDate"].is_string()
+            && source(&v)
+            && nullable(&v, "notice", Value::is_string)
+            && rows(&v, "data", |r| {
+                common(r)
+                    && fields(
+                        r,
+                        &["id", "kind", "stage", "startedAt", "endsAt"],
+                        &["thisDevice", "approved", "endsTwoStep", "mayCancel"],
+                    )
+                    && nullable(r, "deviceType", Value::is_i64)
+                    && nullable(r, "organization", Value::is_string)
+            })
+            && rows(&v, "recent", |r| {
+                common(r)
+                    && fields(r, &["id", "kind", "what", "at"], &["afterRelease"])
+                    && nullable(r, "canceledBy", |by| {
+                        by["by"].is_string() && nullable(by, "device", Value::is_string)
+                    })
+            });
+        checked(v, valid)
+    }
+
+    pub fn recovery_cancel(&mut self, id: &str) -> Result<Value> {
+        let v = self.request(Request::Cancel(id))?;
+        let valid = v["id"] == id
+            && v["canceled"] == true
+            && fields(&v, &["kind"], &["afterRelease"])
+            && nullable(&v, "device", Value::is_string);
+        checked(v, valid)
+    }
+
+    pub fn sign_ins(&mut self) -> Result<Value> {
+        let v = self.request(Request::SignIns)?;
+        let common = |r: &Value| {
+            fields(
+                r,
+                &["deviceIdentifier", "device"],
+                &["thisDevice", "canSignOut"],
+            ) && r["deviceType"].is_i64()
+        };
+        let valid = source(&v)
+            && v["keptDays"].is_u64()
+            && rows(&v, "signedIn", |r| {
+                common(r) && fields(r, &["signedIn", "lastUsed"], &[])
+            })
+            && rows(&v, "data", |r| {
+                common(r)
+                    && fields(r, &["id", "date", "how", "ipAddress"], &[])
+                    && nullable(r, "location", Value::is_string)
+            });
+        checked(v, valid)
+    }
+
+    pub fn sign_out_device(&mut self, id: &str) -> Result<Value> {
+        let mut v = self.request(Request::SignOut(id))?;
+        if !v["signedOut"].is_string() {
+            return Err(unreadable());
+        }
+        v["thisDeviceSignedOut"] = json!(id == self.device_identifier());
+        Ok(v)
+    }
+
+    pub fn recovered_not_me(&mut self, id: &str) -> Result<Value> {
+        let v = self.request(Request::NotMe(id))?;
+        let valid = fields(
+            &v,
+            &["signedOut"],
+            &["mustChangePassword", "newPasswordSet"],
+        );
+        if valid && v["mustChangePassword"] == true {
+            let mut sync = self.kept_profile()?;
+            sync["profile"]["keykeeperMustChangePassword"] = true.into();
+            self.store.save_sync(&sync.to_string())?;
+        }
+        checked(v, valid)
+    }
+
+    pub(super) fn keep_recovered(&self, notice: Option<Recovered>) {
+        if let Some(n) = notice {
+            if let Ok(text) = serde_json::to_string(&n) {
+                let _ = self.store.write("recovered.json", &text);
+            }
+        } else {
+            self.store.remove("recovered.json");
+        }
+    }
+
+    fn seen(&self) -> Vec<String> {
+        self.store
+            .read("recovered-seen.json")
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+    pub fn recovered_notice(&self) -> Value {
+        let notice = self
+            .store
+            .read("recovered.json")
+            .and_then(|s| serde_json::from_str::<Recovered>(&s).ok())
+            .filter(|n| {
+                n.device_identifier != self.device_identifier() && !self.seen().contains(&n.id)
+            })
+            .map(|n| {
+                json!({"id":n.id,"kind":n.kind,"device":n.device,"at":n.at,"mayAnswer":n.may_answer})
+            });
+        json!({"notice":notice})
+    }
+    pub fn recovered_notice_seen(&self, id: &str) -> Result<()> {
+        if self.recovered_notice()["notice"]["id"] == id {
+            let mut seen = self.seen();
+            seen.push(id.into());
+            self.store
+                .write("recovered-seen.json", &json!(seen).to_string())?;
+        }
+        Ok(())
+    }
+
+    pub fn two_step_checkup(&mut self) -> Result<Value> {
+        let mut v = self.request(Request::Checkup)?;
+        if !v["due"].is_boolean() || !rows(&v, "providers", Value::is_u64) {
+            return Err(unreadable());
+        }
+        if self.store.read("checkup-date") == Some(Date::today().iso()) {
+            v["due"] = false.into();
+        }
+        Ok(v)
+    }
+    pub fn two_step_checkup_not_now(&self) -> Result<()> {
+        self.store.write("checkup-date", &Date::today().iso())
+    }
+    pub fn two_step_checkup_answer(&mut self, provider: u8, token: &str) -> Result<Value> {
+        let v = self.request(Request::Check(provider, token))?;
+        let valid = v["works"].is_boolean();
+        checked(v, valid)
+    }
+    pub fn checkup_key_request(&mut self) -> Result<()> {
+        self.personal.key_request = None;
+        let v = self.request(Request::KeyRequest)?;
+        let base = self.server.as_ref().ok_or(Error::SignedOut)?.base();
+        let options = super::Offer::read(&v, base)
+            .and_then(|offer| offer.security_key)
+            .ok_or_else(unreadable)?;
+        self.personal.key_request = Some(SecurityKeyRequest::new(&options, base)?);
+        Ok(())
+    }
+    pub fn checkup_request(&self) -> Result<SecurityKeyRequest> {
+        self.personal
+            .key_request
+            .clone()
+            .ok_or_else(|| Error::Recovery("Ask for a security key check first.".into()))
+    }
+    pub fn checkup_key_answer(
+        &mut self,
+        request: &SecurityKeyRequest,
+        answer: &super::KeyAnswer,
+    ) -> Result<Value> {
+        let pending = self.checkup_request()?;
+        if pending.client_data_json != request.client_data_json {
+            return Err(Error::Canceled);
+        }
+        self.personal.key_request = None;
+        let token = Zeroizing::new(pending.token(answer)?);
+        self.two_step_checkup_answer(super::two_step::SECURITY_KEY, &token)
+    }
+
+    pub fn two_step_setup_done(&mut self) {
+        self.personal.signing_up = false;
+        self.personal.setup = None;
+    }
+    pub(crate) fn setup_after_signup_step(&mut self) {
+        self.personal.signing_up = true;
+    }
+    pub(crate) fn setup_after_signup(&mut self, hash: Zeroizing<String>) {
+        self.personal.setup = Some(Setup {
+            hash,
+            verification: None,
+        });
+    }
+    fn setup(&mut self) -> Result<&mut Setup> {
+        self.personal.setup.as_mut().ok_or_else(|| {
+            Error::Recovery("Set up an authenticator app in the web vault after sign-up.".into())
+        })
+    }
+    pub fn authenticator_start(&mut self) -> Result<Value> {
+        let setup = self.setup()?;
+        setup.verification = None;
+        let hash = setup.hash.clone();
+        let mut v = self.request(Request::Authenticator(&hash))?;
+        let result = (|| {
+            if v["authenticator"]["enabled"] == true {
+                return Err(Error::Recovery(
+                    "An authenticator app is already set up.".into(),
+                ));
+            }
+            let key = v["authenticator"]["key"]
+                .as_str()
+                .filter(|s| {
+                    s.len() == 32
+                        && s.bytes()
+                            .all(|b| b.is_ascii_uppercase() || matches!(b, b'2'..=b'7'))
+                })
+                .ok_or_else(unreadable)?;
+            let token = v["userVerificationToken"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(unreadable)?;
+            let email = self.account().ok_or(Error::SignedOut)?.1;
+            let mut label = String::new();
+            for b in email.bytes() {
+                use std::fmt::Write;
+                if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+                    label.push(char::from(b));
+                } else {
+                    let _ = write!(label, "%{b:02X}");
+                }
+            }
+            self.setup()?.verification = Some(Zeroizing::new(token.to_owned()));
+            let uri = Zeroizing::new(format!(
+                "otpauth://totp/PassBundle:{label}?secret={key}&issuer=PassBundle"
+            ));
+            Ok(json!({"key":key,"uri":uri.as_str()}))
+        })();
+        crate::server::wipe_json(&mut v);
+        result
+    }
+    pub fn authenticator_finish(&mut self, key: &str, code: &str) -> Result<Value> {
+        let verification = self.setup()?.verification.clone().ok_or_else(|| {
+            Error::Recovery("Start setting up the authenticator app first.".into())
+        })?;
+        let mut v = self.request(Request::Activate {
+            key,
+            code,
+            verification: &verification,
+        })?;
+        self.two_step_setup_done();
+        let mut answer = json!({});
+        if let Some(code) = v["keykeeperRecoveryCode"].as_str() {
+            answer["twoStepRecoveryCode"] = json!(code);
+        }
+        let valid = v["authenticator"]["enabled"] == true;
+        crate::server::wipe_json(&mut v);
+        checked(answer, valid)
+    }
+
+    /// Once the server accepts the change the old session and password
+    /// must stop working here, even if the next sign-in needs a second step.
+    pub fn change_master_password(&mut self, current: &str, new: &str) -> Result<Step> {
+        let hash = self.checked_hash(current)?;
+        let mut sync = self.kept_profile()?;
+        let settings = self.settings.as_ref().ok_or(Error::SignedOut)?;
+        let server = settings.server.clone();
+        let email = settings.email.clone();
+        crate::password_rules::check(new, Some(&email), sync["profile"]["name"].as_str())
+            .map_err(Error::MasterPassword)?;
+        crate::master_password_policy::MasterPasswordPolicy::from_sync(&sync).check(new, &email)?;
+        let unchecked = crate::signup::leaked_check(new)?;
+        let kdf = crate::kdf::Kdf::from_prelogin(&settings.prelogin())?;
+        let master = crate::kdf::MasterKey::derive(new, &email, &kdf)?;
+        let new_hash = Zeroizing::new(master.login_hash(new));
+        let key = master
+            .stretch()
+            .encrypt(
+                &self
+                    .vault
+                    .as_ref()
+                    .ok_or(Error::SignedOut)?
+                    .user_key()
+                    .to_bytes(),
+            )
+            .to_string();
+        self.request(Request::Password {
+            current: &hash,
+            new: &new_hash,
+            key: &key,
+        })?;
+        self.lock();
+        if let Some(settings) = &self.settings {
+            super::forget_refresh_token(&*self.secrets, &self.store, settings);
+        }
+        crate::pin::forget(&self.store);
+        sync["profile"]["key"] = key.into();
+        sync["profile"]["keykeeperMustChangePassword"] = false.into();
+        if self.store.save_sync(&sync.to_string()).is_err() {
+            self.store.forget_vault();
+        }
+        self.set_check_state(crate::store::MasterPasswordCheck {
+            unchecked,
+            leaked: false,
+        });
+        self.sign_in(&server, &email, new)
+    }
+}
+
+/// The sheet has already been shown. A lost or unreadable answer
+/// cannot tell the person which of the two sheets the server kept.
+pub fn sheet_failure(error: &Error) -> &'static str {
+    if error.offline() || matches!(error, Error::Malformed(_)) {
+        "unknown"
+    } else {
+        "notSaved"
+    }
+}
+
+/// DESIGN.md, "After a Cancel, the fix for what it shows". A released
+/// request always takes precedence over the ordinary advice for its kind.
+pub fn after_cancel(kind: &str, device: &str, released: bool) -> Value {
+    if released {
+        return json!({
+            "sentence": "It was canceled after that device received your vault's key. Change your encryption key to lock it out.",
+            "action": "keyChange",
+        });
+    }
+    match kind {
+        "code" => json!({
+            "sentence": "Someone has your recovery code. Make a new one.",
+            "action": "newCode",
+        }),
+        "second-step" => json!({
+            "sentence": "Someone knows your master password. Change it.",
+            "action": "changePassword",
+        }),
+        "pin-reset" => {
+            let device = if device.is_empty() {
+                "that device"
+            } else {
+                device
+            };
+            json!({
+                "sentence": format!("Someone has {device} unlocked. Sign it out."),
+                "action": "signOutDevice",
+            })
+        }
+        "delete" => json!({
+            "sentence": "Someone may have your email. Change its password and turn on its own two-step login.",
+            "action": null,
+        }),
+        _ => json!({"sentence": null, "action": null}),
+    }
+}

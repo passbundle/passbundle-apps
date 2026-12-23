@@ -4,6 +4,14 @@
 //! writes down the addresses it was given and fails, as if none answered.
 //! So a test can say what a name is, with no DNS, and see which addresses a
 //! request would have connected to.
+//!
+//! And answers without a network, for the core's own unit tests of account
+//! calls (`answering`, app/personal_tests.rs): while a test runs inside it,
+//! every client made on that test's thread hands each request to the test's
+//! function, which answers with a status and a body; nothing is looked up or
+//! connected to. Only in the core's unit tests (`cfg(test)`), never in a
+//! build the apps use, and never for the integration tests in `tests/`,
+//! which stand in for a server on this computer's loopback address.
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -115,5 +123,59 @@ impl Connector for Pretend {
             .unwrap_or_else(PoisonError::into_inner)
             .push(details.addrs.to_vec());
         Err(Error::ConnectionFailed)
+    }
+}
+
+/// A stand-in for an account server and the leaked password check, with
+/// no listener: the method, the path, and the body, answered with a status
+/// (0 for no answer at all, as offline) and a body. Only clients made on the
+/// test's thread use these answers.
+type Reply = std::sync::Arc<dyn Fn(&str, &str, &str) -> (u16, String) + Send + Sync>;
+thread_local! {
+    static ANSWER: std::cell::RefCell<Option<Reply>> = const { std::cell::RefCell::new(None) };
+}
+pub(crate) fn answering<T>(
+    reply: impl Fn(&str, &str, &str) -> (u16, String) + Send + Sync + 'static,
+    test: impl FnOnce() -> T,
+) -> T {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            ANSWER.set(None);
+        }
+    }
+    let _reset = Reset;
+    ANSWER.set(Some(Arc::new(reply)));
+    test()
+}
+
+pub(super) fn with_answers(
+    config: super::ConfigBuilder<super::AgentScope>,
+) -> super::ConfigBuilder<super::AgentScope> {
+    match ANSWER.with_borrow(Clone::clone) {
+        Some(reply) => config.middleware(Answers(reply)),
+        None => config,
+    }
+}
+
+struct Answers(Reply);
+impl super::Middleware for Answers {
+    fn handle(
+        &self,
+        request: super::http::Request<super::SendBody>,
+        _next: super::MiddlewareNext,
+    ) -> Result<super::http::Response<super::Body>, Error> {
+        use std::io::Read;
+        let (parts, body) = request.into_parts();
+        let mut data = zeroize::Zeroizing::new(String::new());
+        body.into_reader().read_to_string(&mut data).unwrap();
+        let (status, text) = (self.0)(parts.method.as_str(), parts.uri.path(), &data);
+        if status == 0 {
+            return Err(Error::ConnectionFailed);
+        }
+        Ok(super::http::Response::builder()
+            .status(status)
+            .body(super::Body::builder().data(text))
+            .unwrap())
     }
 }

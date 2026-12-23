@@ -72,6 +72,10 @@ fn now() -> u64 {
 }
 
 impl PushCall {
+    pub(crate) fn recovery_waiting(&self) -> Result<Value> {
+        self.server
+            .recovery_as(&self.access_token, crate::server::RecoveryRequest::Waiting)
+    }
     pub(crate) fn new(server: Server, access_token: Zeroizing<String>, email: String) -> Self {
         PushCall {
             server,

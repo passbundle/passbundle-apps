@@ -69,8 +69,10 @@ fn text(ptr: *const c_char) -> String {
         .into_owned()
 }
 
-fn out(value: Value) -> *mut c_char {
-    CString::new(value.to_string())
+fn out(mut value: Value) -> *mut c_char {
+    let text = value.to_string();
+    crate::server::wipe_json(&mut value);
+    CString::new(text)
         .map(CString::into_raw)
         .unwrap_or(std::ptr::null_mut())
 }
@@ -1451,51 +1453,594 @@ pub unsafe extern "C" fn pb_sign_up(
     let (server, email, name) = (text(server), text(email), text(name));
     let password = Zeroizing::new(text(password));
     let name = Some(name).filter(|t| !t.trim().is_empty());
-    // The slow part (the master key, an RSA key pair) away from the app, so
-    // nothing else waits on it; a server address that can't be used first.
-    // On a thread of the core's own, as the server check waits on the
-    // network (`with_accounts_waiting`): on Dart's own thread, a signal from
-    // Dart ends the read, and the check says the server can't be reached.
-    let made = std::thread::scope(|scope| {
-        scope
-            .spawn(|| {
-                crate::server::Server::new(
-                    &server,
-                    crate::server::Device::this_one(&crate::server::Device::new_identifier()),
-                )
-                // A PassBundle server there, before the slow part.
-                .and_then(|s| s.check())
-                // The email and the master password's rules
-                // (password_rules.rs), then whether the master password is in
-                // a list of leaked passwords, asked of Have I Been Pwned
-                // itself (pwned_passwords.rs). With no answer it's taken, and
-                // asked about again at the next unlock.
-                .and_then(|_| crate::signup::check(&email, name.as_deref(), &password))
-                .and_then(|_| {
-                    let hash = crate::pwned_passwords::Hash::of(&password);
-                    match crate::pwned_passwords::times_seen(&hash) {
-                        Ok(0) => Ok(false),
-                        Ok(_) => Err(Error::MasterPassword(
-                            crate::password_rules::Refusal::Leaked,
-                        )),
-                        Err(crate::pwned_passwords::Unanswered) => Ok(true),
-                    }
-                })
-                .and_then(|unchecked| {
-                    crate::signup::NewAccount::make(&email, name.as_deref(), &password)
-                        .map(|account| (account, unchecked))
-                })
-            })
-            .join()
+    out(waiting(|| {
+        let prepared = match crate::signup::PreparedAccount::prepare(
+            server,
+            &email,
+            name.as_deref(),
+            password,
+        ) {
+            Ok(p) => p,
+            Err(e) => return failed(e),
+        };
+        accounts_value(|a| {
+            let result = a.register(
+                &prepared.server,
+                &prepared.account,
+                &prepared.password,
+                prepared.unchecked,
+            );
+            signed_in(a, result)
+        })
+    }))
+}
+
+// Personal account recovery (DESIGN.md, "Getting back into a personal account").
+fn recovery_result(result: crate::Result<Value>) -> Value {
+    match result {
+        Ok(mut value) => {
+            value["ok"] = true.into();
+            value
+        }
+        Err(e) => failed(e),
+    }
+}
+
+fn sheet_words(result: crate::Result<Zeroizing<String>>) -> Value {
+    recovery_result(
+        result.map(|words| json!({"words":words.split_ascii_whitespace().collect::<Vec<_>>()})),
+    )
+}
+
+// A device name isn't unique. Only an identifier or an explicit session
+// end can tell us to remove the account on this device.
+fn device_result(
+    accounts: &mut Accounts,
+    id: &str,
+    call: impl FnOnce(&mut App) -> crate::Result<Value>,
+) -> Value {
+    let mut ended = false;
+    let mut answer = on_account(accounts, id, NotLocal::Account, |app| {
+        let result = call(app);
+        ended = matches!(result, Err(Error::RecoverySessionEnded));
+        recovery_result(result)
     });
-    let (account, unchecked) = match made {
-        Ok(Ok(made)) => made,
-        Ok(Err(e)) => return out(failed(e)),
-        Err(_) => return out(json!({ "ok": false, "error": STOPPED })),
-    };
-    with_accounts_waiting(|accounts| {
-        let result = accounts.register(&server, &account, &password, unchecked);
-        signed_in(accounts, result)
+    if ended || answer["thisDeviceSignedOut"] == true || answer["sessionEnded"] == true {
+        accounts.sign_out(id);
+        let mut list = accounts_json(accounts);
+        answer["thisDeviceSignedOut"] = true.into();
+        answer["active"] = list["active"].take();
+        answer["accounts"] = list["accounts"].take();
+    }
+    answer
+}
+
+/// Checks the server and password and makes the keys in memory. Answers {ok}.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_sign_up_prepare(
+    server: *const c_char,
+    email: *const c_char,
+    name: *const c_char,
+    password: *const c_char,
+) -> *mut c_char {
+    let server = text(server);
+    let email = text(email);
+    let name = text(name);
+    let password = Zeroizing::new(text(password));
+    out(waiting(|| {
+        let mut generation = None;
+        let start = accounts_value(|a| {
+            generation = Some(a.drop_signup());
+            json!({"ok":true})
+        });
+        let Some(generation) = generation else {
+            return start;
+        };
+        let name = (!name.trim().is_empty()).then_some(name.as_str());
+        match crate::signup::PreparedAccount::prepare(server, &email, name, password) {
+            Ok(prepared) => accounts_value(|a| done(a.keep_signup(generation, prepared))),
+            Err(e) => failed(e),
+        }
+    }))
+}
+
+/// Replaces the prepared sheet. Answers {ok, words} in order.
+///
+/// # Safety
+/// No pointers are required.
+#[no_mangle]
+pub extern "C" fn pb_sign_up_recovery_code() -> *mut c_char {
+    with_accounts(|a| sheet_words(a.prepared_signup().and_then(|p| p.make_code())))
+}
+
+/// Discards just the prepared sheet. Answers {ok}.
+///
+/// # Safety
+/// No pointers are required.
+#[no_mangle]
+pub extern "C" fn pb_sign_up_forget_code() -> *mut c_char {
+    with_accounts(|a| {
+        if let Ok(p) = a.prepared_signup() {
+            p.forget_code();
+        }
+        json!({"ok":true})
+    })
+}
+
+/// Registers the chosen code or Strict. Answers as pb_sign_up.
+///
+/// # Safety
+/// No pointers are required.
+#[no_mangle]
+pub extern "C" fn pb_sign_up_finish(strict: bool) -> *mut c_char {
+    with_accounts_waiting(|a| {
+        let result = a.finish_signup(strict);
+        signed_in(a, result)
+    })
+}
+
+/// Leaves sign-up and forgets the keys and code. Answers {ok}.
+///
+/// # Safety
+/// No pointers are required.
+#[no_mangle]
+pub extern "C" fn pb_sign_up_drop() -> *mut c_char {
+    with_accounts(|a| {
+        a.drop_signup();
+        json!({"ok":true})
+    })
+}
+
+/// Checks the server before sign-up. Answers {ok, known, sendsEmail, newDeviceCheck}.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_server_recovery_config(server: *const c_char) -> *mut c_char {
+    let server = text(server);
+    out(waiting(|| {
+        use crate::server::{Device, Server};
+        recovery_result(
+            Server::new(&server, Device::this_one(&Device::new_identifier()))
+                .and_then(|s| s.recovery_config()),
+        )
+    }))
+}
+
+/// Tries registration once this unlock. Answers {ok, outcome, why?}.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_signing_key_check(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    out(waiting(|| {
+        let mut call = None;
+        let answer = app_value(&account, |app| {
+            call = Some(app.signing_call());
+            Value::Null
+        });
+        match call {
+            Some(call) => recovery_result(Ok(crate::app::personal::signing_outcome(call))),
+            None => answer,
+        }
+    }))
+}
+
+/// Reads the kept sync even while locked. Answers {ok, mustChangePassword, recoveryCode, strict, emailStopped, masterPassword}.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_recovery_flags(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_app_waiting(&account, |app| recovery_result(app.recovery_flags()))
+}
+
+/// Answers {ok, notice} for an unseen recovery on another device.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_recovered_notice(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_app_waiting(&account, |app| recovery_result(Ok(app.recovered_notice())))
+}
+
+/// Remembers the recovery shown on this device. Answers {ok}.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_recovered_notice_seen(
+    account: *const c_char,
+    id: *const c_char,
+) -> *mut c_char {
+    let account = text(account);
+    let id = text(id);
+    with_app_waiting(&account, |app| done(app.recovered_notice_seen(&id)))
+}
+
+/// Reports another device's recovery. Answers {ok, signedOut, mustChangePassword, newPasswordSet}.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_recovered_not_me(
+    account: *const c_char,
+    id: *const c_char,
+) -> *mut c_char {
+    let account = text(account);
+    let id = text(id);
+    with_accounts_waiting(|a| device_result(a, &account, |app| app.recovered_not_me(&id)))
+}
+
+/// Gets this account's ways back. Answers {ok, code, waits, strict, sendsEmail}.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_recovery_settings(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_app_waiting(&account, |app| recovery_result(app.recovery_settings()))
+}
+
+/// Changes waits in hours, leaving -1 unchanged. Answers with ok and Settings.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_recovery_set_waits(
+    account: *const c_char,
+    password: *const c_char,
+    code_hours: i32,
+    second_step_hours: i32,
+) -> *mut c_char {
+    let account = text(account);
+    let password = Zeroizing::new(text(password));
+    with_app_waiting(&account, |app| {
+        recovery_result(app.recovery_set_waits(&password, code_hours, second_step_hours))
+    })
+}
+
+/// Prepares a replacement sheet. Answers {ok, words} before sending anything.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_recovery_new_code(
+    account: *const c_char,
+    password: *const c_char,
+) -> *mut c_char {
+    let account = text(account);
+    let password = Zeroizing::new(text(password));
+    with_app_waiting(&account, |app| {
+        sheet_words(app.recovery_new_code(&password))
+    })
+}
+
+/// Sends and forgets the prepared code. Answers with ok and Settings, or notSaved or unknown.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_recovery_new_code_save(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_app_waiting(&account, |app| match app.recovery_new_code_save() {
+        Ok(v) => recovery_result(Ok(v)),
+        Err(e) => {
+            let field = crate::app::personal::sheet_failure(&e);
+            let mut result = failed(e);
+            result[field] = json!(true);
+            result
+        }
+    })
+}
+
+/// Discards the unsent sheet and hash. Answers {ok}.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_recovery_new_code_drop(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_app_waiting(&account, |app| {
+        app.recovery_new_code_drop();
+        json!({"ok":true})
+    })
+}
+
+/// Turns off the recovery code. Answers with ok and Settings.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_recovery_code_off(
+    account: *const c_char,
+    password: *const c_char,
+) -> *mut c_char {
+    let account = text(account);
+    let password = Zeroizing::new(text(password));
+    with_app_waiting(&account, |app| {
+        recovery_result(app.recovery_code_off(&password))
+    })
+}
+
+/// Turns on Strict. Answers with ok and Settings.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_recovery_strict_on(
+    account: *const c_char,
+    password: *const c_char,
+) -> *mut c_char {
+    let account = text(account);
+    let password = Zeroizing::new(text(password));
+    with_app_waiting(&account, |app| {
+        recovery_result(app.recovery_strict_on(&password))
+    })
+}
+
+/// Starts turning off Strict or just its passkey rule. Answers with ok and Settings.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_recovery_strict_off(
+    account: *const c_char,
+    password: *const c_char,
+    passkey_only: bool,
+) -> *mut c_char {
+    let account = text(account);
+    let password = Zeroizing::new(text(password));
+    with_app_waiting(&account, |app| {
+        recovery_result(app.recovery_strict_off(&password, passkey_only))
+    })
+}
+
+/// Lists requests even while locked. Answers with ok, data, recent, waits, notice, locationSource and serverDate.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_recovery_waiting(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_app_waiting(&account, |app| recovery_result(app.recovery_waiting()))
+}
+
+/// Cancels a request. Answers {ok, canceled, id, kind, device, afterRelease}.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_recovery_cancel(
+    account: *const c_char,
+    id: *const c_char,
+) -> *mut c_char {
+    let account = text(account);
+    let id = text(id);
+    with_app_waiting(&account, |app| recovery_result(app.recovery_cancel(&id)))
+}
+
+/// Answers {sentence, action} for a canceled request.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_recovery_after_cancel(
+    kind: *const c_char,
+    device: *const c_char,
+    after_release: bool,
+) -> *mut c_char {
+    let kind = text(kind);
+    let device = text(device);
+    caught(|| {
+        recovery_result(Ok(crate::app::personal::after_cancel(
+            &kind,
+            &device,
+            after_release,
+        )))
+    })
+}
+
+/// Gets sign-in history. Answers {ok, signedIn, data, keptDays, locationSource}.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_sign_ins(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_app_waiting(&account, |app| recovery_result(app.sign_ins()))
+}
+
+/// Signs out one device, here too if this one. Answers {ok, signedOut, thisDeviceSignedOut}.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_sign_out_device(
+    account: *const c_char,
+    device_identifier: *const c_char,
+) -> *mut c_char {
+    let account = text(account);
+    let device_identifier = text(device_identifier);
+    with_accounts_waiting(|a| {
+        device_result(a, &account, |app| app.sign_out_device(&device_identifier))
+    })
+}
+
+/// Asks whether to check the second step. Answers {ok, due, providers}.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_two_step_checkup(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_app_waiting(&account, |app| recovery_result(app.two_step_checkup()))
+}
+
+/// Hides the check-up until tomorrow. Answers {ok}.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_two_step_checkup_not_now(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_app_waiting(&account, |app| done(app.two_step_checkup_not_now()))
+}
+
+/// Checks a second step. Answers {ok, works}.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_two_step_checkup_answer(
+    account: *const c_char,
+    provider: u8,
+    token: *const c_char,
+) -> *mut c_char {
+    let account = text(account);
+    let token = Zeroizing::new(text(token));
+    with_app_waiting(&account, |app| {
+        recovery_result(app.two_step_checkup_answer(provider, &token))
+    })
+}
+
+/// Prepares the check-up's own WebAuthn challenge. Answers {ok}.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_two_step_checkup_key_request(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_app_waiting(&account, |app| done(app.checkup_key_request()))
+}
+
+/// Asks the key with an optional PIN and sends its answer. Answers {ok, works} or securityKeyPin.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_two_step_checkup_key_answer(
+    account: *const c_char,
+    pin: *const c_char,
+    last_try: bool,
+) -> *mut c_char {
+    let account = text(account);
+    let pin = Zeroizing::new(text(pin));
+    out(waiting(|| {
+        let mut request = None;
+        let asked = accounts_value(|a| {
+            on_account(a, &account, NotLocal::Account, |app| {
+                match app.checkup_request() {
+                    Ok(r) => {
+                        request = Some(r);
+                        json!({"ok":true})
+                    }
+                    Err(e) => failed(e),
+                }
+            })
+        });
+        let Some(request) = request else { return asked };
+        let pin = if pin.is_empty() {
+            None
+        } else {
+            match crate::security_key::Pin::new(&pin, last_try) {
+                Ok(p) => Some(p),
+                Err(e) => return failed(e),
+            }
+        };
+        let answer = match crate::security_key::ask(&request, pin.as_ref()) {
+            Ok(answer) => answer,
+            Err(e) => return failed(e),
+        };
+        accounts_value(|a| {
+            on_account(a, &account, NotLocal::Account, |app| {
+                recovery_result(app.checkup_key_answer(&request, &answer))
+            })
+        })
+    }))
+}
+
+/// Leaves post-sign-up setup and wipes its credentials. Answers {ok}.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_two_step_setup_done(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_app_waiting(&account, |app| {
+        app.two_step_setup_done();
+        json!({"ok":true})
+    })
+}
+
+/// Starts setup after sign-up. Answers {ok, key, uri}.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_authenticator_start(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_app_waiting(&account, |app| recovery_result(app.authenticator_start()))
+}
+
+/// Checks the first code. Answers {ok, twoStepRecoveryCode?}.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_authenticator_finish(
+    account: *const c_char,
+    key: *const c_char,
+    code: *const c_char,
+) -> *mut c_char {
+    let account = text(account);
+    let key = Zeroizing::new(text(key));
+    let code = Zeroizing::new(text(code));
+    with_app_waiting(&account, |app| {
+        recovery_result(app.authenticator_finish(&key, &code))
+    })
+}
+
+/// Encodes a link on this device. Answers {ok, size, modules} in rows.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_qr(input: *const c_char) -> *mut c_char {
+    let input = Zeroizing::new(text(input));
+    caught(|| {
+        recovery_result(
+            crate::qr::encode(&input)
+                .map(|modules| json!({"size":modules.len(),"modules":modules})),
+        )
+    })
+}
+
+/// Changes the master password and signs in again. Answers as pb_sign_in.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_change_master_password(
+    account: *const c_char,
+    current: *const c_char,
+    new: *const c_char,
+) -> *mut c_char {
+    let account = text(account);
+    let current = Zeroizing::new(text(current));
+    let new = Zeroizing::new(text(new));
+    with_accounts_waiting(|a| {
+        if a.is_local(&account) {
+            return NotLocal::Account.refused();
+        }
+        let result = a.change_master_password(&account, &current, &new);
+        signed_in(a, result)
     })
 }
 
@@ -7269,7 +7814,9 @@ pub extern "C" fn pb_local_restore_cancel() -> *mut c_char {
 pub unsafe extern "C" fn pb_free(ptr: *mut c_char) {
     if !ptr.is_null() {
         // SAFETY: ptr came from CString::into_raw in this module and is freed once.
-        drop(unsafe { CString::from_raw(ptr) });
+        drop(Zeroizing::new(
+            unsafe { CString::from_raw(ptr) }.into_bytes_with_nul(),
+        ));
     }
 }
 

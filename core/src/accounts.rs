@@ -159,6 +159,8 @@ pub struct Accounts {
     /// once its vault has come down (`promote`). Made when first asked for,
     /// in a folder of its own that nothing is written to before then.
     adding: Option<App>,
+    prepared: Option<crate::signup::PreparedAccount>,
+    preparing: u64,
     /// The account whose sign-in waits for its second step, or for another
     /// device's approval: one of `list` (signing in again), or "" for
     /// `adding`.
@@ -317,6 +319,8 @@ impl Accounts {
             list: Vec::new(),
             active,
             adding: None,
+            prepared: None,
+            preparing: 0,
             signing_in: None,
             install,
             last: index.last.clone(),
@@ -394,6 +398,8 @@ impl Accounts {
             list: Vec::new(),
             active,
             adding: None,
+            prepared: None,
+            preparing: 0,
             signing_in: None,
             install,
             last: None,
@@ -1409,7 +1415,80 @@ impl Accounts {
                 pending.remove(&kept_server, &kept_email);
             }
         }
-        self.after(&id, made)
+        let accepted = made.is_ok();
+        let result = self.after(&id, made);
+        // A promotion failure after registration still means the server
+        // has the account. Never offer to send this sheet again.
+        if accepted && account.choice.is_some() {
+            result.map_err(|why| Error::AccountMade {
+                sure: true,
+                why: Box::new(why),
+            })
+        } else {
+            result
+        }
+    }
+
+    /// Drop the sheet before preparing another account. A slow preparation
+    /// that finishes after Back, or after a newer one, cannot replace it.
+    pub fn drop_signup(&mut self) -> u64 {
+        self.prepared = None;
+        self.preparing = self.preparing.wrapping_add(1);
+        self.preparing
+    }
+    pub fn keep_signup(
+        &mut self,
+        generation: u64,
+        prepared: crate::signup::PreparedAccount,
+    ) -> Result<()> {
+        if self.preparing != generation {
+            return Err(Error::Canceled);
+        }
+        self.prepared = Some(prepared);
+        Ok(())
+    }
+    pub fn prepared_signup(&mut self) -> Result<&mut crate::signup::PreparedAccount> {
+        self.prepared
+            .as_mut()
+            .ok_or_else(|| Error::Recovery("Start making your account again.".into()))
+    }
+    pub fn finish_signup(&mut self, strict: bool) -> Result<Step> {
+        self.prepared_signup()?.choose(strict)?;
+        let prepared = self.prepared.take().ok_or(Error::Canceled)?;
+        let result = self.register(
+            &prepared.server,
+            &prepared.account,
+            &prepared.password,
+            prepared.unchecked,
+        );
+        match &result {
+            Ok(Step::Done) => {
+                if let Some(app) = self.active_app() {
+                    app.setup_after_signup(prepared.account.login_hash);
+                }
+            }
+            Ok(_) => {
+                if let Some(app) = self.adding.as_mut() {
+                    app.setup_after_signup_step();
+                }
+            }
+            Err(Error::AccountMade { sure: true, .. }) => {}
+            Err(_) => self.prepared = Some(prepared),
+        }
+        result
+    }
+
+    pub fn change_master_password(&mut self, id: &str, current: &str, new: &str) -> Result<Step> {
+        let step = self
+            .app_kept(id)
+            .ok_or(Error::SignedOut)?
+            .change_master_password(current, new);
+        if step.is_ok() {
+            self.give_up_others(id);
+            self.after(id, step)
+        } else {
+            step
+        }
     }
 
     /// Two-step login's second step, for the sign-in waiting for it.

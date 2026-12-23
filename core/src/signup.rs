@@ -27,8 +27,114 @@ pub const KDF: Kdf = Kdf::Argon2id {
     parallelism: 4,
 };
 
+/// What a personal sign-up chose on "If you forget your master password"
+/// (DESIGN.md in the meta repo, "Strict: no way back (D54)", "At personal
+/// sign-up, a step of its own"): Strict, sent as `keykeeperStrict` with no
+/// code; or a recovery code, of which only its proof's hash and its wrap of
+/// the user key go with the account ("The recovery code (D47.1)", "Making
+/// it"). The words themselves are handed to the sheet and never kept here.
+pub(crate) enum Choice {
+    Strict,
+    Code { proof_hash: String, wrap: String },
+}
+
+/// A sign-up between its master password and the server: the account's new
+/// keys made (the slow part), so a recovery code can be made for its user
+/// key and shown before anything is sent. In the core's memory only, one at
+/// a time (accounts.rs), and dropped when the person leaves sign-up or the
+/// server has the account. It holds what signing in after registering needs
+/// (the master password, wiped when dropped) and the raw user key, for a
+/// new code if the person goes back and picks again.
+pub struct PreparedAccount {
+    pub server: String,
+    pub password: Zeroizing<String>,
+    pub account: NewAccount,
+    pub unchecked: bool,
+    raw: Zeroizing<Vec<u8>>,
+}
+
+/// Whether a new master password is in Have I Been Pwned's list
+/// (pwned_passwords.rs): refused if it is, and taken if the service can't be
+/// reached (`Ok(true)`: asked again at the next unlock with it, DESIGN.md,
+/// "Master password rules (D47.3)").
+pub fn leaked_check(password: &str) -> Result<bool> {
+    use crate::pwned_passwords::{times_seen, Hash, Unanswered};
+    match times_seen(&Hash::of(password)) {
+        Ok(0) => Ok(false),
+        Ok(_) => Err(Error::MasterPassword(
+            crate::password_rules::Refusal::Leaked,
+        )),
+        Err(Unanswered) => Ok(true),
+    }
+}
+
+impl PreparedAccount {
+    /// The server checked, the rules and the leaked passwords' check, then
+    /// the new keys, as `pb_sign_up` made them.
+    pub fn prepare(
+        server: String,
+        email: &str,
+        name: Option<&str>,
+        password: Zeroizing<String>,
+    ) -> Result<Self> {
+        use crate::server::{Device, Server};
+        Server::new(&server, Device::this_one(&Device::new_identifier()))?.check()?;
+        check(email, name, &password)?;
+        let unchecked = leaked_check(&password)?;
+        let key = SymmetricKey::generate();
+        let account = NewAccount::with(
+            email,
+            name,
+            &password,
+            &KDF,
+            &key,
+            &PrivateKey::generate()?,
+            None,
+        )?;
+        Ok(Self {
+            server,
+            password,
+            account,
+            unchecked,
+            raw: key.to_bytes(),
+        })
+    }
+
+    /// A new recovery code for this account's user key, which replaces any
+    /// made before: its words, for the sheet.
+    pub fn make_code(&mut self) -> Result<Zeroizing<String>> {
+        self.forget_code();
+        let made = crate::recovery_code::make(&SymmetricKey::from_bytes(&self.raw)?)?;
+        self.account.choice = Some(Choice::Code {
+            proof_hash: made.proof_hash,
+            wrap: made.wrap,
+        });
+        Ok(made.code)
+    }
+
+    /// Strict was picked, or the person went back past the step: the code
+    /// made is forgotten, and nothing of it is sent.
+    pub fn forget_code(&mut self) {
+        self.account.choice = None;
+    }
+
+    /// What's sent with the account: Strict (dropping any code), or the code
+    /// made for it. Neither is refused here.
+    pub fn choose(&mut self, strict: bool) -> Result<()> {
+        if strict {
+            self.account.choice = Some(Choice::Strict);
+        } else if !matches!(self.account.choice, Some(Choice::Code { .. })) {
+            return Err(Error::Recovery(
+                "Choose what happens if you forget your master password first.".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// A new account, ready for the server: everything in it is safe to send.
 pub struct NewAccount {
+    pub(crate) choice: Option<Choice>,
     pub email: String,
     pub name: Option<String>,
     /// What signing in sends: the server's credential, wiped when dropped.
@@ -85,6 +191,7 @@ impl NewAccount {
         };
         let hybrid = HybridKey::generate();
         Ok(NewAccount {
+            choice: None,
             email: normalize_email(email),
             name: name
                 .map(str::trim)
@@ -111,7 +218,7 @@ impl NewAccount {
                 parallelism,
             } => (1, iterations, Some(memory_mib), Some(parallelism)),
         };
-        json!({
+        let mut body = json!({
             "email": self.email,
             "emailVerificationToken": token,
             "masterPasswordHash": self.login_hash.as_str(),
@@ -126,7 +233,16 @@ impl NewAccount {
             "kdfIterations": iterations,
             "kdfMemory": memory,
             "kdfParallelism": parallelism,
-        })
+        });
+        match &self.choice {
+            Some(Choice::Code { proof_hash, wrap }) => {
+                body["keykeeperRecoveryCodeProofHash"] = json!(proof_hash);
+                body["keykeeperRecoveryCodeWrap"] = json!(wrap);
+            }
+            Some(Choice::Strict) => body["keykeeperStrict"] = true.into(),
+            None => {}
+        }
+        body
     }
 }
 

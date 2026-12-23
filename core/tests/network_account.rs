@@ -154,6 +154,53 @@ fn signed_in(server: &Server, password: &str) -> Session {
     }
 }
 
+/// Account recovery requests shared by the network and redirect walks.
+fn recovery_requests() -> Vec<passbundle_core::server::RecoveryRequest<'static>> {
+    use passbundle_core::server::RecoveryRequest::*;
+    vec![
+        Challenge,
+        Register {
+            hash: "hash",
+            public: "public",
+            challenge: "challenge",
+            signature: "signature",
+        },
+        Settings,
+        Waits {
+            hash: "hash",
+            code: Some(72),
+            second: None,
+        },
+        Code {
+            hash: "hash",
+            proof: "proof",
+            wrap: "wrap",
+        },
+        CodeOff("hash"),
+        StrictOn("hash"),
+        StrictOff("hash", false),
+        Waiting,
+        Cancel("request-1"),
+        NotMe("request-1"),
+        SignIns,
+        SignOut("device-1"),
+        Checkup,
+        KeyRequest,
+        Check(0, "123456"),
+        Authenticator("hash"),
+        Activate {
+            key: "key",
+            code: "123456",
+            verification: "test",
+        },
+        Password {
+            current: "hash",
+            new: "new",
+            key: "wrap",
+        },
+    ]
+}
+
 /// Every call the core has to the account's server. Each one's answer is
 /// read by its own tests, so here it may be one the call refuses: that it
 /// was asked, and written down, is what counts.
@@ -183,6 +230,10 @@ fn call_everything(server: &Server, session: &mut Session, password: &str) {
     let _ = server.dismiss_two_step_nudge(session);
     let _ = server.set_passkey_ask_again(session, "chosenSites", Some("2.a|b|c"), "hash");
     let _ = server.delete_account(session, "hash");
+    let _ = server.recovery_config();
+    for request in recovery_requests() {
+        let _ = server.recovery(session, request);
+    }
     let _ = server.organization_keys(session, ORG);
     let wrapped = core_vectors()["keys"]["encryptedOrganizationKey"].clone();
     let wrapped = EncString::parse(wrapped.as_str().unwrap()).unwrap();
@@ -470,6 +521,13 @@ fn no_request_an_account_makes_follows_a_redirect() {
     // there. Plain HTTP elsewhere isn't said.
     let not_a_server = Err(Error::NotAServer(host.clone()));
     assert_eq!(server.check(), not_a_server);
+    assert_eq!(server.recovery_config().map(|_| ()), not_a_server);
+    for request in recovery_requests() {
+        redirected(
+            "recovery",
+            server.recovery(&mut session, request).map(|_| ()),
+        );
+    }
     assert_eq!(server.prelogin(EMAIL).map(|_| ()), not_a_server);
     assert_eq!(server.sign_in(EMAIL, password).map(|_| ()), not_a_server);
 

@@ -275,6 +275,71 @@ fn every_call_on(on: &On, walked: &mut Walked) {
             pb_set_passkey_ask_again(id, every_site.as_ptr(), none.as_ptr(), not_it.as_ptr()),
         );
         // The same: an account isn't deleted, and nothing is sent.
+        put("pb_signing_key_check", pb_signing_key_check(id));
+        put("pb_recovery_flags", pb_recovery_flags(id));
+        put("pb_recovered_notice", pb_recovered_notice(id));
+        put(
+            "pb_recovered_notice_seen",
+            pb_recovered_notice_seen(id, gone.as_ptr()),
+        );
+        put(
+            "pb_recovered_not_me",
+            pb_recovered_not_me(id, gone.as_ptr()),
+        );
+        put("pb_recovery_settings", pb_recovery_settings(id));
+        put(
+            "pb_recovery_set_waits",
+            pb_recovery_set_waits(id, not_it.as_ptr(), -1, -1),
+        );
+        put(
+            "pb_recovery_new_code",
+            pb_recovery_new_code(id, not_it.as_ptr()),
+        );
+        put("pb_recovery_new_code_save", pb_recovery_new_code_save(id));
+        put("pb_recovery_new_code_drop", pb_recovery_new_code_drop(id));
+        put(
+            "pb_recovery_code_off",
+            pb_recovery_code_off(id, not_it.as_ptr()),
+        );
+        put(
+            "pb_recovery_strict_on",
+            pb_recovery_strict_on(id, not_it.as_ptr()),
+        );
+        put(
+            "pb_recovery_strict_off",
+            pb_recovery_strict_off(id, not_it.as_ptr(), false),
+        );
+        put("pb_recovery_waiting", pb_recovery_waiting(id));
+        put("pb_recovery_cancel", pb_recovery_cancel(id, gone.as_ptr()));
+        put("pb_sign_ins", pb_sign_ins(id));
+        put("pb_sign_out_device", pb_sign_out_device(id, gone.as_ptr()));
+        put("pb_two_step_checkup", pb_two_step_checkup(id));
+        put(
+            "pb_two_step_checkup_not_now",
+            pb_two_step_checkup_not_now(id),
+        );
+        put(
+            "pb_two_step_checkup_answer",
+            pb_two_step_checkup_answer(id, 0, not_it.as_ptr()),
+        );
+        put(
+            "pb_two_step_checkup_key_request",
+            pb_two_step_checkup_key_request(id),
+        );
+        put(
+            "pb_two_step_checkup_key_answer",
+            pb_two_step_checkup_key_answer(id, none.as_ptr(), false),
+        );
+        put("pb_two_step_setup_done", pb_two_step_setup_done(id));
+        put("pb_authenticator_start", pb_authenticator_start(id));
+        put(
+            "pb_authenticator_finish",
+            pb_authenticator_finish(id, not_it.as_ptr(), not_it.as_ptr()),
+        );
+        put(
+            "pb_change_master_password",
+            pb_change_master_password(id, not_it.as_ptr(), not_it.as_ptr()),
+        );
         put("pb_delete_account", pb_delete_account(id, not_it.as_ptr()));
         put("pb_plans", pb_plans(id));
         put("pb_own_health_seen_by", pb_own_health_seen_by(id));
@@ -466,8 +531,16 @@ fn every_call_on(on: &On, walked: &mut Walked) {
 
 /// The calls that aren't about a vault, and why: the walk doesn't make
 /// them.
-const NOT_ABOUT_A_VAULT: [(&str, &str); 66] = [
+const NOT_ABOUT_A_VAULT: [(&str, &str); 74] = [
     ("pb_sign_in", "signing in to an account"),
+    ("pb_sign_up_prepare", "making an account"),
+    ("pb_sign_up_recovery_code", "making an account"),
+    ("pb_sign_up_forget_code", "making an account"),
+    ("pb_sign_up_finish", "making an account"),
+    ("pb_sign_up_drop", "making an account"),
+    ("pb_server_recovery_config", "checking a server"),
+    ("pb_recovery_after_cancel", "wording after cancellation"),
+    ("pb_qr", "encoding text"),
     ("pb_sign_up", "making an account"),
     ("pb_finish_sign_in", "signing in: two-step login"),
     ("pb_sign_in_with_device", "signing in with another device"),
@@ -1567,6 +1640,32 @@ fn every_call_on_a_local_vault_sends_nothing_and_each_refusal_says_so() {
         ("pb_master_password_leaked_said", ACCOUNT),
         ("pb_passkey_ask_again", ACCOUNT),
         ("pb_set_passkey_ask_again", ACCOUNT),
+        ("pb_signing_key_check", ACCOUNT),
+        ("pb_recovery_flags", ACCOUNT),
+        ("pb_recovered_notice", ACCOUNT),
+        ("pb_recovered_notice_seen", ACCOUNT),
+        ("pb_recovered_not_me", ACCOUNT),
+        ("pb_recovery_settings", ACCOUNT),
+        ("pb_recovery_set_waits", ACCOUNT),
+        ("pb_recovery_new_code", ACCOUNT),
+        ("pb_recovery_new_code_save", ACCOUNT),
+        ("pb_recovery_new_code_drop", ACCOUNT),
+        ("pb_recovery_code_off", ACCOUNT),
+        ("pb_recovery_strict_on", ACCOUNT),
+        ("pb_recovery_strict_off", ACCOUNT),
+        ("pb_recovery_waiting", ACCOUNT),
+        ("pb_recovery_cancel", ACCOUNT),
+        ("pb_sign_ins", ACCOUNT),
+        ("pb_sign_out_device", ACCOUNT),
+        ("pb_two_step_checkup", ACCOUNT),
+        ("pb_two_step_checkup_not_now", ACCOUNT),
+        ("pb_two_step_checkup_answer", ACCOUNT),
+        ("pb_two_step_checkup_key_request", ACCOUNT),
+        ("pb_two_step_checkup_key_answer", ACCOUNT),
+        ("pb_two_step_setup_done", ACCOUNT),
+        ("pb_authenticator_start", ACCOUNT),
+        ("pb_authenticator_finish", ACCOUNT),
+        ("pb_change_master_password", ACCOUNT),
         ("pb_delete_account", ACCOUNT),
         ("pb_plans", ACCOUNT),
         ("pb_own_health_seen_by", ACCOUNT),

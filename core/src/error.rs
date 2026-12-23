@@ -129,6 +129,10 @@ pub enum Error {
     Redirected(String),
     /// The server answered with an error, in its words.
     Server(String),
+    /// A recovery refusal, already a complete sentence.
+    Recovery(String),
+    /// A recovery request made with a session the server has ended.
+    RecoverySessionEnded,
     /// The server answered with an error status, and no words of its own.
     Status(u16),
     /// The server says to slow down (429).
@@ -273,7 +277,7 @@ impl Error {
     pub fn signed_out(&self) -> bool {
         match self {
             Error::ImportUnsure { why } => why.signed_out(),
-            e => *e == Error::SignedOut,
+            e => matches!(e, Error::SignedOut | Error::RecoverySessionEnded),
         }
     }
 
@@ -422,6 +426,8 @@ impl fmt::Display for Error {
             Error::Proxy { setting, socks: true } => write!(f, "This device's {setting} setting names a SOCKS proxy, which PassBundle can't use, so nothing was sent. Use an HTTP proxy there, or remove the setting."),
             Error::Proxy { setting, socks: false } => write!(f, "PassBundle can't read this device's {setting} setting, so nothing was sent. Set it to a proxy's address, like http://proxy.example.com:3128, or remove it."),
             Error::Redirected(host) => write!(f, "PassBundle didn't follow a redirect from {host} to another address. If your server has moved, ask whoever runs it for its new address, and sign in there."),
+            Error::Recovery(words) => f.write_str(words),
+            Error::RecoverySessionEnded => f.write_str("Your session has ended, so nothing was saved. Sign in again."),
             Error::Server(message) => write!(f, "Your server said: {}", sentence(message)),
             Error::Status(code) => status(f, *code),
             Error::TooManyTries => write!(f, "Too many tries. Wait a minute, then try again."),
