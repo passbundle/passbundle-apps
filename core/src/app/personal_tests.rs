@@ -54,6 +54,8 @@ struct StandIn {
     trusted: Option<Value>,
     /// Where the history's and the waiting list's places come from.
     location_source: Value,
+    /// The waiting list's open requests and what ended lately.
+    waiting: (Value, Value),
 }
 impl StandIn {
     fn new() -> Self {
@@ -70,6 +72,7 @@ impl StandIn {
             // accepted: neither can take the account over.
             trusted: Some(json!({"data":[{"type":0,"status":2},{"type":1,"status":1}]})),
             location_source: Value::Null,
+            waiting: (json!([]), json!([])),
         }
     }
     fn reply(&mut self, method: &str, path: &str, text: &str) -> (u16, String) {
@@ -122,8 +125,10 @@ impl StandIn {
                 None => return (404, "{}".into()),
             },
             "/api/keykeeper/recovery/waiting" => {
-                json!({"data":[],"recent":[],"waits":settings()["waits"],"notice":null,"serverDate":"now","locationSource":self.location_source})
+                let (data, recent) = self.waiting.clone();
+                json!({"data":data,"recent":recent,"waits":settings()["waits"],"notice":null,"serverDate":"now","locationSource":self.location_source})
             }
+            "/api/auth-requests/pending" => json!({"data":[]}),
             "/api/keykeeper/recovery/requests/request-1/cancel" => {
                 json!({"id":"request-1","canceled":true,"kind":"code","device":null,"afterRelease":true})
             }
@@ -833,5 +838,119 @@ fn only_the_last_signup_sheet_is_registered() {
         );
         assert!(app.vault().unwrap().user_key() == &open_wrap(wrap, &secrets.wrap_key).unwrap());
         assert!(open_wrap(wrap, &recovery_code::secrets(&first).unwrap().wrap_key).is_err());
+    });
+}
+
+/// An open request in the waiting list, as the server lists one.
+fn open_request(id: &str, here: bool) -> Value {
+    json!({"id":id,"kind":"code","stage":"waiting","startedAt":"then","endsAt":"later",
+      "thisDevice":here,"approved":false,"endsTwoStep":false,"mayCancel":true,
+      "device":"Web vault in Firefox","deviceType":10,"ipAddress":null,"location":null,
+      "organization":null})
+}
+
+/// What ended lately, as the server lists it.
+fn ended(id: &str, what: &str) -> Value {
+    json!({"id":id,"kind":"code","what":what,"at":"then","afterRelease":false,
+      "device":null,"ipAddress":null,"location":null,"canceledBy":null})
+}
+
+/// "It's me", a line shown, and the line about email, each kept on this
+/// device across the app opening again, locked or not, and let go once the
+/// list no longer has what they're about; autofill's count and push's leave
+/// out this device's own requests and those answered "It's me".
+#[test]
+fn what_the_notices_keep_and_count() {
+    server(|state, folder| {
+        let v = vectors();
+        let email = v["account"]["salt"].as_str().unwrap();
+        let password = v["account"]["password"].as_str().unwrap();
+        let store = Store::new(&folder.0);
+        let secrets = Arc::new(MemorySecretStore::default());
+        let open = || App::open(store.clone(), Box::new(secrets.clone()));
+        let mut app = open();
+        app.sign_in(SERVER, email, password).unwrap();
+        state.lock().unwrap().waiting = (
+            json!([
+                open_request("r1", false),
+                open_request("r2", true),
+                open_request("r3", false)
+            ]),
+            json!([ended("e1", "finished"), ended("e2", "wrong-second-step")]),
+        );
+        // The first is a recovery this device finished, as its sign-in said.
+        app.keep_recovered(Some(crate::server::Recovered {
+            id: "e1".into(),
+            kind: "code".into(),
+            device: "An app on macOS".into(),
+            device_identifier: app.device_identifier(),
+            at: "then".into(),
+            may_answer: true,
+        }));
+        let flags = |list: &Value, part: &str, key: &str| -> Vec<Value> {
+            list[part]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r[key].clone())
+                .collect()
+        };
+        let list = app.recovery_waiting().unwrap();
+        assert_eq!(flags(&list, "data", "itsMe"), [false, false, false]);
+        assert_eq!(flags(&list, "recent", "shown"), [false, false]);
+        assert_eq!(flags(&list, "recent", "thisDevice"), [true, false]);
+        assert_eq!(list["emailStoppedShown"], false);
+        assert_eq!(app.recovery_waiting_kept(), json!({"waiting":2}));
+        assert_eq!(app.push_call().unwrap().waiting().unwrap().recoveries, 2);
+
+        app.recovery_seen("r1", "itsMe").unwrap();
+        app.recovery_seen("e1", "finished").unwrap();
+        app.recovery_seen("", "emailStopped").unwrap();
+        // Saying it twice keeps it once.
+        app.recovery_seen("r1", "itsMe").unwrap();
+        for (id, what) in [
+            ("", "itsMe"),
+            ("r1", "shown"),
+            ("r1/2", "itsMe"),
+            ("e1", ""),
+        ] {
+            assert!(app.recovery_seen(id, what).is_err(), "{id} {what}");
+        }
+        assert_eq!(app.recovery_waiting_kept(), json!({"waiting":1}));
+        assert_eq!(app.push_call().unwrap().waiting().unwrap().recoveries, 1);
+
+        // Opened again, locked: asked with the refresh token kept beside
+        // the vault, and what this device answered is still here.
+        app.lock();
+        let mut app = open();
+        assert!(app.vault().is_none());
+        assert_eq!(app.recovery_waiting_kept(), json!({"waiting":1}));
+        let list = app.recovery_waiting().unwrap();
+        assert_eq!(flags(&list, "data", "itsMe"), [true, false, false]);
+        assert_eq!(flags(&list, "recent", "shown"), [true, false]);
+        assert_eq!(list["emailStoppedShown"], true);
+        assert_eq!(app.push_call().unwrap().waiting().unwrap().recoveries, 1);
+        let kept: Value =
+            serde_json::from_str(&store.read("recovery-notices.json").unwrap()).unwrap();
+        assert_eq!(kept["itsMe"], json!(["r1"]));
+        assert_eq!(kept["waiting"], json!(["r1", "r3"]));
+
+        // Gone from the list, then back: what was kept of it went.
+        state.lock().unwrap().waiting = (json!([open_request("r3", false)]), json!([]));
+        app.recovery_waiting().unwrap();
+        assert_eq!(app.recovery_waiting_kept(), json!({"waiting":1}));
+        state.lock().unwrap().waiting = (
+            json!([open_request("r1", false)]),
+            json!([ended("e1", "finished")]),
+        );
+        let list = app.recovery_waiting().unwrap();
+        assert_eq!(flags(&list, "data", "itsMe"), [false]);
+        assert_eq!(flags(&list, "recent", "shown"), [false]);
+        // The line about email is said once on this device, whatever comes.
+        assert_eq!(list["emailStoppedShown"], true);
+        // An answer that can't be read changes nothing kept.
+        state.lock().unwrap().waiting = (json!([{"id":"r9"}]), json!([]));
+        assert!(app.recovery_waiting().is_err());
+        assert_eq!(app.recovery_waiting_kept(), json!({"waiting":1}));
     });
 }

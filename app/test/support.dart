@@ -367,9 +367,10 @@ class PhoneStandIn {
           status = 'notSetUp';
           return {'ok': true};
         // The phone's prompt, which the lock screen starts by itself as the
-        // app opens: the person cancels it unless [unlockAnswers] says yes.
+        // app opens: the person cancels it unless [unlocks] gives it.
         case 'biometricUnlock':
           unlockPrompts++;
+          if (unlocks case final unlocked?) return unlocked();
           return {'ok': true, 'unlocked': false};
         case 'biometricConfirmApproval':
           confirmPrompts++;
@@ -444,8 +445,15 @@ class PhoneStandIn {
   final String method;
   var enrolled = 0;
 
-  /// The times unlocking with it was asked for (each one cancelled).
+  /// The times unlocking with it was asked for (each one cancelled, unless
+  /// [unlocks] gives it).
   var unlockPrompts = 0;
+
+  /// What the person's biometric does at the unlock prompt, where it's
+  /// given: what the phone's or the Mac's own code answers once it has
+  /// opened the vault with the key it kept (the test unlocks the core in
+  /// its place).
+  Future<Map<String, Object?>> Function()? unlocks;
 
   /// The times confirming an approval with it was asked for (each one
   /// cancelled).

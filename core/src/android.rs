@@ -553,8 +553,9 @@ pub fn push_unregister<'caller>(
 }
 
 /// How many sign-ins wait for the account's answer, for a push message
-/// that says one does: `{ok, requests, checks}` as JSON, numbers only.
-/// Slow: off the main thread.
+/// that says one does, and how many requests to get back into it wait:
+/// `{ok, requests, checks, recoveries}` as JSON, numbers only. Slow: off
+/// the main thread.
 #[cfg(feature = "ffi")]
 #[jni_mangle("com.passbundle.app.Core")]
 pub fn waiting_sign_ins<'caller>(
@@ -565,6 +566,25 @@ pub fn waiting_sign_ins<'caller>(
     unowned_env
         .with_env(|env| -> JniResult<jstring> {
             let answer = crate::ffi::waiting_sign_ins(&account.try_to_string(env)?);
+            Ok(env.new_string(answer.to_string())?.into_raw())
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+/// For autofill's line after it unlocks: how many requests to get into the
+/// account the app's last waiting list had that weren't this device's own,
+/// less those answered "It's me" here, as JSON (`{ok, waiting}`), a number
+/// only. Read from the account's folder; nothing is sent.
+#[cfg(feature = "ffi")]
+#[jni_mangle("com.passbundle.app.Core")]
+pub fn recovery_waiting_kept<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
+    account: JString<'caller>,
+) -> jstring {
+    unowned_env
+        .with_env(|env| -> JniResult<jstring> {
+            let answer = crate::ffi::recovery_waiting_kept(&account.try_to_string(env)?);
             Ok(env.new_string(answer.to_string())?.into_raw())
         })
         .resolve::<ThrowRuntimeExAndDefault>()

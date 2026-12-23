@@ -2288,7 +2288,8 @@ impl App {
     /// unlocking), which never needs a key from the vault; where the store
     /// doesn't keep refresh tokens (the Mac's seals them under the user
     /// key), only while unlocked. A refresh token the server no longer takes
-    /// is a session that's over (`SignedOut`).
+    /// is a session that's over (`SignedOut`). It carries the requests to get
+    /// back in answered "It's me" here, which its count leaves out.
     pub fn push_call(&mut self) -> Result<crate::push::PushCall> {
         let settings = self.settings.as_ref().ok_or(Error::SignedOut)?;
         let server = self.server.as_ref().ok_or(Error::SignedOut)?;
@@ -2300,11 +2301,12 @@ impl App {
             if session.expires_at <= now + 60 {
                 server.refresh(session)?;
             }
-            return Ok(crate::push::PushCall::new(
+            let call = crate::push::PushCall::new(
                 server.clone(),
                 session.access_token.clone(),
                 settings.email.clone(),
-            ));
+            );
+            return Ok(call.with_its_me(self.recovery_its_me()));
         }
         if !self.secrets.keeps_refresh_tokens() || !self.store.has_sync() {
             return Err(Error::SignedOut);
@@ -2318,11 +2320,8 @@ impl App {
             self.secrets
                 .keep(&settings.server, &settings.email, &renewed);
         }
-        Ok(crate::push::PushCall::new(
-            server.clone(),
-            access_token,
-            settings.email.clone(),
-        ))
+        let call = crate::push::PushCall::new(server.clone(), access_token, settings.email.clone());
+        Ok(call.with_its_me(self.recovery_its_me()))
     }
 
     /// Keeps what the server listed (`SignInRequestsCall::fetch`), for the

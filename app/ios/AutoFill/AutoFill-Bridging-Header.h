@@ -16,6 +16,10 @@ char *pb_autofill_open(const char *dir);
 char *pb_autofill_close(void);
 // Unlocks an account with its master password: {"ok": true} or the words to show.
 char *pb_unlock(const char *account, const char *password);
+// How many requests to get into an account the app's last waiting list had
+// that weren't this device's own, less those answered "It's me" there:
+// {ok, waiting}, a number only, read from the account's folder; nothing is sent.
+char *pb_recovery_waiting_kept(const char *account);
 // The logins for a website, from every account unlocked here:
 // {locked, account, items: [{id, account, accountLabel, name, username, reprompt}]},
 // never a password.

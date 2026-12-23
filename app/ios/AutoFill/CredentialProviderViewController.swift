@@ -310,6 +310,11 @@ final class Provider: ObservableObject {
   /// The account the lock screen unlocks.
   @Published var unlocking: Account?
   @Published var logins: [Login] = []
+  /// Someone is getting back into an account unlocked here, as the app last
+  /// heard (`pb_recovery_waiting_kept`; DESIGN.md in the meta repo, "Notices
+  /// and Cancel"): one line over the logins says so, and nothing more. The
+  /// extension never asks the server.
+  @Published var recoveryWaiting = false
   /// What the person searches for, among all their logins, when the
   /// website's aren't what they want.
   @Published var query = ""
@@ -404,6 +409,7 @@ final class Provider: ObservableObject {
   /// it's on, else its master password.
   func start(domains: [String], picked: String?, unsecured: Bool = false) {
     finished = false
+    recoveryWaiting = false
     confirmed = []
     verified = []
     targets = []
@@ -499,6 +505,8 @@ final class Provider: ObservableObject {
       accounts[at].unlocked = true
     }
     verified.insert(account)
+    let kept = Shared.answer(pb_recovery_waiting_kept(account)) as? [String: Any]
+    if kept?["ok"] as? Bool == true, (kept?["waiting"] as? Int ?? 0) > 0 { recoveryWaiting = true }
     show()
   }
 
@@ -1253,6 +1261,15 @@ struct ProviderView: View {
 
   private var list: some View {
     List {
+      // An extension can't open its app, so where Android's has Review,
+      // this says where to go.
+      if provider.recoveryWaiting {
+        Section {
+          Label("Someone is getting back into your account", systemImage: "exclamationmark.shield")
+        } footer: {
+          Text("Open PassBundle to review it.")
+        }
+      }
       let passkeys = provider.query.isEmpty ? provider.passkeys : []
       if !passkeys.isEmpty {
         Section("Passkeys") {

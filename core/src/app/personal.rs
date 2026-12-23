@@ -22,9 +22,13 @@
 //!   history and signing a device out; the two-step check-up; an
 //!   authenticator app set up right after sign-up (R7); and changing the
 //!   master password, by our rules and the organizations' policy.
+//! - What this device answered of the notices over the vault ("Notices
+//!   and Cancel"): the requests answered "It's me" here, the ended ones and
+//!   the line about email shown here, and the open requests the last
+//!   waiting list had, for autofill's line and push's count (`Noticed`).
 //!
-//! Nothing here is written to disk but the recovered notice and the dates
-//! "Not now" keeps, none of them secret.
+//! Nothing here is written to disk but the recovered notice, what the
+//! notices kept, and the dates "Not now" keeps, none of them secret.
 
 use super::{App, Date, SecurityKeyRequest, Step};
 use crate::server::{Recovered, RecoveryRequest as Request};
@@ -339,41 +343,195 @@ impl App {
         settings(self.request(Request::StrictOff(&hash, only))?)
     }
 
+    /// What's waiting, asked with the app held throughout: the bridge asks
+    /// without holding it (`pb_recovery_waiting`), then reads the answer
+    /// here (`recovery_waiting_read`).
     pub fn recovery_waiting(&mut self) -> Result<Value> {
-        let v = if self.session.is_some() {
-            self.request(Request::Waiting)?
-        } else {
-            self.push_call()?.recovery_waiting()?
-        };
-        let common = |r: &Value| {
-            ["device", "ipAddress", "location"]
-                .iter()
-                .all(|k| nullable(r, k, Value::is_string))
-        };
-        let valid = waits(&v)
-            && v["serverDate"].is_string()
-            && source(&v)
-            && nullable(&v, "notice", Value::is_string)
-            && rows(&v, "data", |r| {
-                common(r)
-                    && fields(
-                        r,
-                        &["id", "kind", "stage", "startedAt", "endsAt"],
-                        &["thisDevice", "approved", "endsTwoStep", "mayCancel"],
-                    )
-                    && nullable(r, "deviceType", Value::is_i64)
-                    && nullable(r, "organization", Value::is_string)
-            })
-            && rows(&v, "recent", |r| {
-                common(r)
-                    && fields(r, &["id", "kind", "what", "at"], &["afterRelease"])
-                    && nullable(r, "canceledBy", |by| {
-                        by["by"].is_string() && nullable(by, "device", Value::is_string)
-                    })
-            });
-        checked(v, valid)
+        let fetched = self.push_call()?.recovery_waiting();
+        self.recovery_waiting_read(fetched)
     }
 
+    /// The waiting list as the server answered it, checked to be whole,
+    /// with what this device keeps about it beside each part (`Noticed`):
+    /// `itsMe` on each open request answered "It's me" here, `shown` on
+    /// each ended one shown here, `thisDevice` on a recovery this device
+    /// finished, and `emailStoppedShown` once the line about email was said
+    /// here. What's kept about requests and ended ones the list no longer
+    /// has is let go, and the open requests that aren't this device's own
+    /// are kept for autofill to count.
+    pub(crate) fn recovery_waiting_read(&self, fetched: Result<Value>) -> Result<Value> {
+        let mut v = checked_waiting(fetched?)?;
+        let mut noticed = self.noticed();
+        let before = noticed.clone();
+        let id = |r: &Value| r["id"].as_str().unwrap_or_default().to_owned();
+        let open: Vec<String> = v["data"].as_array().into_iter().flatten().map(id).collect();
+        let ended: Vec<String> = v["recent"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|r| shown_key(&id(r), r["what"].as_str().unwrap_or_default()))
+            .collect();
+        noticed.its_me.retain(|i| open.contains(i));
+        noticed.shown.retain(|k| ended.contains(k));
+        noticed.waiting = v["data"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|r| r["thisDevice"] != true)
+            .map(id)
+            .collect();
+        for r in v["data"].as_array_mut().into_iter().flatten() {
+            r["itsMe"] = noticed.its_me.contains(&id(r)).into();
+        }
+        // A recovery this device finished is its own, as its sign-in's
+        // notice says (`recovered_notice`): its line isn't shown here.
+        let own = self
+            .store
+            .read("recovered.json")
+            .and_then(|s| serde_json::from_str::<Recovered>(&s).ok())
+            .filter(|n| n.device_identifier == self.device_identifier())
+            .map(|n| n.id);
+        for r in v["recent"].as_array_mut().into_iter().flatten() {
+            let key = shown_key(&id(r), r["what"].as_str().unwrap_or_default());
+            r["shown"] = noticed.shown.contains(&key).into();
+            let mine = own.is_some() && own.as_deref() == r["id"].as_str();
+            r["thisDevice"] = mine.into();
+        }
+        v["emailStoppedShown"] = noticed.email_stopped.into();
+        if noticed != before {
+            // A folder that can't be written leaves the answer as it is:
+            // the next one tries again.
+            let _ = self.keep_noticed(&noticed);
+        }
+        Ok(v)
+    }
+
+    fn noticed(&self) -> Noticed {
+        self.store
+            .read(NOTICED)
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    fn keep_noticed(&self, noticed: &Noticed) -> Result<()> {
+        let text = serde_json::to_string(noticed).map_err(|_| unreadable())?;
+        self.store.write(NOTICED, &text)
+    }
+
+    /// The prompt or a line over the vault was answered here, so this
+    /// device doesn't show it again: `what` is "itsMe" for an open
+    /// request's prompt (by its `id`), "emailStopped" for the line about
+    /// email (no `id`), or an ended one's `what` ("finished", "canceled",
+    /// "not-deleted", "wrong-second-step") for its line. Kept in the
+    /// account's folder, locked or not; nothing is sent.
+    pub fn recovery_seen(&self, id: &str, what: &str) -> Result<()> {
+        let mut noticed = self.noticed();
+        let add = |list: &mut Vec<String>, key: String| {
+            if !list.contains(&key) {
+                list.push(key);
+            }
+            // Never more than the list could have: the server lists
+            // what ended in the last 7 days.
+            let over = list.len().saturating_sub(KEPT_AT_MOST);
+            list.drain(..over);
+        };
+        let an_id = !id.is_empty()
+            && id.len() <= 64
+            && id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        match what {
+            "emailStopped" => noticed.email_stopped = true,
+            "itsMe" if an_id => add(&mut noticed.its_me, id.to_owned()),
+            "finished" | "canceled" | "not-deleted" | "wrong-second-step" if an_id => {
+                add(&mut noticed.shown, shown_key(id, what))
+            }
+            _ => {
+                return Err(Error::Recovery(
+                    "That isn't something PassBundle shows here.".into(),
+                ))
+            }
+        }
+        self.keep_noticed(&noticed)
+    }
+
+    /// How many requests to get into the account the last waiting list had
+    /// that weren't this device's own, less those answered "It's me" here,
+    /// for autofill's line after it unlocks: `{waiting}`, a number only.
+    /// Nothing is sent: autofill never asks the server.
+    pub fn recovery_waiting_kept(&self) -> Value {
+        let noticed = self.noticed();
+        let waiting = noticed
+            .waiting
+            .iter()
+            .filter(|id| !noticed.its_me.contains(id))
+            .count();
+        json!({ "waiting": waiting })
+    }
+
+    /// The open requests answered "It's me" here, which push's count leaves
+    /// out as the prompt does (push.rs).
+    pub(crate) fn recovery_its_me(&self) -> Vec<String> {
+        self.noticed().its_me
+    }
+}
+
+/// What this device keeps about the notices over the vault (DESIGN.md in
+/// the meta repo, "Notices and Cancel"), in the account's folder, none of
+/// it secret: the open requests answered "It's me" here, the ended ones
+/// shown here (by id and what ended), whether the server's line about
+/// email was said here, and the open requests the last waiting list had
+/// that weren't this device's own, which autofill counts.
+#[derive(Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct Noticed {
+    its_me: Vec<String>,
+    shown: Vec<String>,
+    email_stopped: bool,
+    waiting: Vec<String>,
+}
+
+const NOTICED: &str = "recovery-notices.json";
+
+/// The most of each list kept: far more than a week's requests.
+const KEPT_AT_MOST: usize = 200;
+
+fn shown_key(id: &str, what: &str) -> String {
+    format!("{id}:{what}")
+}
+
+/// The waiting list's answer, checked to be whole.
+fn checked_waiting(v: Value) -> Result<Value> {
+    let common = |r: &Value| {
+        ["device", "ipAddress", "location"]
+            .iter()
+            .all(|k| nullable(r, k, Value::is_string))
+    };
+    let valid = waits(&v)
+        && v["serverDate"].is_string()
+        && source(&v)
+        && nullable(&v, "notice", Value::is_string)
+        && rows(&v, "data", |r| {
+            common(r)
+                && fields(
+                    r,
+                    &["id", "kind", "stage", "startedAt", "endsAt"],
+                    &["thisDevice", "approved", "endsTwoStep", "mayCancel"],
+                )
+                && nullable(r, "deviceType", Value::is_i64)
+                && nullable(r, "organization", Value::is_string)
+        })
+        && rows(&v, "recent", |r| {
+            common(r)
+                && fields(r, &["id", "kind", "what", "at"], &["afterRelease"])
+                && nullable(r, "canceledBy", |by| {
+                    by["by"].is_string() && nullable(by, "device", Value::is_string)
+                })
+        });
+    checked(v, valid)
+}
+
+impl App {
     pub fn recovery_cancel(&mut self, id: &str) -> Result<Value> {
         let v = self.request(Request::Cancel(id))?;
         let valid = v["id"] == id

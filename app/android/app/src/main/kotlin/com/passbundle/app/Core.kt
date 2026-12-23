@@ -182,10 +182,20 @@ object Core {
 
     /**
      * How many sign-ins wait for the account's answer, for a push message
-     * that says one does: `{ok, requests, checks}` as JSON, numbers only,
-     * never which; `signedOut` when its session is over. Locked or not. Slow.
+     * that says one does, and how many requests to get back into it wait:
+     * `{ok, requests, checks, recoveries}` as JSON, numbers only, never
+     * which; `signedOut` when its session is over. Locked or not. Slow.
      */
     @JvmStatic external fun waitingSignIns(account: String): String?
+
+    /**
+     * For autofill's line after it unlocks (Unlocking.RECOVERY_LINE): how
+     * many requests to get into the account the app's last waiting list had
+     * that weren't this device's own, less those answered "It's me" here,
+     * `{ok, waiting}` as JSON, a number only. Read from the account's folder;
+     * nothing is sent.
+     */
+    @JvmStatic external fun recoveryWaitingKept(account: String): String?
 
     /**
      * Autofill filled an item, picked by the person, from its account: its

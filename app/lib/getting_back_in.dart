@@ -101,7 +101,9 @@ const _passkeyHint =
 const _passkeyInWebVault =
     'The web vault opened in your browser. Tick it there, with your passkey '
     'or security key.';
-const _policyStarted =
+
+/// Said in place of Cancel for a request an organization's policy started.
+const policyStarted =
     "Your organization's policy started this, so it can't be canceled.";
 const _maybeSaved =
     "PassBundle couldn't tell whether your new recovery code was saved. "
@@ -141,6 +143,47 @@ String? _when(BuildContext context, Object? iso) {
   final at = iso is String ? DateTime.tryParse(iso) : null;
   return at == null ? null : waitEnds(context, at);
 }
+
+/// A request waiting, in the design's words for its kind (the web build's
+/// where the design gives none): "Someone is getting back into your
+/// account with your recovery code.", a delete's "Your account will be
+/// deleted on December 22 at 10:41, after a request by email link.", or
+/// Strict's turning off, with "If that wasn't you, cancel it." where it can
+/// be canceled. Here and over the vault (recovery_notices.dart).
+String waitingLead(BuildContext context, Map<String, dynamic> r) {
+  final mayCancel = r['mayCancel'] == true;
+  final ends = _when(context, r['endsAt']) ?? '${r['endsAt']}';
+  return switch (r['kind']) {
+    'code' =>
+      'Someone is getting back into your account with your recovery code.',
+    'second-step' =>
+      'Someone is getting back into your account after losing their '
+          'second step.',
+    'pin-reset' =>
+      'Someone is getting back into your account from an unlocked app on '
+          '${r['device'] ?? 'an unknown device'}.',
+    'strict-off' =>
+      mayCancel
+          ? 'Strict turns off on $ends. If that wasn\'t you, cancel it.'
+          : 'Strict turns off on $ends.',
+    'passkey-only-off' =>
+      mayCancel
+          ? 'Only a passkey or security key turns off on $ends. If that '
+                'wasn\'t you, cancel it.'
+          : 'Only a passkey or security key turns off on $ends.',
+    'delete' =>
+      'Your account will be deleted on $ends, after a request by email link.',
+    _ => 'Someone is getting back into your account.',
+  };
+}
+
+/// The device a request waiting came from: a delete by the emailed link
+/// has none, and one a policy started names none either.
+String? waitingDevice(Map<String, dynamic> r) =>
+    r['device'] as String? ??
+    (r['kind'] == 'delete' || r['mayCancel'] != true
+        ? null
+        : 'An unknown device');
 
 /// Where a request or a sign-in came from: "Berlin, Germany
 /// (203.0.113.7)", the place alone, or the address alone; null when
@@ -739,7 +782,7 @@ class _GettingBackInPageState extends State<GettingBackInPage> {
           Padding(
             padding: const EdgeInsets.only(top: 4, bottom: 8),
             child: Text(
-              _policyStarted,
+              policyStarted,
               style: TextStyle(color: context.colors.muted),
             ),
           ),
@@ -810,33 +853,8 @@ class _GettingBackInPageState extends State<GettingBackInPage> {
     final kind = r['kind'] as String?;
     final mayCancel = r['mayCancel'] == true;
     final ends = _when(context, r['endsAt']) ?? '${r['endsAt']}';
-    final lead = switch (kind) {
-      'code' =>
-        'Someone is getting back into your account with your recovery code.',
-      'second-step' =>
-        'Someone is getting back into your account after losing their '
-            'second step.',
-      'pin-reset' =>
-        'Someone is getting back into your account from an unlocked app on '
-            '${r['device'] ?? 'an unknown device'}.',
-      'strict-off' =>
-        mayCancel
-            ? 'Strict turns off on $ends. If that wasn\'t you, cancel it.'
-            : 'Strict turns off on $ends.',
-      'passkey-only-off' =>
-        mayCancel
-            ? 'Only a passkey or security key turns off on $ends. If that '
-                  'wasn\'t you, cancel it.'
-            : 'Only a passkey or security key turns off on $ends.',
-      'delete' =>
-        'Your account will be deleted on $ends, after a request by email link.',
-      _ => 'Someone is getting back into your account.',
-    };
-    // A delete by the emailed link has no device; one a policy started
-    // names none either.
-    final device =
-        r['device'] as String? ??
-        (kind == 'delete' || !mayCancel ? null : 'An unknown device');
+    final lead = waitingLead(context, r);
+    final device = waitingDevice(r);
     final place = placeWords(r['location'], r['ipAddress']);
     final source = locationSource;
     final started = _when(context, r['startedAt']);
@@ -881,7 +899,7 @@ class _GettingBackInPageState extends State<GettingBackInPage> {
           else
             Padding(
               padding: const EdgeInsets.only(top: 4, bottom: 8),
-              child: Text(_policyStarted, style: muted),
+              child: Text(policyStarted, style: muted),
             ),
         ],
       ),

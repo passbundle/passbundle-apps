@@ -12,6 +12,9 @@
 // requires two-step login of is nudged to set it up, or to add something
 // stronger than email codes (two_step_nudge.dart). On a phone, the phone says
 // expiration reminders while PassBundle is closed too (closed_reminders.dart).
+// Right after each unlock's sync, before anything else is offered over the
+// vault, it asks whether someone is getting back into an account, and while
+// the vault is open, every 10 seconds (recovery_notices.dart).
 //
 // A vault that stays on this device (local_vault.dart; DESIGN.md in the meta
 // repo, "The screens (piece 7)") shows here too, without what it doesn't
@@ -44,6 +47,7 @@ import 'master_password.dart';
 import 'new_item.dart';
 import 'own_health.dart';
 import 'places.dart';
+import 'recovery_notices.dart';
 import 'selection.dart';
 import 'send.dart';
 import 'settings.dart';
@@ -130,6 +134,7 @@ class VaultScreen extends StatefulWidget {
     this.onOpenIn,
     this.local = false,
     this.readOnlyWords,
+    this.onUnlockSynced,
   });
 
   final Core core;
@@ -167,6 +172,11 @@ class VaultScreen extends StatefulWidget {
   /// Shows another account's vault, opening [VaultStart] there: what's
   /// picked from another account is opened in its own account.
   final void Function(String account, VaultStart start)? onOpenIn;
+
+  /// The unlock's sync of this account is done: true when "This wasn't me"
+  /// marks it now, and the vault gives way to a new master password
+  /// (main.dart, must_change_password.dart).
+  final bool Function(String account)? onUnlockSynced;
 
   @override
   State<VaultScreen> createState() => VaultScreenState();
@@ -282,10 +292,15 @@ class VaultScreenState extends State<VaultScreen> {
     onShow: () {
       WidgetsBinding.instance.addPostFrameCallback((_) => saveOffered());
       WidgetsBinding.instance.scheduleFrame();
-      // Sign-ins waiting for an answer: asked for again at once.
+      // Sign-ins waiting for an answer, and requests to get into an
+      // account: asked for again at once.
       signInRequests.resume();
+      recoveryNotices.resume();
     },
-    onHide: signInRequests.pause,
+    onHide: () {
+      signInRequests.pause();
+      recoveryNotices.pause();
+    },
     // Back from setting up two-step login in the browser: the vault syncs,
     // which asks the server about the nudge again.
     onResume: () {
@@ -328,22 +343,38 @@ class VaultScreenState extends State<VaultScreen> {
     choose(Filter.expiring);
   }
 
-  /// A sign-in waiting for this account's answer prompts over the vault:
-  /// a new device's check first (it waits on its number), then a request to
-  /// sign in with a device.
+  /// What waits for an answer prompts over the vault, one at a time: a
+  /// request to get into an account first (recovery_notices.dart), then a
+  /// new device's check (it waits on its number), then a request to sign in
+  /// with a device.
   Future<void> promptForSignIns() async {
-    if (prompting || !mounted) return;
-    final check = signInRequests.unpromptedCheck();
-    final request = check == null ? signInRequests.unprompted() : null;
-    if (check == null && request == null) return;
+    if (await promptOnce() && mounted) unawaited(promptForSignIns());
+  }
+
+  /// One prompt, if anything waits for one: true once it's answered.
+  Future<bool> promptOnce() async {
+    if (prompting || !mounted) return false;
+    final recovery = recoveryNotices.unprompted();
+    final check = recovery == null ? signInRequests.unpromptedCheck() : null;
+    final request = recovery == null && check == null
+        ? signInRequests.unprompted()
+        : null;
+    if (recovery == null && check == null && request == null) return false;
     prompting = true;
-    if (check != null) {
+    if (recovery != null) {
+      await reviewRecoveryRequest(context, recovery);
+    } else if (check != null) {
       await reviewNewDeviceCheck(context, check, email: widget.email);
     } else if (request != null) {
       await reviewSignInRequest(context, request, email: widget.email);
     }
     prompting = false;
-    if (mounted) unawaited(promptForSignIns());
+    return true;
+  }
+
+  /// The lines about getting back in changed: the banner shows the next.
+  void recoveryChanged() {
+    if (mounted) setState(() {});
   }
 
   @override
@@ -356,6 +387,7 @@ class VaultScreenState extends State<VaultScreen> {
     settingsAsked.addListener(openSettings);
     expiringAsked.addListener(showExpiringIfAsked);
     vaultChanged.addListener(reload);
+    recoveryNotices.addListener(recoveryChanged);
     // Read now, before the first sync has the core.
     final offer = widget.offerBiometric && mayOfferBiometric(widget.core);
     WidgetsBinding.instance.addPostFrameCallback((_) async {
@@ -363,10 +395,11 @@ class VaultScreenState extends State<VaultScreen> {
       // enrolls everyone (core.dart, recoveryAtUnlock), for this account,
       // then the check a master password set here waits for, if it couldn't
       // be checked against leaked passwords when it was (master_password.dart).
-      if (widget.syncOnOpen) {
-        final account = Core.account;
+      final account = Core.account;
+      final synced = widget.syncOnOpen ? sync() : null;
+      if (synced != null) {
         unawaited(() async {
-          await sync();
+          await synced;
           unawaited(Core.signingKeyCheck(account));
           await Core.recoveryAtUnlock(account);
           if (!mounted) return;
@@ -394,6 +427,28 @@ class VaultScreenState extends State<VaultScreen> {
         if (start.newItem) unawaited(newItem(ask: false));
         if (start.save case final save?) {
           unawaited(edit(save['id'] as String?, save));
+        }
+      }
+      // Once the unlock's sync is in, before anything else is offered over
+      // the vault: "This wasn't me", as the server says now (main.dart),
+      // then what's waiting to get into an account, each request prompted
+      // for, and its lines (recovery_notices.dart).
+      if (synced != null) {
+        await synced;
+        if (!mounted || widget.onUnlockSynced?.call(account) == true) return;
+        if (signedOut || offline != null) {
+          // The server didn't answer the sync, so it won't list what's
+          // waiting either: only what this device keeps can show (its
+          // lines), and nothing offered waits for it.
+          unawaited(recoveryNotices.start());
+        } else {
+          // Part of the unlock: what's offered waits for it, and for each
+          // prompt. It doesn't hold the core while the server is asked, so
+          // the screens go on reading (a search, say).
+          await recoveryNotices.start();
+          if (!mounted) return;
+          while (mounted && await promptOnce()) {}
+          if (!mounted) return;
         }
       }
       // A sign-in to save opens the editor; the offer waits for another time.
@@ -442,6 +497,10 @@ class VaultScreenState extends State<VaultScreen> {
       if (widget.syncOnOpen) {
         signInRequests.addListener(promptForSignIns);
         signInRequests.start();
+        // And requests to get into an account from now on, with anything
+        // that came while the offers were up.
+        recoveryNotices.addListener(promptForSignIns);
+        unawaited(promptForSignIns());
       }
     });
   }
@@ -461,6 +520,9 @@ class VaultScreenState extends State<VaultScreen> {
     reminding?.cancel();
     signInRequests.removeListener(promptForSignIns);
     signInRequests.stop();
+    recoveryNotices.removeListener(promptForSignIns);
+    recoveryNotices.removeListener(recoveryChanged);
+    recoveryNotices.stop();
     updates?.removeListener(updateFound);
     settingsAsked.removeListener(openSettings);
     expiringAsked.removeListener(showExpiringIfAsked);
@@ -1587,11 +1649,28 @@ class VaultScreenState extends State<VaultScreen> {
     await whileBusy(Core.dismissTwoStepNudge);
   }
 
-  /// The banners under the list's search: signed out or offline, what's
-  /// expiring, and the nudge about two-step login.
+  /// The next line about getting back into an account (a recovery another
+  /// device finished, what ended lately, the server's line about email):
+  /// one at a time, each with its action and Close (recovery_notices.dart).
+  Widget? get recoveryBanner {
+    if (recoveryNotices.lines.isEmpty) return null;
+    final line = recoveryNotices.lines.first;
+    return RecoveryLineBanner(
+      key: ValueKey(line.key),
+      line: line,
+      several: recoveryNotices.several,
+      onClose: () => recoveryNotices.closed(line),
+      onAction: (action) => lineAction(context, line, action),
+    );
+  }
+
+  /// The banners under the list's search: getting back into an account,
+  /// signed out or offline, what's expiring, and the nudge about two-step
+  /// login.
   Widget? get banners {
     final showing = [
       ?readOnlyBanner,
+      ?recoveryBanner,
       ?backupBanner,
       ?signedOutBanner,
       ?offlineBanner,
@@ -1814,6 +1893,7 @@ class VaultScreenState extends State<VaultScreen> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               ?readOnlyBanner,
+              ?recoveryBanner,
               ?backupBanner,
               ?signedOutBanner,
               ?offlineBanner,

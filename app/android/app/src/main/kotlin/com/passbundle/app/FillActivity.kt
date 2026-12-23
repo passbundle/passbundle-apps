@@ -27,7 +27,8 @@ import org.json.JSONObject
  * in a dialog here first (docs/core.md, "Asking for the master password
  * again"). An app that isn't a browser PassBundle knows asks here, in
  * PassBundle's own dialog, before its web domain counts (Browsers.kt).
- * Signed out, it opens PassBundle to sign in.
+ * Signed out, it opens PassBundle to sign in. After unlocking, where someone
+ * is getting back into the account, one line says so first, with Review.
  */
 class FillActivity : Activity() {
     companion object {
@@ -122,6 +123,36 @@ class FillActivity : Activity() {
             .setPositiveButton("Fill anyway") { _, _ -> fill() }
             .setNegativeButton("Cancel") { _, _ -> finishWith(null) }
             .setOnCancelListener { finishWith(null) }
+            .create()
+        keepPrivate(dialog)
+        dialog.show()
+    }
+
+    /**
+     * After unlocking here: where the app's last waiting list for the
+     * account had a request to get into it that wasn't this device's own
+     * (Core.recoveryWaitingKept; DESIGN.md in the meta repo, "Notices and
+     * Cancel"), one line says so first, with Review, which opens PassBundle,
+     * whose vault prompts for it; Not now goes on to the list.
+     */
+    private fun afterUnlock(fields: Fields, account: String) {
+        val kept = runCatching { JSONObject(Core.recoveryWaitingKept(account) ?: "{}") }.getOrNull()
+        if (kept == null || !Unlocking.recoveryWaiting(kept.optBoolean("ok"), kept.optInt("waiting"))) {
+            return handBackList(fields)
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("PassBundle")
+            .setMessage(Unlocking.RECOVERY_LINE)
+            .setPositiveButton("Review") { _, _ ->
+                startActivity(
+                    Intent(this, MainActivity::class.java)
+                        .setAction(Push.OPEN)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                )
+                finishWith(null)
+            }
+            .setNegativeButton("Not now") { _, _ -> handBackList(fields) }
+            .setOnCancelListener { handBackList(fields) }
             .create()
         keepPrivate(dialog)
         dialog.show()
@@ -282,7 +313,7 @@ class FillActivity : Activity() {
         }
         Biometric.unlock(this, account) { unlocked, error ->
             if (isFinishing || isDestroyed) return@unlock
-            if (unlocked) return@unlock handBackList(fields)
+            if (unlocked) return@unlock afterUnlock(fields, account)
             // "Use master password", or the biometric unlock is off now.
             unlockWithMasterPassword(fields, account, label, error)
         }
@@ -322,7 +353,7 @@ class FillActivity : Activity() {
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     if (answer?.optBoolean("ok") == true) {
                         dialog.dismiss()
-                        return@runOnUiThread handBackList(fields)
+                        return@runOnUiThread afterUnlock(fields, account)
                     }
                     // What went wrong, said in the dialog itself, and asked again.
                     unlocking = false

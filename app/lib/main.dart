@@ -12,7 +12,11 @@
 // sign-in screen's pages (getting_back.dart), with nothing signed out; the
 // first screen offers a request kept here ("Go to it"). A new master
 // password set in Settings (account_password.dart) signs in again, through
-// the sign-in screen's two-step login where it asks. In a build with
+// the sign-in screen's two-step login where it asks. After "This wasn't me",
+// an account's vault waits for a new master password at each unlock,
+// whatever unlocked it (must_change_password.dart). While an account is
+// locked on Windows, Linux, or Android, its lock screen says when someone is
+// getting back into it (recovery_notices.dart). In a build with
 // test hooks (core.dart, testHooks; never a release), PB_MEASURE=1 unlocks by
 // itself (with PB_MEASURE_PASSWORD) and reports timings (tools/measure.sh).
 import 'dart:async';
@@ -27,7 +31,9 @@ import 'accounts.dart';
 import 'closed_reminders.dart';
 import 'core.dart';
 import 'local_vault.dart';
+import 'must_change_password.dart';
 import 'push.dart';
+import 'recovery_notices.dart';
 import 'sign_in.dart';
 import 'theme.dart';
 import 'updates.dart';
@@ -149,9 +155,14 @@ class _PassBundleAppState extends State<PassBundleApp> {
 
   /// What [AccountPasswordChanged] says: the vault, once the sign-in with
   /// the new master password is done, or the sign-in screen at the step it
-  /// got to.
+  /// got to. Another account's (a fix over the vault for a request on it,
+  /// recovery_notices.dart) is shown first. Either way "This wasn't me"
+  /// asks that account nothing more.
   bool heardPasswordChanged(AccountPasswordChanged change) {
-    if (change.account != Core.account) return false;
+    if (change.account != Core.account && !core.switchTo(change.account).ok) {
+      return false;
+    }
+    mustChange.remove(change.account);
     if (change.answer.ok && change.answer.body['step'] == 'done') {
       showVaultAfterChange();
     } else {
@@ -242,6 +253,69 @@ class _PassBundleAppState extends State<PassBundleApp> {
   int biometricAsksTaken = 0;
   bool get promptBiometric => biometricAsks > biometricAsksTaken;
 
+  /// The accounts unlocked at the last look, to tell an unlock from a vault
+  /// that was open already ([noteUnlocks]).
+  Set<String> unlockedBefore = const {};
+
+  /// The accounts "This wasn't me" marked, as each unlocked or as the
+  /// unlock's sync said, each with whether it has a master password: their
+  /// vault waits for a new one (must_change_password.dart). An account that
+  /// locks or signs out is asked again at its next unlock; a vault already
+  /// open isn't interrupted.
+  final mustChange = <String, bool>{};
+
+  /// Each account that unlocked since the last look, whatever unlocked it,
+  /// is marked as its kept sync says ([markIfMustChange]).
+  void noteUnlocks() {
+    final now = {
+      for (final a in (accounts['accounts'] as List? ?? const []).cast<Map>())
+        if (a['state'] == 'unlocked' && a['local'] != true) a['id'] as String,
+    };
+    for (final id in now.difference(unlockedBefore)) {
+      markIfMustChange(id);
+    }
+    mustChange.removeWhere((id, _) => !now.contains(id));
+    unlockedBefore = now;
+  }
+
+  /// Whether the account's kept sync says "This wasn't me" marked it, kept
+  /// in [mustChange] when it does.
+  bool markIfMustChange(String id) {
+    final flags = core.recoveryFlagsNow(id);
+    if (flags['ok'] != true || flags['mustChangePassword'] != true) {
+      return false;
+    }
+    mustChange[id] = flags['masterPassword'] != false;
+    return true;
+  }
+
+  /// After the unlock's sync of the vault shown (vault.dart): the mark as
+  /// the server has it now. True when it's set, and the vault gives way.
+  bool afterUnlockSync(String account) {
+    if (!mounted || account != Core.account || !markIfMustChange(account)) {
+      return false;
+    }
+    setState(() {});
+    return true;
+  }
+
+  /// A sync says the mark is gone: the vault.
+  void mustChangeCleared(String account) {
+    if (!mounted) return;
+    setState(() => mustChange.remove(account));
+  }
+
+  /// The locked accounts, for the lock screen's line about someone getting
+  /// back in (recovery_notices.dart): asked while the app runs.
+  void watchLocked() => lockedRecoveries.watch([
+    for (final a in (accounts['accounts'] as List? ?? const []).cast<Map>())
+      if (a['state'] == 'locked' && a['local'] != true) a['id'] as String,
+  ]);
+
+  void lockedChanged() {
+    if (mounted) setState(() {});
+  }
+
   /// While unlocked, asks the core every two seconds whether to lock by itself.
   Timer? ticker;
   DateTime lastUsed = DateTime(0);
@@ -280,6 +354,10 @@ class _PassBundleAppState extends State<PassBundleApp> {
     HardwareKeyboard.instance.addHandler(keyPressed);
     // An account's name or color changed (Settings): the menus show it.
     accountsChanged.addListener(refresh);
+    // Opened unlocked (Android's autofill): that was an unlock too.
+    noteUnlocks();
+    lockedRecoveries.addListener(lockedChanged);
+    watchLocked();
     lifecycle = AppLifecycleListener(
       // "Immediately" locks as the app leaves the screen: each account whose
       // choice, or policy, that is.
@@ -318,6 +396,8 @@ class _PassBundleAppState extends State<PassBundleApp> {
   @override
   void dispose() {
     accountsChanged.removeListener(refresh);
+    lockedRecoveries.removeListener(lockedChanged);
+    lockedRecoveries.stop();
     lifecycle.dispose();
     ticker?.cancel();
     HardwareKeyboard.instance.removeHandler(keyPressed);
@@ -329,6 +409,7 @@ class _PassBundleAppState extends State<PassBundleApp> {
     final before = signedIn;
     setState(() {
       accounts = core.accounts();
+      noteUnlocks();
       if (setupScreen != null) {
         final stillOpen = (accounts['accounts'] as List).cast<Map>().any(
           (a) => a['id'] == Core.account && a['state'] == 'unlocked',
@@ -360,6 +441,7 @@ class _PassBundleAppState extends State<PassBundleApp> {
     }
     tellPush();
     watch();
+    watchLocked();
   }
 
   /// Android's push for sign-in requests while closed (push.dart): which
@@ -681,6 +763,7 @@ class _PassBundleAppState extends State<PassBundleApp> {
         onForgot: () => setState(() => gettingBackFor = Core.account),
         promptBiometric: promptBiometric,
         onPrompted: () => setState(() => biometricAsksTaken = biometricAsks),
+        recoveryWaiting: lockedRecoveries.waiting.contains(Core.account),
         onUnlocked: (ms) {
           if (measuring) {
             report('unlocked ${ms ?? 0} ms, ${core.list('').length} items');
@@ -691,6 +774,22 @@ class _PassBundleAppState extends State<PassBundleApp> {
           await forgetPush(Core.account);
           if (!mounted) return;
           core.signOut();
+          refresh();
+        },
+      );
+    } else if (mustChange[Core.account] case final masterPassword?
+        when state['state'] == 'unlocked') {
+      // "This wasn't me" marked it: a new master password first.
+      home = MustChangePasswordScreen(
+        account: Core.account,
+        email: email ?? '',
+        server: server ?? '',
+        masterPassword: masterPassword,
+        menu: menu,
+        onCleared: () => mustChangeCleared(Core.account),
+        onLock: () {
+          core.lock();
+          biometricAsksTaken = biometricAsks;
           refresh();
         },
       );
@@ -713,6 +812,8 @@ class _PassBundleAppState extends State<PassBundleApp> {
           refresh();
         },
         onSignInAgain: () => setState(() => signingInAgain = true),
+        // "This wasn't me" as the unlock's sync says it.
+        onUnlockSynced: afterUnlockSync,
         // Measuring uses a sample vault with no server behind it, and a
         // local vault has none.
         syncOnOpen: !measuring && !local,
@@ -741,11 +842,21 @@ class _PassBundleAppState extends State<PassBundleApp> {
     // whatever was open over the one shown, as locking does.
     // Making a vault keeps its page while the vault it made shows behind
     // it (the core shows a vault as it's made), and restoring one its own.
-    screen = setupScreen ?? (makingVault
-        ? 'making'
-        : restoring
-        ? 'restoring'
-        : screenName(adding ? 'adding' : Core.account, state['state']));
+    screen =
+        setupScreen ??
+        (makingVault
+            ? 'making'
+            : restoring
+            ? 'restoring'
+            : screenName(
+                adding ? 'adding' : Core.account,
+                // A screen of its own while "This wasn't me" holds the vault.
+                !adding &&
+                        state['state'] == 'unlocked' &&
+                        mustChange.containsKey(Core.account)
+                    ? 'mustChange'
+                    : state['state'],
+              ));
     final shown = pages.putIfAbsent(screen, WindowPages.new);
     if (screen != startScreen) start = null;
     return Listener(

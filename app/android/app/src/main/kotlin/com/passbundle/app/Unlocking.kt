@@ -60,6 +60,17 @@ object Unlocking {
             Kind.IDENTITY -> "identity"
         }
 
+    /**
+     * The line after autofill unlocks an account a request to get into waits
+     * on (DESIGN.md in the meta repo, "Notices and Cancel"), with Review,
+     * which opens PassBundle. Nothing about the request: autofill never asks
+     * the server.
+     */
+    const val RECOVERY_LINE = "Someone is getting back into your account"
+
+    /** Whether that line shows, from the core's kept count (Core.recoveryWaitingKept): `{ok, waiting}`. */
+    fun recoveryWaiting(ok: Boolean, waiting: Int): Boolean = ok && waiting > 0
+
     /** What the master password dialog says, naming the account when there's more than one on the phone. */
     fun message(accountLabel: String?, why: String? = null): String {
         val ask =

@@ -434,6 +434,9 @@ class Core {
   late final _recoveryWaiting = _lib.lookupFunction<_Str1, _Str1>(
     'pb_recovery_waiting',
   );
+  late final _recoverySeen = _lib.lookupFunction<_Str3, _Str3>(
+    'pb_recovery_seen',
+  );
   late final _recoveryCancel = _lib.lookupFunction<_Str2, _Str2>(
     'pb_recovery_cancel',
   );
@@ -1467,6 +1470,12 @@ class Core {
       ),
     );
 
+  /// [recoveryFlags], read on the screens' own isolate as [state] is: what
+  /// main.dart reads as an account unlocks, before its vault shows.
+  Map<String, dynamic> recoveryFlagsNow(String account) =>
+      _with([account], (p) => _answer(_recoveryFlags(p[0])))
+          as Map<String, dynamic>;
+
   /// The account's latest finished recovery, as its latest sign-in's answer
   /// carried it (`KeykeeperRecovered`, kept in its folder), for "Your account
   /// was recovered on `<device>` at `<time>`." with "This wasn't me":
@@ -1649,18 +1658,38 @@ class Core {
   /// and the OS's notification (DESIGN.md in the meta repo, "Notices and
   /// Cancel"; `GET /api/keykeeper/recovery/waiting`), unlocked or locked (a
   /// locked one asks with its kept refresh token, as push.rs does): `{ok,
-  /// data, recent, waits, notice, locationSource, serverDate}`, checked to be
-  /// whole. `data`: each open request, `{id, kind, stage, startedAt, endsAt,
-  /// thisDevice, approved, endsTwoStep, mayCancel, device, deviceType,
-  /// ipAddress, location, organization}`; `recent`: what ended lately, `{id,
-  /// kind, what, at, afterRelease, device, ipAddress, location, canceledBy}`;
-  /// `notice`: the server's line when it stopped sending email; `serverDate`,
-  /// to correct this device's clock.
+  /// data, recent, waits, notice, locationSource, serverDate,
+  /// emailStoppedShown}`, checked to be whole. `data`: each open request,
+  /// `{id, kind, stage, startedAt, endsAt, thisDevice, approved,
+  /// endsTwoStep, mayCancel, device, deviceType, ipAddress, location,
+  /// organization, itsMe}`; `recent`: what ended lately, `{id, kind, what,
+  /// at, afterRelease, device, ipAddress, location, canceledBy, mayAnswer,
+  /// shown, thisDevice}`; `notice`: the server's line when it stopped
+  /// sending email; `serverDate`, to correct this device's clock. `itsMe`,
+  /// `shown`, and `emailStoppedShown` say what this device answered already
+  /// ([recoverySeen]); a recent item's `thisDevice`, that this device
+  /// finished that recovery. The core isn't held while the server is asked.
+  /// Where the device keeps no refresh token beside the vault (the Mac), a
+  /// locked account answers `signedOut` with nothing sent.
   static Future<Answer> recoveryWaiting(String account) =>
     _background(
       (c, _) => c._with(
         [account],
         (p) => c._answer(c._recoveryWaiting(p[0])),
+      ),
+    );
+
+  /// The prompt or a line over the vault was answered on this device, so
+  /// it isn't shown here again: [what] is "itsMe" for an open request's
+  /// prompt (its [id]), "emailStopped" for the line about email (no [id]),
+  /// or an ended one's `what` ("finished", "canceled", "not-deleted",
+  /// "wrong-second-step") for its line. Kept in the account's folder,
+  /// locked or not. `{ok}`; nothing is sent.
+  static Future<Answer> recoverySeen(String account, String id, String what) =>
+    _background(
+      (c, _) => c._with(
+        [account, id, what],
+        (p) => c._answer(c._recoverySeen(p[0], p[1], p[2])),
       ),
     );
 

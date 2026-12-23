@@ -23,7 +23,9 @@
 // step" (lost_second_step.dart). A recovery that turned two-step login off
 // offers "Add a second step" after it, as sign-up does. A new master password
 // set in Settings (account_password.dart) signs in again here when that
-// sign-in waits on a step or doesn't finish.
+// sign-in waits on a step or doesn't finish. While an account is locked, its
+// lock screen says when someone is getting back into it, and nothing more
+// (recovery_notices.dart, "Notices and Cancel" in DESIGN.md in the meta repo).
 import 'package:flutter/material.dart';
 
 import 'accounts.dart';
@@ -33,6 +35,7 @@ import 'getting_back.dart';
 import 'lost_second_step.dart';
 import 'master_password.dart';
 import 'new_device.dart';
+import 'recovery_notices.dart' show lockedLine;
 import 'secret_copy.dart';
 import 'sign_up_recovery.dart';
 import 'sign_up_second_step.dart';
@@ -1550,10 +1553,16 @@ class UnlockScreen extends StatefulWidget {
     this.promptBiometric = false,
     this.onPrompted,
     this.onForgot,
+    this.recoveryWaiting = false,
   });
 
   final String email;
   final String server;
+
+  /// Someone is getting back into this account (recovery_notices.dart,
+  /// `LockedRecoveries`): one line says so, with nothing about the request
+  /// while it's locked.
+  final bool recoveryWaiting;
 
   /// "Forgot your master password?": getting back into this account by its
   /// server and email (getting_back.dart). Nothing is signed out (the web
@@ -1787,6 +1796,10 @@ class _UnlockScreenState extends State<UnlockScreen> {
         widget.email,
         detail: Uri.tryParse(widget.server)?.host ?? widget.server,
       ),
+      if (widget.recoveryWaiting) ...[
+        lockedRecoveryLine(context),
+        const SizedBox(height: 16),
+      ],
       if (usingPin)
         SecretCopy(
           child: TextField(
@@ -1912,5 +1925,34 @@ class _UnlockScreenState extends State<UnlockScreen> {
         child: const Text('Sign out'),
       ),
     ],
+  );
+}
+
+/// The lock screen's line while someone is getting back into the account:
+/// read out as it shows.
+Widget lockedRecoveryLine(BuildContext context) {
+  final scheme = Theme.of(context).colorScheme;
+  return Semantics(
+    liveRegion: true,
+    child: Container(
+      key: const ValueKey('locked-recovery-line'),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: scheme.errorContainer,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.shield_outlined, color: scheme.onErrorContainer),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              lockedLine,
+              style: TextStyle(color: scheme.onErrorContainer),
+            ),
+          ),
+        ],
+      ),
+    ),
   );
 }

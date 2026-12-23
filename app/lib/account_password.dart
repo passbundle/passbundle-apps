@@ -15,7 +15,10 @@
 // (core/src/app/personal.rs). Each refusal shows under the field it's about.
 // Where the sign-in got to goes to main.dart ([AccountPasswordChanged]),
 // which shows the vault with "Changed your master password.", or first the
-// step the sign-in waits on (two-step login), as a sign-in does.
+// step the sign-in waits on (two-step login), as a sign-in does. The same
+// dialog is what "This wasn't me" asks for at the next unlock
+// (must_change_password.dart), and a fix after a Cancel over the vault
+// (recovery_notices.dart).
 import 'package:flutter/material.dart';
 
 import 'core.dart';

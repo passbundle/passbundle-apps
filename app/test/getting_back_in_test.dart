@@ -374,10 +374,14 @@ class _Server {
       final body = text.startsWith('{')
           ? jsonDecode(text) as Map<String, dynamic>
           : <String, dynamic>{};
-      if (path.startsWith(_base) ||
-          path.startsWith('/api/emergency-access') ||
-          path.startsWith('/api/keykeeper/sign-ins') ||
-          path == '/api/accounts/password') {
+      // What's waiting is asked every 10 seconds over the vault too
+      // (recovery_notices.dart): the vault's own calls aren't kept.
+      final polled = request.method == 'GET' && path == '$_base/waiting';
+      if (!polled &&
+          (path.startsWith(_base) ||
+              path.startsWith('/api/emergency-access') ||
+              path.startsWith('/api/keykeeper/sign-ins') ||
+              path == '/api/accounts/password')) {
         sent.add((request.method, path, body));
       }
       if (path == '$_base/code' &&
@@ -437,6 +441,18 @@ Future<_Server> _signedIn(
   await t.pumpWidget(const PassBundleApp());
   await pumpUntil(t, find.text('Example Mail'));
   await pumpUntil(t, find.byTooltip('Sync'));
+  // What's waiting prompts over the vault once the unlock's sync is in
+  // (recovery_notices.dart, its own tests): It's me there leaves this page's
+  // list as it is.
+  if (s.requests.isNotEmpty) {
+    await pumpUntil(t, find.byKey(const ValueKey('recovery-its-me')));
+    await t.tap(find.byKey(const ValueKey('recovery-its-me')));
+    await pumpUntilGone(
+      t,
+      find.byKey(const ValueKey('recovery-its-me')),
+      step: _step,
+    );
+  }
   s.sent.clear();
   return s;
 }
@@ -638,11 +654,9 @@ void main() {
         findsNothing,
       );
       await _scrolledTo(t, find.text('Nothing is waiting right now.'));
-      expect(s.paths(), [
-        _base,
-        '/api/emergency-access/trusted',
-        '$_base/waiting',
-      ]);
+      // What's waiting was read too (the line above), as the vault's own
+      // asking reads it: not kept.
+      expect(s.paths(), [_base, '/api/emergency-access/trusted']);
     },
   );
 
@@ -1478,7 +1492,8 @@ void main() {
         ),
         findsOneWidget,
       );
-      expect(s.paths(), ['$_base/waiting']);
+      // Only what's waiting was read (the line above), which isn't kept.
+      expect(s.paths(), isEmpty);
       // Suggest one: six words in both, shown.
       await _tap(t, find.text('Suggest one'));
       final suggested = t.widget<TextField>(newOne);

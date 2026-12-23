@@ -1894,20 +1894,85 @@ pub unsafe extern "C" fn pb_recovery_strict_off(
 /// and the OS's notification (DESIGN.md in the meta repo, "Notices and
 /// Cancel"; `GET /api/keykeeper/recovery/waiting`), unlocked or locked (a
 /// locked one asks with its kept refresh token, as push.rs does): `{ok,
-/// data, recent, waits, notice, locationSource, serverDate}`, checked to be
-/// whole. `data`: each open request, `{id, kind, stage, startedAt, endsAt,
-/// thisDevice, approved, endsTwoStep, mayCancel, device, deviceType,
-/// ipAddress, location, organization}`; `recent`: what ended lately, `{id,
-/// kind, what, at, afterRelease, device, ipAddress, location, canceledBy}`;
+/// data, recent, waits, notice, locationSource, serverDate,
+/// emailStoppedShown}`, checked to be whole. `data`: each open request,
+/// `{id, kind, stage, startedAt, endsAt, thisDevice, approved, endsTwoStep,
+/// mayCancel, device, deviceType, ipAddress, location, organization,
+/// itsMe}`; `recent`: what ended lately, `{id, kind, what, at,
+/// afterRelease, device, ipAddress, location, canceledBy, mayAnswer,
+/// shown, thisDevice}`, `thisDevice` for a recovery this device finished;
 /// `notice`: the server's line when it stopped sending email; `serverDate`,
-/// to correct this device's clock.
+/// to correct this device's clock. `itsMe`, `shown`, and
+/// `emailStoppedShown` say what this device answered already
+/// (`pb_recovery_seen`). The app is held only to get the session and to
+/// read the answer, never while the server is asked, as the sign-in
+/// requests are asked: the screens ask this every 10 seconds. Where the
+/// device keeps no refresh token beside the vault (the Mac), a locked
+/// account is `signedOut` with nothing sent.
 ///
 /// # Safety
 /// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
 #[no_mangle]
 pub unsafe extern "C" fn pb_recovery_waiting(account: *const c_char) -> *mut c_char {
     let account = text(account);
-    with_app_waiting(&account, |app| recovery_result(app.recovery_waiting()))
+    out(waiting(|| {
+        let mut call = None;
+        let asked = app_value(&account, |app| match app.push_call() {
+            Ok(c) => {
+                call = Some(c);
+                Value::Null
+            }
+            Err(e) => failed(e),
+        });
+        let Some(call) = call else {
+            return asked;
+        };
+        let fetched = call.recovery_waiting();
+        app_value(&account, |app| {
+            recovery_result(app.recovery_waiting_read(fetched))
+        })
+    }))
+}
+
+/// The prompt or a line over the vault was answered on this device, so it
+/// isn't shown here again (DESIGN.md in the meta repo, "Notices and
+/// Cancel"), kept in the account's folder, locked or not: `what` is
+/// "itsMe" for an open request's prompt (its `id`), "emailStopped" for the
+/// line about email (`id` empty), or an ended one's `what` ("finished",
+/// "canceled", "not-deleted", "wrong-second-step") for its line. `{ok}`.
+/// Nothing is sent.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_recovery_seen(
+    account: *const c_char,
+    id: *const c_char,
+    what: *const c_char,
+) -> *mut c_char {
+    let (account, id, what) = (text(account), text(id), text(what));
+    with_app(&account, |app| done(app.recovery_seen(&id, &what)))
+}
+
+/// For autofill's line after it unlocks ("Notices and Cancel": "Someone is
+/// getting back into your account", with Review): how many requests to get
+/// into the account the app's last waiting list had that weren't this
+/// device's own, less those answered "It's me" here, `{ok, waiting}`, a
+/// number only. Read from the account's folder, locked or not; autofill
+/// never asks the server.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_recovery_waiting_kept(account: *const c_char) -> *mut c_char {
+    caught(|| recovery_waiting_kept(&text(account)))
+}
+
+/// `pb_recovery_waiting_kept`, for Android's autofill too (android.rs).
+pub(crate) fn recovery_waiting_kept(account: &str) -> Value {
+    app_value(account, |app| {
+        recovery_result(Ok(app.recovery_waiting_kept()))
+    })
 }
 
 /// "Cancel it" (`POST /api/keykeeper/recovery/requests/<id>/cancel`), from
@@ -6436,13 +6501,17 @@ pub(crate) fn push_unregister(account: &str) -> Value {
 }
 
 /// How many sign-ins wait for the account's answer, for a message that
-/// says one does: `{ok, requests, checks}`, numbers only, never which.
-/// Locked or not.
+/// says one does, and how many requests to get back into it wait that
+/// this device didn't start and wasn't told "It's me" of: `{ok, requests,
+/// checks, recoveries}`, numbers only, never which. Locked or not.
 pub(crate) fn waiting_sign_ins(account: &str) -> Value {
     push_value(account, |call| match call.waiting() {
-        Ok(waiting) => {
-            json!({ "ok": true, "requests": waiting.requests, "checks": waiting.checks })
-        }
+        Ok(waiting) => json!({
+            "ok": true,
+            "requests": waiting.requests,
+            "checks": waiting.checks,
+            "recoveries": waiting.recoveries,
+        }),
         Err(e) => failed(e),
     })
 }

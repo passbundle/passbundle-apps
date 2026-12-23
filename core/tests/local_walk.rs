@@ -310,6 +310,12 @@ fn every_call_on(on: &On, walked: &mut Walked) {
             pb_recovery_strict_off(id, not_it.as_ptr(), false),
         );
         put("pb_recovery_waiting", pb_recovery_waiting(id));
+        let its_me = c("itsMe");
+        put(
+            "pb_recovery_seen",
+            pb_recovery_seen(id, gone.as_ptr(), its_me.as_ptr()),
+        );
+        put("pb_recovery_waiting_kept", pb_recovery_waiting_kept(id));
         put("pb_recovery_cancel", pb_recovery_cancel(id, gone.as_ptr()));
         put("pb_sign_ins", pb_sign_ins(id));
         put("pb_sign_out_device", pb_sign_out_device(id, gone.as_ptr()));
@@ -1677,6 +1683,8 @@ fn every_call_on_a_local_vault_sends_nothing_and_each_refusal_says_so() {
         ("pb_recovery_strict_on", ACCOUNT),
         ("pb_recovery_strict_off", ACCOUNT),
         ("pb_recovery_waiting", ACCOUNT),
+        ("pb_recovery_seen", ACCOUNT),
+        ("pb_recovery_waiting_kept", ACCOUNT),
         ("pb_recovery_cancel", ACCOUNT),
         ("pb_sign_ins", ACCOUNT),
         ("pb_sign_out_device", ACCOUNT),
