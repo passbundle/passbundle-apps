@@ -448,7 +448,14 @@ class _Card extends StatelessWidget {
                                       const Text('+'),
                                       chip('3-day wait', RecoveryArt.clock),
                                     ],
-                                    const Text('→'),
+                                    // The app's font has no arrow: the
+                                    // icon font's, in the muted color.
+                                    Icon(
+                                      Icons.arrow_forward_rounded,
+                                      size: 14,
+                                      color: colors.muted,
+                                      semanticLabel: 'then',
+                                    ),
                                     chip(
                                       strict
                                           ? 'Your vault is gone'
