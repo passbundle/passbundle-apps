@@ -14,7 +14,10 @@
 use std::{process::ExitCode, sync::Arc};
 
 use passbundle_agent::{
-    biometrics, brand, config, instance, ipc, reminders::Reminders, server::Server, version,
+    biometrics, brand, config, instance, ipc,
+    reminders::Reminders,
+    server::{Server, LISTEN_AGAIN_AFTER},
+    version,
 };
 
 use config::Config;
@@ -49,16 +52,24 @@ fn main() -> ExitCode {
 /// own thread; the app's expiration reminders go to `reminders`.
 fn start_serving(reminders: Arc<Reminders>) -> Result<std::thread::JoinHandle<()>, ExitCode> {
     slow_start_for_tests();
-    let listener = ipc::Listener::bind(&ipc::address()).map_err(|e| {
+    let address = ipc::address();
+    let listener = ipc::Listener::bind(&address).map_err(|e| {
         eprintln!("can't listen for the extension: {e}");
         ExitCode::FAILURE
     })?;
     let server = Server::new(biometrics::platform(), reminders);
     Ok(std::thread::spawn(move || {
         slow_start_for_tests();
-        if let Err(e) = server.serve(listener) {
-            eprintln!("stopped serving the extension: {e}");
-        }
+        let e = server.keep_serving(
+            listener,
+            || ipc::Listener::bind(&address),
+            &LISTEN_AGAIN_AFTER,
+        );
+        eprintln!("stopped serving the extension: {e}");
+        // Not a tray with no socket behind it: exiting lets go of the lock
+        // that keeps it to one agent per person (instance.rs), so the app's
+        // next start starts a new one.
+        std::process::exit(1);
     }))
 }
 

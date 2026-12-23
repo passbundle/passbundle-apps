@@ -11,6 +11,7 @@ use std::{
         Arc,
     },
     thread,
+    time::{Duration, Instant},
 };
 
 use serde_json::Value;
@@ -29,6 +30,33 @@ pub const HELLO: &str = "keykeeper.host";
 /// one, and the app one while it asks for something. Each takes a thread, so
 /// a program that opens more is hung up on.
 const MOST_CONNECTIONS: usize = 64;
+
+/// How long the agent waits before it listens again after its socket fails,
+/// one pause per failure in a row. After the last it stops, and the agent
+/// exits (main.rs), so the app's next start starts a new one.
+pub const LISTEN_AGAIN_AFTER: [Duration; 6] = [
+    Duration::from_millis(100),
+    Duration::from_millis(250),
+    Duration::from_millis(500),
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+];
+
+/// A socket that served this long before it failed starts the count of
+/// failures in a row over.
+const SETTLED: Duration = Duration::from_secs(60);
+
+/// Where connections come from: the agent's socket ([`ipc::Listener`]).
+pub trait Accept {
+    fn accept(&self) -> io::Result<ipc::ServerStream>;
+}
+
+impl Accept for ipc::Listener {
+    fn accept(&self) -> io::Result<ipc::ServerStream> {
+        ipc::Listener::accept(self)
+    }
+}
 
 /// Who the agent answers: a program installed with it, as the OS names the
 /// program at the other end (`passbundle_ipc::installed_with`). The host
@@ -112,10 +140,14 @@ impl Server {
         })
     }
 
-    /// Accepts connections until the listener fails; each gets a thread.
-    pub fn serve(self: Arc<Self>, listener: ipc::Listener) -> io::Result<()> {
+    /// Accepts connections until the listener fails, and says why; each
+    /// connection gets a thread. The listener is closed by then.
+    pub fn serve(self: Arc<Self>, listener: impl Accept) -> io::Error {
         loop {
-            let stream = listener.accept()?;
+            let stream = match listener.accept() {
+                Ok(stream) => stream,
+                Err(error) => return error,
+            };
             let Some(place) = Place::take(&self) else {
                 continue;
             };
@@ -124,6 +156,39 @@ impl Server {
                     eprintln!("connection ended: {e}");
                 }
             });
+        }
+    }
+
+    /// Serves on `listener` and, each time a socket fails, on a new one from
+    /// `listen`, after the next of `pauses`. A socket that serves `SETTLED`
+    /// before it fails starts the pauses over. Says why it stopped once they
+    /// run out: the agent then exits rather than stay in the tray with no
+    /// socket, which no app or extension could reach.
+    pub fn keep_serving<L: Accept>(
+        self: Arc<Self>,
+        mut listener: L,
+        mut listen: impl FnMut() -> io::Result<L>,
+        pauses: &[Duration],
+    ) -> io::Error {
+        let mut failed = 0;
+        loop {
+            let since = Instant::now();
+            let mut error = Arc::clone(&self).serve(listener);
+            if since.elapsed() >= SETTLED {
+                failed = 0;
+            }
+            listener = loop {
+                let Some(pause) = pauses.get(failed) else {
+                    return error;
+                };
+                eprintln!("listening again for the extension after: {error}");
+                failed += 1;
+                thread::sleep(*pause);
+                match listen() {
+                    Ok(listener) => break listener,
+                    Err(e) => error = e,
+                }
+            };
         }
     }
 
@@ -367,5 +432,81 @@ mod tests {
         );
         assert_eq!(hello(r#"{"keykeeper.host":{"browser":"  "}}"#), None);
         assert_eq!(hello(r#"{"appId":"x","message":{}}"#), None);
+    }
+
+    /// A socket that fails its next accept, or the real one.
+    enum Socket {
+        Fails,
+        Real(ipc::Listener),
+    }
+
+    impl Accept for Socket {
+        fn accept(&self) -> io::Result<ipc::ServerStream> {
+            match self {
+                Socket::Fails => Err(io::Error::other("a socket that failed")),
+                Socket::Real(listener) => listener.accept(),
+            }
+        }
+    }
+
+    #[test]
+    fn a_socket_that_fails_is_made_again_and_the_next_program_is_answered() {
+        // A short folder: Unix socket paths are limited to about 100 bytes.
+        let base = if cfg!(unix) {
+            "/tmp".into()
+        } else {
+            std::env::temp_dir()
+        };
+        let home = base.join(format!("pb-again-{}", std::process::id()));
+        let address = passbundle_ipc::address_for(home.as_os_str(), "PassBundle", "example.test");
+        let server = Server::answering(this_one(), Box::new(NoPrompts), Arc::default());
+        let (bound, listening) = std::sync::mpsc::channel();
+        let made = address.clone();
+        thread::spawn(move || {
+            server.keep_serving(
+                Socket::Fails,
+                move || {
+                    let listener = ipc::Listener::bind(&made)?;
+                    let _ = bound.send(());
+                    Ok(Socket::Real(listener))
+                },
+                &[Duration::from_millis(10); 3],
+            )
+        });
+        listening
+            .recv_timeout(Duration::from_secs(20))
+            .expect("it listens again");
+        assert!(answers(&mut ipc::connect(&address).unwrap()));
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn an_agent_whose_socket_keeps_failing_stops_after_the_last_pause() {
+        let server = Server::answering(this_one(), Box::new(NoPrompts), Arc::default());
+        let pauses = [Duration::from_millis(1); 4];
+        // Made again each time, and failing again at once.
+        let mut made = 0;
+        let error = Arc::clone(&server).keep_serving(
+            Socket::Fails,
+            || {
+                made += 1;
+                Ok(Socket::Fails)
+            },
+            &pauses,
+        );
+        assert_eq!(made, pauses.len());
+        assert_eq!(error.to_string(), "a socket that failed");
+        // Or never made again.
+        let mut tried = 0;
+        let error = server.keep_serving(
+            Socket::Fails,
+            || {
+                tried += 1;
+                Err(io::Error::other("can't listen"))
+            },
+            &pauses,
+        );
+        assert_eq!(tried, pauses.len());
+        assert_eq!(error.to_string(), "can't listen");
     }
 }
