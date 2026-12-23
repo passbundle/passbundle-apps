@@ -901,6 +901,7 @@ pub enum RecoveryRequest<'a> {
         signature: &'a str,
     },
     Settings,
+    TrustedContacts,
     Waits {
         hash: &'a str,
         code: Option<u16>,
@@ -990,6 +991,7 @@ impl Server {
                 ),
             ),
             Settings => ("GET", "/api/keykeeper/recovery", None),
+            TrustedContacts => ("GET", "/api/emergency-access/trusted", None),
             Waits { hash, code, second } => {
                 let mut body = json!({"masterPasswordHash":hash});
                 if let Some(hours) = code {

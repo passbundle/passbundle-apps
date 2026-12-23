@@ -193,15 +193,23 @@ const _months = [
   'December',
 ];
 
+/// A day as the screens say it: "December 18", in this device's time zone,
+/// with the year only when it isn't this one. When a recovery code was made,
+/// and when a lower wait takes effect (getting_back_in.dart); [waitEnds]
+/// adds the time.
+String recoveryDate(DateTime at) {
+  final local = at.toLocal();
+  final year = local.year == DateTime.now().year ? '' : ', ${local.year}';
+  return '${_months[local.month - 1]} ${local.day}$year';
+}
+
 /// When a request's wait ends, as the screens say it: "December 18 at
 /// 10:41", in this device's time zone, the time in its 12- or 24-hour form
 /// (MediaQuery's `alwaysUse24HourFormat`), without seconds, and the year
 /// only when it isn't this one.
 String waitEnds(BuildContext context, DateTime at) {
-  final local = at.toLocal();
-  final year = local.year == DateTime.now().year ? '' : ', ${local.year}';
-  final time = TimeOfDay.fromDateTime(local).format(context);
-  return '${_months[local.month - 1]} ${local.day}$year at $time';
+  final time = TimeOfDay.fromDateTime(at.toLocal()).format(context);
+  return '${recoveryDate(at)} at $time';
 }
 
 /// A date the core or the server gave, or null.
@@ -1260,71 +1268,21 @@ class GettingBackScreenState extends State<GettingBackScreen> {
   Widget _newPassword(BuildContext context) => Centered(
     children: [
       heading(context, 'Set a new master password', account, detail: _host),
-      Text(
-        masterPasswordGuide,
-        key: const ValueKey('master-password-guide'),
-        style: TextStyle(color: context.colors.muted, fontSize: 13),
+      ...newMasterPasswordFields(
+        context,
+        password: password,
+        confirm: confirm,
+        hidden: hidden,
+        working: working,
+        autofocus: !isPhone,
+        passwordError: passwordError,
+        confirmError: confirmError,
+        strength: strength,
+        hideButton: _hideButton(),
+        judge: judge,
+        suggest: suggest,
+        choosePassword: choosePassword,
       ),
-      const SizedBox(height: 12),
-      SecretCopy(
-        child: TextField(
-          key: const ValueKey('new-master-password'),
-          controller: password,
-          obscureText: hidden,
-          contextMenuBuilder: SecretCopy.menu,
-          enabled: !working,
-          autofocus: !isPhone,
-          enableSuggestions: false,
-          autocorrect: false,
-          enableIMEPersonalizedLearning: false,
-          onChanged: (_) => judge(),
-          decoration: InputDecoration(
-            labelText: 'New master password',
-            helperText: 'At least 15 characters',
-            errorText: passwordError,
-            errorMaxLines: 4,
-            suffixIcon: _hideButton(),
-          ),
-        ),
-      ),
-      if (strength case final judged?)
-        PasswordStrength(
-          score: (judged['score'] as num?)?.toInt() ?? 0,
-          word: judged['word'] as String? ?? 'weak',
-        ),
-      // A small link, never a value already in the field.
-      Align(
-        alignment: Alignment.centerLeft,
-        child: TextButton(
-          key: const ValueKey('master-password-suggest'),
-          style: TextButton.styleFrom(
-            padding: const EdgeInsets.symmetric(horizontal: 4),
-            minimumSize: const Size(0, 32),
-            textStyle: const TextStyle(fontSize: 13),
-          ),
-          onPressed: working ? null : suggest,
-          child: const Text('Suggest one'),
-        ),
-      ),
-      const SizedBox(height: 12),
-      SecretCopy(
-        child: TextField(
-          key: const ValueKey('new-master-password-again'),
-          controller: confirm,
-          obscureText: hidden,
-          contextMenuBuilder: SecretCopy.menu,
-          enabled: !working,
-          enableSuggestions: false,
-          autocorrect: false,
-          enableIMEPersonalizedLearning: false,
-          onSubmitted: (_) => choosePassword(),
-          decoration: InputDecoration(
-            labelText: 'New master password again',
-            errorText: confirmError,
-          ),
-        ),
-      ),
-      const SizedBox(height: 16),
       WorkingButton(
         label: 'Continue',
         working: working,
@@ -1377,3 +1335,92 @@ extension on String {
   /// Itself, or null when it's empty.
   String? get nonEmpty => isEmpty ? null : this;
 }
+
+/// A new master password's fields, for a column: the guide (D64's, as the
+/// change screens show it), "New master password" with how strong it is,
+/// "Suggest one" under it, and "New master password again", which submits
+/// with [choosePassword]. The end of getting back in shows them, and
+/// Settings' "Change master password" for an account
+/// (account_password.dart). [judge] runs as the first is typed; the caller
+/// clears both as it gives them to the core.
+List<Widget> newMasterPasswordFields(
+  BuildContext context, {
+  required TextEditingController password,
+  required TextEditingController confirm,
+  required bool hidden,
+  required bool working,
+  required bool autofocus,
+  required String? passwordError,
+  required String? confirmError,
+  required Map<String, dynamic>? strength,
+  required Widget hideButton,
+  required VoidCallback judge,
+  required VoidCallback suggest,
+  required VoidCallback choosePassword,
+}) => [
+  Text(
+    masterPasswordGuide,
+    key: const ValueKey('master-password-guide'),
+    style: TextStyle(color: context.colors.muted, fontSize: 13),
+  ),
+  const SizedBox(height: 12),
+  SecretCopy(
+    child: TextField(
+      key: const ValueKey('new-master-password'),
+      controller: password,
+      obscureText: hidden,
+      contextMenuBuilder: SecretCopy.menu,
+      enabled: !working,
+      autofocus: autofocus,
+      enableSuggestions: false,
+      autocorrect: false,
+      enableIMEPersonalizedLearning: false,
+      onChanged: (_) => judge(),
+      decoration: InputDecoration(
+        labelText: 'New master password',
+        helperText: 'At least 15 characters',
+        errorText: passwordError,
+        errorMaxLines: 4,
+        suffixIcon: hideButton,
+      ),
+    ),
+  ),
+  if (strength case final judged?)
+    PasswordStrength(
+      score: (judged['score'] as num?)?.toInt() ?? 0,
+      word: judged['word'] as String? ?? 'weak',
+    ),
+  // A small link, never a value already in the field.
+  Align(
+    alignment: Alignment.centerLeft,
+    child: TextButton(
+      key: const ValueKey('master-password-suggest'),
+      style: TextButton.styleFrom(
+        padding: const EdgeInsets.symmetric(horizontal: 4),
+        minimumSize: const Size(0, 32),
+        textStyle: const TextStyle(fontSize: 13),
+      ),
+      onPressed: working ? null : suggest,
+      child: const Text('Suggest one'),
+    ),
+  ),
+  const SizedBox(height: 12),
+  SecretCopy(
+    child: TextField(
+      key: const ValueKey('new-master-password-again'),
+      controller: confirm,
+      obscureText: hidden,
+      contextMenuBuilder: SecretCopy.menu,
+      enabled: !working,
+      enableSuggestions: false,
+      autocorrect: false,
+      enableIMEPersonalizedLearning: false,
+      onSubmitted: (_) => choosePassword(),
+      decoration: InputDecoration(
+        labelText: 'New master password again',
+        errorText: confirmError,
+      ),
+    ),
+  ),
+  const SizedBox(height: 16),
+];

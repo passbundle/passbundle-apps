@@ -49,6 +49,11 @@ struct StandIn {
     expired: bool,
     remembered: bool,
     checkups: usize,
+    /// `GET /api/emergency-access/trusted`'s answer, or None for a server
+    /// that doesn't have the route.
+    trusted: Option<Value>,
+    /// Where the history's and the waiting list's places come from.
+    location_source: Value,
 }
 impl StandIn {
     fn new() -> Self {
@@ -61,6 +66,10 @@ impl StandIn {
             expired: false,
             remembered: false,
             checkups: 0,
+            // A confirmed contact for View, and one for Takeover that only
+            // accepted: neither can take the account over.
+            trusted: Some(json!({"data":[{"type":0,"status":2},{"type":1,"status":1}]})),
+            location_source: Value::Null,
         }
     }
     fn reply(&mut self, method: &str, path: &str, text: &str) -> (u16, String) {
@@ -108,8 +117,12 @@ impl StandIn {
                 json!({"challenge":STANDARD.encode([9u8;32])})
             }
             SIGNING => json!({"registered":true}),
+            "/api/emergency-access/trusted" => match &self.trusted {
+                Some(list) => list.clone(),
+                None => return (404, "{}".into()),
+            },
             "/api/keykeeper/recovery/waiting" => {
-                json!({"data":[],"recent":[],"waits":settings()["waits"],"notice":null,"serverDate":"now","locationSource":null})
+                json!({"data":[],"recent":[],"waits":settings()["waits"],"notice":null,"serverDate":"now","locationSource":self.location_source})
             }
             "/api/keykeeper/recovery/requests/request-1/cancel" => {
                 json!({"id":"request-1","canceled":true,"kind":"code","device":null,"afterRelease":true})
@@ -118,7 +131,7 @@ impl StandIn {
                 json!({"signedOut":"Phone","mustChangePassword":true,"newPasswordSet":false})
             }
             "/api/keykeeper/sign-ins" => {
-                json!({"signedIn":[],"data":[],"locationSource":null,"keptDays":90})
+                json!({"signedIn":[],"data":[],"locationSource":self.location_source,"keptDays":90})
             }
             _ if path.ends_with("/sign-out") => json!({"signedOut":"Phone"}),
             _ if path.starts_with(SETTINGS) => settings(),
@@ -254,8 +267,21 @@ fn a_refused_registration_waits_for_another_password() {
 fn settings_bodies_and_sheet_lifetime() {
     sample(|app, password, state| {
         let hash = &vectors()["account"]["pbkdf2"]["loginHash"];
-        assert_eq!(app.recovery_settings().unwrap(), settings());
-        last(&state, "GET", SETTINGS);
+        let mut page = settings();
+        page["organizationRecovery"] = false.into();
+        page["legacyTakeover"] = false.into();
+        assert_eq!(app.recovery_settings().unwrap(), page);
+        {
+            let sent = &state.lock().unwrap().sent;
+            let asked: Vec<_> = sent
+                .iter()
+                .map(|(m, p, _)| (m.as_str(), p.as_str()))
+                .collect();
+            assert_eq!(
+                asked,
+                [("GET", SETTINGS), ("GET", "/api/emergency-access/trusted")]
+            );
+        }
         assert_eq!(app.recovery_set_waits(password, 0, -1).unwrap(), settings());
         assert!(
             last(&state, "PUT", "/api/keykeeper/recovery/waits")
@@ -302,6 +328,69 @@ fn settings_bodies_and_sheet_lifetime() {
         app.recovery_new_code(password).unwrap();
         app.lock();
         assert!(app.recovery_new_code_save().is_err());
+    });
+}
+
+/// Strict's switch says the two ways in it leaves only where they apply:
+/// an organization that has the account enrolled in its account recovery,
+/// and a legacy contact who can take the account over (named for Takeover,
+/// and confirmed, waiting, or approved), as the web vault decides both.
+#[test]
+fn strict_lines_from_the_sync_and_the_legacy_contacts() {
+    sample(|app, _, state| {
+        let lines = |app: &mut App| {
+            let page = app.recovery_settings().unwrap();
+            (
+                page["organizationRecovery"].clone(),
+                page["legacyTakeover"].clone(),
+            )
+        };
+        assert_eq!(lines(app), (json!(false), json!(false)));
+        for (contacts, can) in [
+            (json!([{"type":1,"status":2}]), true),
+            (json!([{"type":1,"status":3}]), true),
+            (json!([{"type":1,"status":4}]), true),
+            (json!([{"type":1,"status":0},{"type":0,"status":4}]), false),
+            (json!([]), false),
+            (json!({"no":"list"}), false),
+        ] {
+            state.lock().unwrap().trusted = Some(json!({"data":contacts}));
+            assert_eq!(lines(app).1, json!(can), "{contacts}");
+        }
+        // A server without the route: the page, without the line.
+        state.lock().unwrap().trusted = None;
+        assert_eq!(lines(app), (json!(false), json!(false)));
+        // Enrolled, as the next sync says.
+        state.lock().unwrap().sync["profile"]["organizations"][0]["resetPasswordEnrolled"] =
+            true.into();
+        app.sync().unwrap();
+        assert_eq!(lines(app), (json!(true), json!(false)));
+    });
+}
+
+/// A location database's credit may have no address of its own (the
+/// API's `locationSource.url` is a string or null): the history and the
+/// waiting list still read.
+#[test]
+fn a_credit_without_its_address() {
+    sample(|app, _, state| {
+        for source in [
+            json!({"name":"IP Geolocation by DB-IP","url":null}),
+            json!({"name":"IP Geolocation by DB-IP","url":"https://db-ip.com"}),
+            Value::Null,
+        ] {
+            state.lock().unwrap().location_source = source.clone();
+            assert_eq!(app.sign_ins().unwrap()["locationSource"], source);
+            assert_eq!(app.recovery_waiting().unwrap()["locationSource"], source);
+        }
+        for refused in [
+            json!({"url":"https://db-ip.com"}),
+            json!({"name":7,"url":null}),
+        ] {
+            state.lock().unwrap().location_source = refused;
+            assert!(app.sign_ins().is_err());
+            assert!(app.recovery_waiting().is_err());
+        }
     });
 }
 

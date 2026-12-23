@@ -157,7 +157,7 @@ fn rows(value: &Value, key: &str, valid: impl Fn(&Value) -> bool) -> bool {
 }
 fn source(value: &Value) -> bool {
     nullable(value, "locationSource", |v| {
-        fields(v, &["name", "url"], &[])
+        v["name"].is_string() && nullable(v, "url", Value::is_string)
     })
 }
 fn waits(value: &Value) -> bool {
@@ -263,7 +263,29 @@ impl App {
     }
 
     pub fn recovery_settings(&mut self) -> Result<Value> {
-        settings(self.request(Request::Settings)?)
+        let mut page = settings(self.request(Request::Settings)?)?;
+        // Strict leaves two ways in ("What's left", "Businesses"), and its
+        // switch says each where it applies, as the web vault decides it:
+        // an organization of the sync's that has this account enrolled in
+        // its account recovery, and a legacy contact named for Takeover
+        // (type 1) and confirmed, waiting, or approved (statuses 2 to 4;
+        // invited or only accepted can't take over). The contacts are
+        // upstream's `GET /api/emergency-access/trusted`: a server that
+        // doesn't answer it leaves that line out, never the page.
+        let sync = self.kept_profile()?;
+        let enrolled = sync["profile"]["organizations"]
+            .as_array()
+            .is_some_and(|orgs| orgs.iter().any(|org| org["resetPasswordEnrolled"] == true));
+        let takeover = self.request(Request::TrustedContacts).is_ok_and(|list| {
+            list["data"].as_array().is_some_and(|contacts| {
+                contacts
+                    .iter()
+                    .any(|c| c["type"] == 1 && matches!(c["status"].as_u64(), Some(2..=4)))
+            })
+        });
+        page["organizationRecovery"] = enrolled.into();
+        page["legacyTakeover"] = takeover.into();
+        Ok(page)
     }
     pub fn recovery_set_waits(&mut self, password: &str, code: i32, second: i32) -> Result<Value> {
         let (code, second) = (hours(code)?, hours(second)?);

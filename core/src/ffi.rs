@@ -1717,14 +1717,21 @@ pub unsafe extern "C" fn pb_recovered_not_me(
 }
 
 /// Settings, "Getting back in" (DESIGN.md in the meta repo, "In Settings";
-/// `GET /api/keykeeper/recovery`): `{ok, code, waits, strict, sendsEmail}`,
-/// checked to be whole. `code`: null, or `{createdAt}`; `waits.code` and
-/// `waits.secondStep`: each `{hours, lowered}`, `lowered` null or `{hours,
-/// takesEffect}` (a lower wait takes effect only after the old one);
-/// `strict`: `{on, passkeyOnly, policy, organization, turningOff,
-/// passkeyOnlyTurningOff}`, the last two null or `{id, endsAt, mayCancel}`.
-/// Only from a session that signed in with the master password or single
-/// sign-on; otherwise the server's sentence.
+/// `GET /api/keykeeper/recovery`): `{ok, code, waits, strict, sendsEmail,
+/// organizationRecovery, legacyTakeover}`, checked to be whole. `code`:
+/// null, or `{createdAt}`; `waits.code` and `waits.secondStep`: each
+/// `{hours, lowered}`, `lowered` null or `{hours, takesEffect}` (a lower
+/// wait takes effect only after the old one); `strict`: `{on, passkeyOnly,
+/// policy, organization, turningOff, passkeyOnlyTurningOff}`, the last two
+/// null or `{id, endsAt, mayCancel}`. The two ways in Strict leaves, for
+/// its switch's lines ("Strict: no way back (D54)"): `organizationRecovery`,
+/// an organization in the kept sync has the account enrolled in its account
+/// recovery; `legacyTakeover`, a legacy contact can take the account over
+/// (upstream's `GET /api/emergency-access/trusted`: one named for Takeover
+/// and confirmed, waiting, or approved; false when the server doesn't
+/// answer it). Only from a session that signed in with the master password
+/// or single sign-on; otherwise the server's sentence. The changes below
+/// answer without the last two.
 ///
 /// # Safety
 /// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.

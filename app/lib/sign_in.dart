@@ -21,7 +21,9 @@
 // request this device keeps ("Go to it"); after a password sign-in on a
 // server that sends email, the two-step screen offers "I lost my second
 // step" (lost_second_step.dart). A recovery that turned two-step login off
-// offers "Add a second step" after it, as sign-up does.
+// offers "Add a second step" after it, as sign-up does. A new master password
+// set in Settings (account_password.dart) signs in again here when that
+// sign-in waits on a step or doesn't finish.
 import 'package:flutter/material.dart';
 
 import 'accounts.dart';
@@ -100,6 +102,7 @@ class SignInScreen extends StatefulWidget {
     this.backLabel,
     this.gettingBack,
     this.resume,
+    this.afterPasswordChange,
   });
 
   final String? server;
@@ -130,6 +133,12 @@ class SignInScreen extends StatefulWidget {
   /// The first screen's "Go to it": opens on the wait of the request this
   /// device keeps for that server and email.
   final ({String server, String email})? resume;
+
+  /// Settings' "Change master password" for this account went through, and
+  /// the core signed in again with the new one (account_password.dart): its
+  /// answer, for a step it waits on (two-step login, as a password sign-in
+  /// has it), or why it didn't finish, under the master password.
+  final Answer? afterPasswordChange;
 
   @override
   State<SignInScreen> createState() => _SignInScreenState();
@@ -255,6 +264,14 @@ class _SignInScreenState extends State<SignInScreen> {
   @override
   void initState() {
     super.initState();
+    if (widget.afterPasswordChange case final answer?) {
+      // Its setState only marks this new element dirty, as it already is.
+      signedIn(answer);
+      if (twoStep case final offer? when widget.server != null) {
+        offerLostSecondStep(widget.server!, offer);
+      }
+      return;
+    }
     askAboutNewAccounts();
     if (widget.gettingBack case final back?) {
       gettingBack = (

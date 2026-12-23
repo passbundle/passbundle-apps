@@ -10,8 +10,11 @@
 // The account shown, and signing out of it, which says which; on a phone,
 // importing and exporting a file (transfer.dart), and the web vault.
 // Sign-ins from other devices waiting for an answer
-// (sign_in_requests.dart). On Android and the Mac, updates from PassBundle's
-// releases (updates.dart). On macOS and Windows, whether screenshots of
+// (sign_in_requests.dart). An account's Security: its own "Change master
+// password" where it has one (account_password.dart), "Getting back in"
+// (getting_back_in.dart), and "Sign-in history" (sign_in_history.dart). On
+// Android and the Mac, updates from PassBundle's releases (updates.dart). On
+// macOS and Windows, whether screenshots of
 // PassBundle are allowed (window_chrome.dart). The plans, where the server
 // enforces them (plan.dart). On a phone, which organizations see how many of
 // the person's own passwords are weak, reused, or exposed (own_health.dart),
@@ -31,16 +34,19 @@
 // shown, on computers and Android, "Restore a backup" ([RestoreScreen]).
 import 'package:flutter/material.dart';
 
+import 'account_password.dart';
 import 'accounts.dart';
 import 'autofill_offer.dart';
 import 'closed_reminders.dart';
 import 'core.dart';
+import 'getting_back_in.dart';
 import 'icons.dart';
 import 'local_vault.dart';
 import 'own_health.dart';
 import 'passkey_ask_again.dart';
 import 'pin.dart';
 import 'plan.dart';
+import 'sign_in_history.dart';
 import 'sign_in_requests.dart';
 import 'theme.dart';
 import 'transfer.dart';
@@ -204,6 +210,10 @@ class _SettingsListState extends State<SettingsList> {
   late final Map<String, dynamic>? restoreAllowed = onRestore == null
       ? null
       : core.localVaultsAllowed();
+
+  /// The account has a master password (`Core.recoveryFlags`): its own
+  /// "Change master password" shows, beside Getting back in.
+  bool masterPassword = false;
   bool working = false;
   String? note;
   late ThemeMode? mode = widget.mode;
@@ -224,6 +234,13 @@ class _SettingsListState extends State<SettingsList> {
   @override
   void initState() {
     super.initState();
+    if (!widget.local && widget.email != null) {
+      Core.recoveryFlags(Core.account).then((flags) {
+        if (mounted && flags.body['masterPassword'] == true) {
+          setState(() => masterPassword = true);
+        }
+      });
+    }
     refresh();
   }
 
@@ -770,6 +787,45 @@ class _SettingsListState extends State<SettingsList> {
           SignInRequestsSettings(
             email: email,
             touchIdOn: isMac && status?['status'] == 'setUp',
+          ),
+        // The account's master password, how it gets back in, and where
+        // it's signed in (account_password.dart, getting_back_in.dart,
+        // sign_in_history.dart). A local vault has its own Change master
+        // password, and none of the rest.
+        if (!widget.local && email != null && webVault != null)
+          SettingsGroup(
+            key: const ValueKey('settings-security'),
+            title: 'Security',
+            children: [
+              if (masterPassword)
+                ListTile(
+                  key: const ValueKey('settings-account-password'),
+                  leading: const Icon(Icons.password_rounded),
+                  title: const Text('Change master password'),
+                  onTap: () => changeAccountPassword(
+                    context,
+                    account: Core.account,
+                    email: email,
+                  ),
+                ),
+              ListTile(
+                key: const ValueKey('settings-getting-back-in'),
+                leading: const Icon(Icons.support_outlined),
+                title: const Text('Getting back in'),
+                onTap: () => openGettingBackIn(
+                  context,
+                  account: Core.account,
+                  email: email,
+                  server: webVault,
+                ),
+              ),
+              ListTile(
+                key: const ValueKey('settings-sign-in-history'),
+                leading: const Icon(Icons.history_rounded),
+                title: const Text('Sign-in history'),
+                onTap: () => openSignInHistory(context, account: Core.account),
+              ),
+            ],
           ),
         // Asking again before a passkey sign-in: the account's own setting,
         // and what its organizations ask (meta DESIGN.md, "Asking again

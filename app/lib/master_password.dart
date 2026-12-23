@@ -2,9 +2,9 @@
 // rules (D47.3)"; core/src/password_rules.rs, which checks it): the guide
 // above the fields where one is set, and what the vault says over itself
 // when one that couldn't be checked against leaked passwords when it was set
-// turns out to be in a list of them at a later unlock. The apps set an
-// account's master password only when making the account; changing it is
-// the web vault's, a click away, which is where Change it goes.
+// turns out to be in a list of them at a later unlock, whose Change it opens
+// the web vault's master password settings. Settings' own "Change master
+// password" for an account is account_password.dart.
 import 'package:flutter/material.dart';
 
 import 'core.dart';

@@ -10,7 +10,9 @@
 // a damaged vault's lock screen. "Forgot your master password?" on an
 // account's lock screen gets back into it by its server and email, on the
 // sign-in screen's pages (getting_back.dart), with nothing signed out; the
-// first screen offers a request kept here ("Go to it"). In a build with
+// first screen offers a request kept here ("Go to it"). A new master
+// password set in Settings (account_password.dart) signs in again, through
+// the sign-in screen's two-step login where it asks. In a build with
 // test hooks (core.dart, testHooks; never a release), PB_MEASURE=1 unlocks by
 // itself (with PB_MEASURE_PASSWORD) and reports timings (tools/measure.sh).
 import 'dart:async';
@@ -20,6 +22,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
+import 'account_password.dart';
 import 'accounts.dart';
 import 'closed_reminders.dart';
 import 'core.dart';
@@ -126,6 +129,52 @@ class _PassBundleAppState extends State<PassBundleApp> {
 
   /// Signing in again while a vault is kept here (the server signed this device out).
   bool signingInAgain = false;
+
+  /// Settings' "Change master password" for the account shown went through
+  /// (account_password.dart), and the core locked the account to sign in
+  /// again with the new one: where that sign-in waits on a step (two-step
+  /// login), or didn't finish, the sign-in screen shows it until it's done
+  /// or left, or the account shown changes.
+  AccountPasswordChanged? signingInAfterChange;
+
+  /// The new master passwords set here, counted so the vault after one is
+  /// a screen of its own ([screenName]), as after an unlock: Settings and
+  /// what's over it close, and a phone shows the vault's tab.
+  int newPasswords = 0;
+
+  /// A screen's name, for its MaterialApp and its pages: the account shown
+  /// (or "adding") and its state, and [newPasswords] once there are any.
+  String screenName(String who, Object? state) =>
+      newPasswords == 0 ? '$who $state' : '$who $state $newPasswords';
+
+  /// What [AccountPasswordChanged] says: the vault, once the sign-in with
+  /// the new master password is done, or the sign-in screen at the step it
+  /// got to.
+  bool heardPasswordChanged(AccountPasswordChanged change) {
+    if (change.account != Core.account) return false;
+    if (change.answer.ok && change.answer.body['step'] == 'done') {
+      showVaultAfterChange();
+    } else {
+      signingInAfterChange = change;
+      refresh();
+    }
+    return true;
+  }
+
+  /// The vault, signed in with the new master password, saying so.
+  void showVaultAfterChange() {
+    final account = Core.account;
+    signingInAfterChange = null;
+    newPasswords++;
+    enterVault();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final context = shownContext;
+      if (!mounted || Core.account != account || context == null) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text(passwordChanged)));
+    });
+  }
 
   /// "Forgot your master password?" on this account's lock screen (by its
   /// id): getting back into it (getting_back.dart), until that's left, or
@@ -293,6 +342,9 @@ class _PassBundleAppState extends State<PassBundleApp> {
       state = core.state();
       if (localVaultsHere) localAllowed = core.localVaultsAllowed();
       signingInAgain = false;
+      if (signingInAfterChange?.account != Core.account) {
+        signingInAfterChange = null;
+      }
       if (state['state'] != 'locked' || gettingBackFor != Core.account) {
         gettingBackFor = null;
       }
@@ -347,7 +399,7 @@ class _PassBundleAppState extends State<PassBundleApp> {
   void openIn(String id, VaultStart where) {
     if (core.switchTo(id).ok) {
       start = where;
-      startScreen = '$id unlocked';
+      startScreen = screenName(id, 'unlocked');
     }
     refresh();
   }
@@ -552,6 +604,20 @@ class _PassBundleAppState extends State<PassBundleApp> {
         onSignedIn: enterVault,
         onCancel: cancelSigningIn,
       );
+    } else if (signingInAfterChange case final change?) {
+      // Signing in with the new master password Settings set: the step it
+      // waits on, or why it didn't finish. Leaving it leaves the account
+      // locked, for its lock screen.
+      home = SignInScreen(
+        server: server,
+        email: email,
+        afterPasswordChange: change.answer,
+        onSignedIn: showVaultAfterChange,
+        onCancel: () {
+          signingInAfterChange = null;
+          cancelSigningIn();
+        },
+      );
     } else if (firstScreen && !started && !signingInAgain) {
       home = FirstScreen(
         onSignIn: () => pickAccounts(creating: false),
@@ -679,7 +745,7 @@ class _PassBundleAppState extends State<PassBundleApp> {
         ? 'making'
         : restoring
         ? 'restoring'
-        : '${adding ? 'adding' : Core.account} ${state['state']}');
+        : screenName(adding ? 'adding' : Core.account, state['state']));
     final shown = pages.putIfAbsent(screen, WindowPages.new);
     if (screen != startScreen) start = null;
     return Listener(
@@ -706,7 +772,12 @@ class _PassBundleAppState extends State<PassBundleApp> {
             child: WindowChrome(
               integrated: vault && isWide(context),
               pages: shown,
-              child: child!,
+              // What's open over the vault says so when the account's
+              // master password changed (account_password.dart).
+              child: NotificationListener<AccountPasswordChanged>(
+                onNotification: heardPasswordChanged,
+                child: child!,
+              ),
             ),
           ),
         ),

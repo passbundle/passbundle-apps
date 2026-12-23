@@ -166,6 +166,7 @@ fn recovery_requests() -> Vec<passbundle_core::server::RecoveryRequest<'static>>
             signature: "signature",
         },
         Settings,
+        TrustedContacts,
         Waits {
             hash: "hash",
             code: Some(72),
