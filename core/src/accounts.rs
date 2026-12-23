@@ -55,6 +55,9 @@ use crate::server::Device;
 use crate::store::{self, Appearance, Screenshots, Store};
 use crate::vault::Vault;
 
+mod getting_back;
+pub use getting_back::Came;
+
 /// The most accounts signed in on one device, as the browser extension allows.
 pub const MOST: usize = 5;
 
@@ -193,6 +196,10 @@ pub struct Accounts {
     /// `shown`); `active` stays the account shown last, as accounts.json
     /// keeps it for an older version.
     shown_local: Option<String>,
+    /// Getting back into an account, by server and email (getting_back.rs):
+    /// the requests kept in `recovery/` in the app's folder, and the steps
+    /// in memory. Beside the app, nothing is kept on its disk.
+    getting_back: crate::getting_back::GettingBack,
 }
 
 /// One local vault, as the account menu shows it (piece 7).
@@ -312,6 +319,9 @@ impl Accounts {
             .clone()
             .filter(|a| kept.contains(a))
             .or_else(|| kept.first().cloned());
+        // Swept as it's opened: every start of the core.
+        let getting_back =
+            crate::getting_back::GettingBack::new(Some(dir.join("recovery")), secrets.clone());
         let mut accounts = Accounts {
             dir: dir.to_owned(),
             device,
@@ -335,6 +345,7 @@ impl Accounts {
                 device_for_checks,
             )),
             shown_local: None,
+            getting_back,
         };
         accounts.list = kept.iter().map(|id| accounts.app_for(id)).collect();
         accounts.find_locals();
@@ -391,6 +402,7 @@ impl Accounts {
             .clone()
             .filter(|a| kept.contains(a))
             .or_else(|| kept.first().cloned());
+        let getting_back = crate::getting_back::GettingBack::new(None, secrets.clone());
         let mut accounts = Accounts {
             dir: dir.to_owned(),
             device,
@@ -414,6 +426,7 @@ impl Accounts {
             restore_tries: None,
             pending_checks: None,
             shown_local: None,
+            getting_back,
         };
         accounts.list = kept
             .iter()
@@ -1318,6 +1331,7 @@ impl Accounts {
                 if let Some(app) = self.app_kept(&other) {
                     app.cancel_sign_in();
                 }
+                self.getting_back.sign_in_given_up(&other);
             }
         }
     }
@@ -1696,11 +1710,16 @@ impl Accounts {
         } else {
             id.to_owned()
         };
-        if let Some((server, email)) = self.get(&id).and_then(App::account) {
-            self.last = Some(Last {
-                server: server.to_owned(),
-                email: email.to_owned(),
-            });
+        if let Some((server, email)) = self
+            .get(&id)
+            .and_then(App::account)
+            .map(|(s, e)| (s.to_owned(), e.to_owned()))
+        {
+            // A sign-in to the account, any way, ends what this device kept
+            // of a request to get back into it (getting_back.rs; DESIGN.md
+            // in the meta repo, "Settled in the web build").
+            self.getting_back.forget(&server, &email);
+            self.last = Some(Last { server, email });
         }
         self.active = Some(id);
         self.save();
@@ -1729,6 +1748,8 @@ impl Accounts {
             if let Some(app) = self.app_kept(&id) {
                 app.cancel_sign_in();
             }
+            // A lost second step's steps go with the sign-in they're on.
+            self.getting_back.sign_in_given_up(&id);
         }
         if let Some(app) = self.adding.take() {
             self.discard(app);
@@ -1737,6 +1758,9 @@ impl Accounts {
 
     /// Locks one account, or a local vault; the others stay as they are.
     pub fn lock(&mut self, id: &str) {
+        // The finishing screens' user key, proof, and session go with any
+        // lock (the web build's review, RW-R5).
+        self.getting_back.leave();
         if let Some(vault) = self.local(id) {
             vault.lock();
         } else if let Some(app) = self.app_kept(id) {
@@ -1760,7 +1784,21 @@ impl Accounts {
         // signing out (app/activity.rs). What doesn't go goes with it.
         let _ = self.list[at].send_activity();
         self.list[at].sign_out();
+        self.signed_out_of(at);
         self.remove_at(at);
+    }
+
+    /// Signing out of an account ends what this device kept of a request
+    /// to get back into it, and every step of one in memory, as locking
+    /// does (getting_back.rs; "Settled in the web build", RW-R5).
+    fn signed_out_of(&mut self, at: usize) {
+        self.getting_back.leave();
+        if let Some((server, email)) = self.list[at]
+            .account()
+            .map(|(s, e)| (s.to_owned(), e.to_owned()))
+        {
+            self.getting_back.forget(&server, &email);
+        }
     }
 
     /// Deletes an account on its server, with its master password typed
@@ -1778,6 +1816,7 @@ impl Accounts {
         };
         self.list[at].delete_account(password)?;
         self.list[at].sign_out();
+        self.signed_out_of(at);
         self.remove_at(at);
         self.last = None;
         self.save();

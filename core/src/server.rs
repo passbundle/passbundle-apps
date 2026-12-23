@@ -256,7 +256,71 @@ enum Token {
     Sso(SsoSignedIn),
     TwoFactor(Offer),
     NewDevice(Held),
+    /// A step of a lost second step's request (`send_lost_second_step`):
+    /// the server's whole answer, with its `KeykeeperRecovery`.
+    Recovery(Value),
 }
+
+/// What the password grant with a lost second step's fields came to
+/// (`Server::send_lost_second_step`; DESIGN.md in the meta repo, "A lost
+/// second step (D47.4)"): where a sign-in got to, as `send_sign_in` says it
+/// (an account without two-step login just signs in, and the end of the wait
+/// is a sign-in), or a step of the request, as the server answered it: its
+/// whole 400 answer, with `KeykeeperRecovery` (the email stage or the
+/// waiting stage), for getting_back.rs to read.
+pub enum LostNext {
+    Next(Box<Next>),
+    Stage(Value),
+}
+
+/// `LostNext`, for a sign-in made with a lost second step's request
+/// (`Server::sign_in_past_lost_second_step`): the sign-in, as
+/// `sign_in_remembered` says it, or a step of the request.
+pub enum LostSignIn {
+    SignIn(Box<SignIn>),
+    Stage(Value),
+}
+
+/// What the recovery code's grant answered one of its steps
+/// (`Server::recovery_code_grant`; DESIGN.md in the meta repo, "The recovery
+/// code (D47.1)", "Using it"): a step, the server's whole 400 answer with its
+/// `KeykeeperRecovery` (the second step, the email code, or the wait), or,
+/// after the wait, its 200: the release, or a fresh recovery session. Each
+/// for getting_back.rs to read, which wipes it.
+pub enum Granted {
+    Stage(Value),
+    Released(Value),
+}
+
+/// A lost second step's fields for the password grant (`token_with`), and
+/// what no refusal may quote.
+type RecoveryFields<'a> = (&'a [(&'a str, &'a str)], &'a [&'a str]);
+
+/// What finishing a recovery came to (`Server::recovery_finish`; DESIGN.md
+/// in the meta repo, "Finishing"), besides a refusal, which is an error with
+/// the server's sentence.
+pub enum RecoveryFinish {
+    /// Saved, and this device is signed in: the session, its user key opened
+    /// with the new master password and checked to be the one recovered.
+    SignedIn(Box<Session>),
+    /// The recovery session's 15 minutes ran out, or a newer one ended it,
+    /// and nothing was saved (401, with the server's sentence): a fresh
+    /// session can try again.
+    SessionEnded(String),
+    /// Saved, and not signed in: the person's organization requires its
+    /// single sign-on (with its identifier), or a two-step rule requires a
+    /// method they don't have (who requires it). `said` is the server's
+    /// sentence.
+    Saved {
+        said: String,
+        sso: Option<String>,
+        two_step: Option<Vec<String>>,
+    },
+}
+
+/// A finish the server saved and answered with a sign-in this device can't
+/// use (one it can't read, or whose key isn't the one recovered).
+pub const SAVED_NOT_SIGNED_IN: &str = "Your new master password and recovery code are saved, but PassBundle couldn't sign in on this device. Sign in with your new master password.";
 
 pub enum SignIn {
     Done(Session),
@@ -1032,6 +1096,156 @@ impl Server {
         }
         recovery_answer(status, body, &secrets)
     }
+
+    /// One step of the recovery code's grant (DESIGN.md in the meta repo,
+    /// "The recovery code (D47.1)", "Using it"; the API's `POST
+    /// /identity/connect/token` with `grant_type=keykeeper_recovery_code`):
+    /// the grant, this device's identifier, type, and name, as a sign-in
+    /// sends them and the same for the whole request, and `fields`, which
+    /// getting_back.rs picks for each step. Nothing else: no scope, no
+    /// client, and never two-step login's remembered token. A step (400 with
+    /// `KeykeeperRecovery`) and the 200 after the wait come back whole
+    /// (`Granted`); a refusal is the server's sentence (`Error::Recovery`),
+    /// or its status where the sentence quotes one of `secrets` (the proof,
+    /// the request's token, the email's code, a second step's).
+    pub fn recovery_code_grant(
+        &self,
+        fields: &[(&str, &str)],
+        secrets: &[&str],
+    ) -> Result<Granted> {
+        let kind = self.device.kind.to_string();
+        let mut form: Vec<(&str, &str)> = vec![
+            ("grant_type", "keykeeper_recovery_code"),
+            ("deviceType", kind.as_str()),
+            ("deviceIdentifier", self.device.identifier.as_str()),
+            ("deviceName", self.device.name.as_str()),
+        ];
+        form.extend_from_slice(fields);
+        let (status, body) = self.answer(
+            self.agent
+                .post(self.url("/identity/connect/token"))
+                .send_form(form),
+        )?;
+        if (200..=299).contains(&status) {
+            return Ok(Granted::Released(body));
+        }
+        if status == 400 && body["KeykeeperRecovery"].is_object() {
+            return Ok(Granted::Stage(body));
+        }
+        Err(recovery_answer(status, body, secrets)
+            .err()
+            .unwrap_or(Error::Status(status)))
+    }
+
+    /// How a recovery request stands, for the device that asked (`POST
+    /// /api/keykeeper/recovery/requests/<id>/status`, with its token in the
+    /// body, never in the address): the server's answer, `{id, kind, stage,
+    /// startedAt, endsAt, message, serverDate}`. Any session's or none: the
+    /// token is what shows it's this device's. One that's gone, or isn't
+    /// this token's, is refused with the server's sentence ("This request
+    /// has ended. Start again.").
+    pub fn recovery_status(&self, id: &str, token: &str) -> Result<Value> {
+        let id = segment(id)?;
+        let (status, body) = self.answer(
+            self.agent
+                .post(self.url(&format!("/api/keykeeper/recovery/requests/{id}/status")))
+                .config()
+                .timeout_global(Some(Duration::from_secs(15)))
+                .build()
+                .send_json(json!({ "token": token })),
+        )?;
+        recovery_answer(status, body, &[token])
+    }
+
+    /// Finishes a recovery (DESIGN.md in the meta repo, "Finishing"; `POST
+    /// /api/keykeeper/recovery/finish`, with the recovery session as its
+    /// bearer, never a session's access token): `body` as getting_back.rs
+    /// made and signed it. A 200 is a sign-in for this device, read as a
+    /// password sign-in's answer is: its `Key` must open with `stretched`,
+    /// the new master password's, to `user_key`, the one recovered, or
+    /// nothing of it is kept. Saved but not signed in (single sign-on, or a
+    /// two-step rule's setup session) and the session's end are
+    /// `RecoveryFinish`'s; any other refusal is the server's sentence, never
+    /// one that quotes the session, the new hash, or the new code's values.
+    pub fn recovery_finish(
+        &self,
+        recovery_session: &str,
+        body: Value,
+        stretched: &SymmetricKey,
+        user_key: &SymmetricKey,
+    ) -> Result<RecoveryFinish> {
+        let quoted: Vec<String> = ["masterPasswordHash", "recoveryCodeProofHash", "signature"]
+            .iter()
+            .filter_map(|k| body[*k].as_str().map(str::to_owned))
+            .collect();
+        let login_hash =
+            Zeroizing::new(body["masterPasswordHash"].as_str().unwrap_or("").to_owned());
+        let (status, mut answer) = self.call_as(
+            recovery_session,
+            "POST",
+            "/api/keykeeper/recovery/finish",
+            Some(body),
+        )?;
+        let mut secrets: Vec<&str> = vec![recovery_session];
+        secrets.extend(quoted.iter().map(String::as_str));
+        if status == 401 {
+            let said = message_of(&answer).filter(|m| !secrets.iter().any(|s| m.contains(s)));
+            wipe_json(&mut answer);
+            return Ok(RecoveryFinish::SessionEnded(said.unwrap_or_else(|| {
+                "Your 15 minutes to finish ran out. Type your recovery code again to go on."
+                    .to_owned()
+            })));
+        }
+        // Both come after the save (the API's 3.2): the new master password
+        // is set, and the person signs in that way next.
+        if status == 400 {
+            let two_step = setup_two_step_first(&answer);
+            if answer["SsoOrganizationIdentifier"].is_string() || two_step.is_some() {
+                let sso = answer["SsoOrganizationIdentifier"]
+                    .as_str()
+                    .and_then(|id| sso::identifier(id).ok());
+                let said = message_of(&answer).unwrap_or_default();
+                wipe_json(&mut answer);
+                return Ok(RecoveryFinish::Saved {
+                    said,
+                    sso,
+                    two_step,
+                });
+            }
+        }
+        let answer = recovery_answer(status, answer, &secrets)?;
+        // Saved, whatever comes next: a sign-in this device can't read, or
+        // whose key isn't the one recovered, is kept nowhere, and the person
+        // signs in with the new master password.
+        let unread = || RecoveryFinish::Saved {
+            said: SAVED_NOT_SIGNED_IN.to_owned(),
+            sso: None,
+            two_step: None,
+        };
+        let Ok(token) = serde_json::from_value::<TokenResponse>(answer) else {
+            return Ok(unread());
+        };
+        let opened = token
+            .key
+            .as_deref()
+            .and_then(|key| EncString::parse(key).ok())
+            .and_then(|key| key.decrypt_key(stretched).ok());
+        if opened.as_ref() != Some(user_key) {
+            return Ok(unread());
+        }
+        Ok(RecoveryFinish::SignedIn(Box::new(Session {
+            recovered: token.recovered,
+            signing_hash: Some(login_hash),
+            access_token: Zeroizing::new(token.access_token),
+            refresh_token: Zeroizing::new(token.refresh_token.unwrap_or_default()),
+            expires_at: now() + token.expires_in,
+            user_key: user_key.clone(),
+            device_token: token
+                .two_factor_token
+                .filter(|t| !t.trim().is_empty())
+                .map(Zeroizing::new),
+        })))
+    }
 }
 
 fn message_of(body: &Value) -> Option<String> {
@@ -1449,7 +1663,104 @@ impl Server {
                 pending.check = Some(held);
                 Ok(Next::NewDevice)
             }
+            // Only a lost second step's fields are answered so.
+            Token::Recovery(_) => Err(Error::Malformed("an account recovery answer".into())),
         }
+    }
+
+    /// A waiting password sign-in sent again with a lost second step's
+    /// fields (DESIGN.md in the meta repo, "A lost second step (D47.4)"; the
+    /// server's `keykeeperLostSecondStep`, `keykeeperRecoveryId`,
+    /// `keykeeperRecoveryToken`, and `keykeeperRecoveryEmailCode`): the same
+    /// request as signing in, with none of two-step login's fields, not even
+    /// this device's remembered token. Only for the master password's
+    /// sign-in: it's what the request rests on. Its answer: the email stage
+    /// or the waiting stage (`LostNext::Stage`), or where the sign-in got to,
+    /// kept in `pending` as `send_sign_in` keeps it. A refusal is the
+    /// server's sentence (`Error::Recovery`), never one that quotes the
+    /// master password's hash, the request's token, or the email's code, and
+    /// a wrong password is `WrongSignIn`, as at any sign-in.
+    pub fn send_lost_second_step(
+        &self,
+        pending: &mut PendingSignIn,
+        fields: &[(&str, &str)],
+    ) -> Result<LostNext> {
+        let Proof::Password { login_hash, .. } = &pending.proof else {
+            return Err(Error::Recovery(
+                "Getting past a lost second step takes your master password. Sign in with it, then choose I lost my second step.".into(),
+            ));
+        };
+        let login_hash = login_hash.clone();
+        let mut secrets: Vec<&str> = vec![&login_hash];
+        secrets.extend(
+            fields
+                .iter()
+                .filter(|(name, _)| {
+                    matches!(
+                        *name,
+                        "keykeeperRecoveryToken" | "keykeeperRecoveryEmailCode"
+                    )
+                })
+                .map(|(_, value)| *value),
+        );
+        match self.token_with(pending, None, None, Some((fields, &secrets)))? {
+            Token::Recovery(body) => Ok(LostNext::Stage(body)),
+            Token::Done(session) => {
+                pending.check = None;
+                Ok(LostNext::Next(Box::new(Next::Done(session))))
+            }
+            Token::TwoFactor(offer) => {
+                pending.renew(offer);
+                pending.check = None;
+                Ok(LostNext::Next(Box::new(Next::TwoFactor)))
+            }
+            Token::NewDevice(held) => {
+                pending.check = Some(held);
+                Ok(LostNext::Next(Box::new(Next::NewDevice)))
+            }
+            Token::Sso(_) => Err(Error::Malformed("a single sign-on's answer".into())),
+        }
+    }
+
+    /// Signs in with the master password and a lost second step's request
+    /// (`fields`: its id and this device's token), after its wait
+    /// (DESIGN.md in the meta repo, "A lost second step (D47.4)", "After the
+    /// wait"): the master password typed again, its KDF run once, and the
+    /// password grant sent as `send_lost_second_step` sends it. Before the
+    /// wait's end, the waiting stage again (`LostSignIn::Stage`); after it,
+    /// a sign-in, as `sign_in_remembered` answers one, whose
+    /// `TwoFactorToken` is this device's token from now on.
+    pub fn sign_in_past_lost_second_step(
+        &self,
+        prelogin: &Prelogin,
+        email: &str,
+        password: &str,
+        fields: &[(&str, &str)],
+    ) -> Result<LostSignIn> {
+        let kdf = Kdf::from_prelogin(prelogin)?;
+        let master = MasterKey::derive(password, email, &kdf)?;
+        let mut pending = PendingSignIn {
+            email: normalize_email(email),
+            proof: Proof::Password {
+                login_hash: Zeroizing::new(master.login_hash(password)),
+                stretched: master.stretch(),
+            },
+            remembered: None,
+            forget_remembered: false,
+            check: None,
+            offer: Offer::default(),
+            offered_at: Instant::now(),
+            spent: false,
+        };
+        Ok(match self.send_lost_second_step(&mut pending, fields)? {
+            LostNext::Stage(body) => LostSignIn::Stage(body),
+            LostNext::Next(next) => LostSignIn::SignIn(Box::new(match *next {
+                Next::Done(session) => SignIn::Done(session),
+                Next::TwoFactor => SignIn::NeedsTwoFactor(pending),
+                Next::NewDevice => SignIn::NeedsApproval(pending),
+                Next::Sso(_) => return Err(Error::Malformed("a single sign-on's answer".into())),
+            })),
+        })
     }
 
     /// How the new-device check holding `pending` stands now (`POST
@@ -1546,6 +1857,20 @@ impl Server {
         second: Option<&TwoFactor>,
         new_device: Option<&str>,
     ) -> Result<Token> {
+        self.token_with(pending, second, new_device, None)
+    }
+
+    /// `token`, or with a lost second step's fields (`recovery`: the fields,
+    /// and what no refusal may quote): then none of two-step login's fields
+    /// go, the request's step comes back as `Token::Recovery`, and a refusal
+    /// is the server's sentence.
+    fn token_with(
+        &self,
+        pending: &mut PendingSignIn,
+        second: Option<&TwoFactor>,
+        new_device: Option<&str>,
+        recovery: Option<RecoveryFields<'_>>,
+    ) -> Result<Token> {
         let kind = self.device.kind.to_string();
         // An approval's request (upstream's `authRequest`), sent after the
         // device, as upstream sends it.
@@ -1591,8 +1916,11 @@ impl Server {
         // upstream's apps send it: so this device isn't new to the account
         // (the new-device check), and two-step login's "Don't ask again"
         // holds.
-        let remembered = second.is_none() && pending.remembered.is_some();
-        if let Some(second) = second {
+        let remembered = recovery.is_none() && second.is_none() && pending.remembered.is_some();
+        if let Some((fields, _)) = recovery {
+            // A lost second step's request: none of two-step login's fields.
+            form.extend_from_slice(fields);
+        } else if let Some(second) = second {
             provider = second.provider.to_string();
             form.push(("twoFactorProvider", provider.as_str()));
             form.push(("twoFactorToken", second.code.trim()));
@@ -1610,6 +1938,27 @@ impl Server {
                 .post(self.url("/identity/connect/token"))
                 .send_form(form),
         )?;
+        // A lost second step's request: its step, or a refusal in the
+        // server's words. What any sign-in can answer (the new-device check,
+        // two-step login's setup session, single sign-on, two-step login, a
+        // wrong password) is read below, as for any sign-in.
+        if let Some((_, secrets)) = recovery.filter(|_| !(200..=299).contains(&status)) {
+            if status == 400 && body["KeykeeperRecovery"].is_object() {
+                return Ok(Token::Recovery(body));
+            }
+            let as_any_sign_in = status == 400
+                && (new_device::held(&body).is_some()
+                    || setup_two_step_first(&body).is_some()
+                    || body["SsoOrganizationIdentifier"].is_string()
+                    || Offer::read(&body, &self.base).is_some()
+                    || message_of(&body)
+                        .is_some_and(|m| m.to_lowercase().contains("password is incorrect")));
+            if !as_any_sign_in {
+                return Err(recovery_answer(status, body, secrets)
+                    .err()
+                    .unwrap_or(Error::Status(status)));
+            }
+        }
         if status == 400 {
             // The password checked out, but this device is new to the
             // account: the new-device check holds the sign-in until it's

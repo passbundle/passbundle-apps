@@ -1475,7 +1475,19 @@ fn device_result(
     answer
 }
 
-/// Checks the server and password and makes the keys in memory. Answers {ok}.
+/// Making an account, before its step "If you forget your master password"
+/// (DESIGN.md in the meta repo, "Strict: no way back (D54)", "At personal
+/// sign-up, a step of its own"; docs/core.md, "Making an account"): checks
+/// that a PassBundle server answers at `server`, that `email` is an address
+/// and the master password meets the rules for it and `name`
+/// (password_rules.rs), and that it isn't in the leaked passwords' list
+/// (taken when the service can't be reached, and asked again at the
+/// account's first unlock); then makes the account's keys, the slow part,
+/// and keeps them in memory, one sign-up at a time: a newer one, or
+/// `pb_sign_up_drop`, replaces it, and a slow one that finishes after either
+/// is let go (`canceled`). Nothing is sent to the server. `{ok}`, or the
+/// first problem (a password's with `field: "password"`, a server's with
+/// `field: "server"`).
 ///
 /// # Safety
 /// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
@@ -1507,7 +1519,13 @@ pub unsafe extern "C" fn pb_sign_up_prepare(
     }))
 }
 
-/// Makes or revisits the prepared sheet. Answers {ok, words} in order.
+/// The recovery code for the prepared sign-up's "Keep a way back" (DESIGN.md
+/// in the meta repo, "The recovery code (D47.1)", "Making it"): made for its
+/// new user key, and checked on the device, the first time; the same sheet
+/// each time it's asked again (Back, then Continue), until Strict is picked,
+/// `pb_sign_up_forget_code`, or sign-up is left. `{ok, words}`, the 12 words
+/// in order. Only the code's proof hash and wrap go with the account; the
+/// words never leave the device.
 ///
 /// # Safety
 /// No pointers are required.
@@ -1516,7 +1534,10 @@ pub extern "C" fn pb_sign_up_recovery_code() -> *mut c_char {
     with_accounts(|a| sheet_words(a.prepared_signup().and_then(|p| p.sheet_words())))
 }
 
-/// Discards just the prepared sheet. Answers {ok}.
+/// Strict was picked, or the person went back past the recovery step
+/// ("Going back"): the prepared sheet is forgotten, and nothing of it is
+/// sent; the account's keys stay. `{ok}`, with or without a sign-up
+/// prepared.
 ///
 /// # Safety
 /// No pointers are required.
@@ -1530,7 +1551,16 @@ pub extern "C" fn pb_sign_up_forget_code() -> *mut c_char {
     })
 }
 
-/// Registers the chosen code or Strict. Answers as pb_sign_in.
+/// Sends the prepared account with its choice (DESIGN.md in the meta repo,
+/// "At personal sign-up, a step of its own"): with `strict`,
+/// `keykeeperStrict` and no code; otherwise the code
+/// `pb_sign_up_recovery_code` made, which must have been made ("Choose what
+/// happens if you forget your master password first."). Then signs in to
+/// it: the same answer as `pb_sign_in`, and the second step's setup can
+/// follow (`pb_authenticator_start`). A refusal before the server has the
+/// account keeps the preparation for another try, with the server's
+/// sentence; once it has it, `accountMade`, and the sheet is never sent
+/// again.
 ///
 /// # Safety
 /// No pointers are required.
@@ -1546,7 +1576,9 @@ pub extern "C" fn pb_sign_up_finish(strict: bool) -> *mut c_char {
     })
 }
 
-/// Leaves sign-up and forgets the keys and code. Answers {ok}.
+/// Leaves sign-up: the prepared account's keys, its master password, and
+/// its sheet are forgotten, and a slow preparation still running is let go
+/// when it finishes. `{ok}`.
 ///
 /// # Safety
 /// No pointers are required.
@@ -1558,7 +1590,14 @@ pub extern "C" fn pb_sign_up_drop() -> *mut c_char {
     })
 }
 
-/// Checks the server before sign-up. Answers {ok, known, sendsEmail, newDeviceCheck}.
+/// What a server says about getting back in, before signing in or making an
+/// account there (`GET /api/config`'s `keykeeper`; DESIGN.md in the meta
+/// repo, "A server that sends no email (R5, decided)"): `{ok, sendsEmail,
+/// newDeviceCheck, known}`, for the sign-up step's paths, the confirm on
+/// Skip, and whether "I lost my second step" is offered. A server that
+/// doesn't say (`known` false) is taken as sending email, with the
+/// new-device check on. Nothing is kept. An address that isn't a PassBundle
+/// server's is `failed`, with `field: "server"`.
 ///
 /// # Safety
 /// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
@@ -1574,7 +1613,17 @@ pub unsafe extern "C" fn pb_server_recovery_config(server: *const c_char) -> *mu
     }))
 }
 
-/// Tries registration once this unlock. Answers {ok, outcome, why?}.
+/// The user key's signing key (DESIGN.md in the meta repo, "What the server
+/// stores and answers", "The user key's signing key"), which the app asks
+/// once the sync after an unlock or a sign-in with the master password is
+/// done: the key derived from the open vault, compared with the one the
+/// sync carries, and registered with that master password's hash (a fresh
+/// challenge, signed `register`) when the server has none or another. Once
+/// per such unlock; never after a PIN, biometrics, or single sign-on
+/// without the master password, and never without a fresh session. Neither
+/// round trip holds the accounts. `{ok, outcome}`: "nothing", "same",
+/// "registered", or "failed" with `why`, which the screens needn't show:
+/// the next unlock with the master password tries again.
 ///
 /// # Safety
 /// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
@@ -1594,7 +1643,14 @@ pub unsafe extern "C" fn pb_signing_key_check(account: *const c_char) -> *mut c_
     }))
 }
 
-/// Reads the kept sync even while locked. Answers {ok, mustChangePassword, recoveryCode, strict, emailStopped, masterPassword}.
+/// What the account's kept sync says about getting back in, read even while
+/// it's locked: `{ok, mustChangePassword, recoveryCode, strict,
+/// emailStopped, masterPassword}`. `mustChangePassword`: "This wasn't me"
+/// was used, and the next unlock asks for a new master password before the
+/// vault opens; `emailStopped`: say once on this device that the server
+/// stopped sending email; `masterPassword`: the account has one (not a
+/// member who signs in only with single sign-on). A flag the sync doesn't
+/// have is false. Nothing is sent.
 ///
 /// # Safety
 /// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
@@ -1604,7 +1660,14 @@ pub unsafe extern "C" fn pb_recovery_flags(account: *const c_char) -> *mut c_cha
     with_app_waiting(&account, |app| recovery_result(app.recovery_flags()))
 }
 
-/// Answers {ok, notice} for an unseen recovery on another device.
+/// The account's latest finished recovery, as its latest sign-in's answer
+/// carried it (`KeykeeperRecovered`, kept in its folder), for "Your account
+/// was recovered on <device> at <time>." with "This wasn't me": `{ok,
+/// notice}`, null when there's none, it was this device's own, or this
+/// device showed it before (`pb_recovered_notice_seen`); otherwise `{id,
+/// kind, device, at, mayAnswer}`, where `mayAnswer` false means the
+/// account's sessions have ended since, so "This wasn't me" opens the
+/// sign-in history instead ("Settled in the web build"). Nothing is sent.
 ///
 /// # Safety
 /// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
@@ -1614,7 +1677,9 @@ pub unsafe extern "C" fn pb_recovered_notice(account: *const c_char) -> *mut c_c
     with_app_waiting(&account, |app| recovery_result(Ok(app.recovered_notice())))
 }
 
-/// Remembers the recovery shown on this device. Answers {ok}.
+/// The notice `pb_recovered_notice` answered with this `id` was shown: this
+/// device doesn't show it again, whatever later sign-ins carry. Any other id
+/// changes nothing. `{ok}`.
 ///
 /// # Safety
 /// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
@@ -1628,7 +1693,16 @@ pub unsafe extern "C" fn pb_recovered_notice_seen(
     with_app_waiting(&account, |app| done(app.recovered_notice_seen(&id)))
 }
 
-/// Reports another device's recovery. Answers {ok, signedOut, mustChangePassword, newPasswordSet}.
+/// "This wasn't me" for another device's recovery of the account (`POST
+/// /api/keykeeper/recovered/<id>/not-me`; "Settled in the web build"): the
+/// server signs that device out, has every device ask for a new master
+/// password at its next unlock (kept here too, as `pb_recovery_flags`'s
+/// `mustChangePassword`), and cancels what waits. `{ok, signedOut (the
+/// device, in the server's words), mustChangePassword, newPasswordSet}`.
+/// Where the server says this device's session ended, the account is signed
+/// out here as `pb_sign_out` does, and the answer has
+/// `thisDeviceSignedOut`, with `active` and `accounts` as `pb_accounts`
+/// says them.
 ///
 /// # Safety
 /// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
@@ -1642,7 +1716,15 @@ pub unsafe extern "C" fn pb_recovered_not_me(
     with_accounts_waiting(|a| device_result(a, &account, |app| app.recovered_not_me(&id)))
 }
 
-/// Gets this account's ways back. Answers {ok, code, waits, strict, sendsEmail}.
+/// Settings, "Getting back in" (DESIGN.md in the meta repo, "In Settings";
+/// `GET /api/keykeeper/recovery`): `{ok, code, waits, strict, sendsEmail}`,
+/// checked to be whole. `code`: null, or `{createdAt}`; `waits.code` and
+/// `waits.secondStep`: each `{hours, lowered}`, `lowered` null or `{hours,
+/// takesEffect}` (a lower wait takes effect only after the old one);
+/// `strict`: `{on, passkeyOnly, policy, organization, turningOff,
+/// passkeyOnlyTurningOff}`, the last two null or `{id, endsAt, mayCancel}`.
+/// Only from a session that signed in with the master password or single
+/// sign-on; otherwise the server's sentence.
 ///
 /// # Safety
 /// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
@@ -1652,7 +1734,13 @@ pub unsafe extern "C" fn pb_recovery_settings(account: *const c_char) -> *mut c_
     with_app_waiting(&account, |app| recovery_result(app.recovery_settings()))
 }
 
-/// Changes waits in hours, leaving -1 unchanged. Answers with ok and Settings.
+/// Changes the account's waits (DESIGN.md in the meta repo, "Waits"; `PUT
+/// /api/keykeeper/recovery/waits`), in whole hours from 0 to 2160, -1 for
+/// one left as it is, with the master password typed for it: checked
+/// against the open vault first, so a wrong one sends nothing, and sent as
+/// its hash. Raising takes effect at once, lowering only after the old wait,
+/// as the server keeps them. The same answer as `pb_recovery_settings`, as
+/// they are now.
 ///
 /// # Safety
 /// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
@@ -1670,7 +1758,13 @@ pub unsafe extern "C" fn pb_recovery_set_waits(
     })
 }
 
-/// Prepares a replacement sheet. Answers {ok, words} before sending anything.
+/// "Make a new recovery code" (DESIGN.md in the meta repo, "In Settings"):
+/// with the master password typed for it, checked against the open vault
+/// first, a new code for the vault's user key, checked on the device, kept
+/// in memory with that password's hash until `pb_recovery_new_code_save`
+/// sends it, or `pb_recovery_new_code_drop`, locking, or another one forgets
+/// it. `{ok, words}`, the 12 words in order, before anything is sent: the
+/// sheet is shown, and two of its words typed back, first.
 ///
 /// # Safety
 /// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
@@ -1686,7 +1780,15 @@ pub unsafe extern "C" fn pb_recovery_new_code(
     })
 }
 
-/// Sends and forgets the prepared code. Answers with ok and Settings, or notSaved or unknown.
+/// Sends the code `pb_recovery_new_code` made (`POST
+/// /api/keykeeper/recovery/code`: its proof hash and wrap, with the master
+/// password's hash), and forgets it whatever the answer. Once it's saved,
+/// the old sheet stops working, and every recovery code request is
+/// canceled. The same answer as `pb_recovery_settings`. Refused,
+/// `notSaved: true` (the screens add "The recovery code you just wrote down
+/// wasn't saved. Your old one still works: keep it."); with no answer, or
+/// one that can't be read, `unknown: true` (the web build's review, RW-R1).
+/// With none made, "Make a new recovery code first."
 ///
 /// # Safety
 /// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
@@ -1704,7 +1806,9 @@ pub unsafe extern "C" fn pb_recovery_new_code_save(account: *const c_char) -> *m
     })
 }
 
-/// Discards the unsent sheet and hash. Answers {ok}.
+/// The sheet `pb_recovery_new_code` made was closed without saving: it, and
+/// the master password's hash kept with it, are forgotten, and nothing is
+/// sent. `{ok}`.
 ///
 /// # Safety
 /// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
@@ -1717,7 +1821,11 @@ pub unsafe extern "C" fn pb_recovery_new_code_drop(account: *const c_char) -> *m
     })
 }
 
-/// Turns off the recovery code. Answers with ok and Settings.
+/// "Turn off the recovery code" (`DELETE /api/keykeeper/recovery/code`),
+/// with the master password typed for it, checked against the open vault
+/// first: the server deletes the code's wrap and proof hash, and cancels
+/// every recovery code request. A new sheet waiting to be saved is
+/// forgotten. The same answer as `pb_recovery_settings`.
 ///
 /// # Safety
 /// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
@@ -1733,7 +1841,11 @@ pub unsafe extern "C" fn pb_recovery_code_off(
     })
 }
 
-/// Turns on Strict. Answers with ok and Settings.
+/// Turns Strict on, at once (D54; `PUT /api/keykeeper/recovery/strict`),
+/// with the master password typed for it, checked against the open vault
+/// first: the server deletes the recovery code and cancels every request. A
+/// new sheet waiting to be saved is forgotten. The same answer as
+/// `pb_recovery_settings`.
 ///
 /// # Safety
 /// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
@@ -1749,7 +1861,12 @@ pub unsafe extern "C" fn pb_recovery_strict_on(
     })
 }
 
-/// Starts turning off Strict or just its passkey rule. Answers with ok and Settings.
+/// Starts turning Strict off (`POST /api/keykeeper/recovery/strict/off`),
+/// or with `passkey_only` only its "Only a passkey or security key" tick: a
+/// request that waits 7 days, with the notices and Cancel every wait has.
+/// With the master password typed for it, checked against the open vault
+/// first. The same answer as `pb_recovery_settings`, with its `turningOff`
+/// (or `passkeyOnlyTurningOff`).
 ///
 /// # Safety
 /// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
@@ -1766,7 +1883,17 @@ pub unsafe extern "C" fn pb_recovery_strict_off(
     })
 }
 
-/// Lists requests even while locked. Answers with ok, data, recent, waits, notice, locationSource and serverDate.
+/// What's waiting to get into the account, for the prompt over the vault
+/// and the OS's notification (DESIGN.md in the meta repo, "Notices and
+/// Cancel"; `GET /api/keykeeper/recovery/waiting`), unlocked or locked (a
+/// locked one asks with its kept refresh token, as push.rs does): `{ok,
+/// data, recent, waits, notice, locationSource, serverDate}`, checked to be
+/// whole. `data`: each open request, `{id, kind, stage, startedAt, endsAt,
+/// thisDevice, approved, endsTwoStep, mayCancel, device, deviceType,
+/// ipAddress, location, organization}`; `recent`: what ended lately, `{id,
+/// kind, what, at, afterRelease, device, ipAddress, location, canceledBy}`;
+/// `notice`: the server's line when it stopped sending email; `serverDate`,
+/// to correct this device's clock.
 ///
 /// # Safety
 /// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
@@ -1776,7 +1903,12 @@ pub unsafe extern "C" fn pb_recovery_waiting(account: *const c_char) -> *mut c_c
     with_app_waiting(&account, |app| recovery_result(app.recovery_waiting()))
 }
 
-/// Cancels a request. Answers {ok, canceled, id, kind, device, afterRelease}.
+/// "Cancel it" (`POST /api/keykeeper/recovery/requests/<id>/cancel`), from
+/// any of the account's sessions: `{ok, canceled, id, kind, device,
+/// afterRelease}`, `afterRelease` meaning the device that asked already had
+/// the vault's key (`pb_recovery_after_cancel` says what to offer). An id
+/// that isn't one is refused before anything is sent; one the server
+/// doesn't have, or a policy's, is its sentence.
 ///
 /// # Safety
 /// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
@@ -1790,7 +1922,11 @@ pub unsafe extern "C" fn pb_recovery_cancel(
     with_app_waiting(&account, |app| recovery_result(app.recovery_cancel(&id)))
 }
 
-/// Answers {sentence, action} for a canceled request.
+/// What to say and offer after a Cancel (DESIGN.md in the meta repo, "After
+/// a Cancel, the fix for what it shows"), by the request's `kind` and the
+/// `device` that asked: `{ok, sentence, action}`, `action` being "newCode",
+/// "changePassword", "signOutDevice", "keyChange" (whatever the kind, with
+/// `after_release`), or null. Nothing is sent or kept.
 ///
 /// # Safety
 /// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
@@ -1811,7 +1947,13 @@ pub unsafe extern "C" fn pb_recovery_after_cancel(
     })
 }
 
-/// Gets sign-in history. Answers {ok, signedIn, data, keptDays, locationSource}.
+/// Sign-in history (DESIGN.md in the meta repo, "Sign-in history and 'This
+/// wasn't me'"; `GET /api/keykeeper/sign-ins`): `{ok, signedIn, data,
+/// keptDays, locationSource}`, checked to be whole. `signedIn`: each device
+/// signed in now, `{deviceIdentifier, device, deviceType, thisDevice,
+/// canSignOut, signedIn, lastUsed}`; `data`: each sign-in in the last
+/// `keptDays`, `{id, date, how, deviceIdentifier, device, deviceType,
+/// thisDevice, canSignOut, ipAddress, location}`.
 ///
 /// # Safety
 /// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
@@ -1821,7 +1963,13 @@ pub unsafe extern "C" fn pb_sign_ins(account: *const c_char) -> *mut c_char {
     with_app_waiting(&account, |app| recovery_result(app.sign_ins()))
 }
 
-/// Signs out one device, here too if this one. Answers {ok, signedOut, thisDeviceSignedOut}.
+/// "Sign out this device", from the sign-in history (`POST
+/// /api/keykeeper/sign-ins/<deviceIdentifier>/sign-out`): `{ok, signedOut
+/// (the device, in the server's words), thisDeviceSignedOut}`. When it's
+/// this device, by its identifier (a name isn't unique), or the server says
+/// this session ended, the account is signed out here too, as `pb_sign_out`
+/// does, and the answer has `active` and `accounts`, as `pb_accounts` says
+/// them.
 ///
 /// # Safety
 /// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
@@ -1837,7 +1985,12 @@ pub unsafe extern "C" fn pb_sign_out_device(
     })
 }
 
-/// Asks whether to check the second step. Answers {ok, due, providers}.
+/// Whether to show "Check your second step still works" over the vault
+/// (DESIGN.md in the meta repo, "Two-step login at sign-up (D47.2)", "The
+/// check-up, a week later"; `GET /api/keykeeper/two-step-checkup`): `{ok,
+/// due, providers}`, `due` false for the rest of the day after "Not now"
+/// (`pb_two_step_checkup_not_now`), and `providers` the methods it can
+/// check.
 ///
 /// # Safety
 /// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
@@ -1847,7 +2000,8 @@ pub unsafe extern "C" fn pb_two_step_checkup(account: *const c_char) -> *mut c_c
     with_app_waiting(&account, |app| recovery_result(app.two_step_checkup()))
 }
 
-/// Hides the check-up until tomorrow. Answers {ok}.
+/// "Not now" on the check-up: it isn't due again on this device until
+/// tomorrow (today's date, kept in the account's folder). `{ok}`.
 ///
 /// # Safety
 /// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
@@ -1857,7 +2011,12 @@ pub unsafe extern "C" fn pb_two_step_checkup_not_now(account: *const c_char) -> 
     with_app_waiting(&account, |app| done(app.two_step_checkup_not_now()))
 }
 
-/// Checks a second step. Answers {ok, works}.
+/// The check-up's "Check it" with a code (`POST
+/// /api/keykeeper/two-step-checkup`, `provider` and `token` as a sign-in
+/// sends them): `{ok, works}`, a wrong code being `works: false`, not a
+/// refusal. A refusal never quotes the code. A security key's check goes
+/// through `pb_two_step_checkup_key_request` and
+/// `pb_two_step_checkup_key_answer`.
 ///
 /// # Safety
 /// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
@@ -1874,7 +2033,9 @@ pub unsafe extern "C" fn pb_two_step_checkup_answer(
     })
 }
 
-/// Prepares the check-up's own WebAuthn challenge. Answers {ok}.
+/// Prepares the check-up's security key check: a challenge of its own from
+/// the server, kept apart from a sign-in's and a recovery's, for
+/// `pb_two_step_checkup_key_answer`. `{ok}`.
 ///
 /// # Safety
 /// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
@@ -1884,7 +2045,12 @@ pub unsafe extern "C" fn pb_two_step_checkup_key_request(account: *const c_char)
     with_app_waiting(&account, |app| done(app.checkup_key_request()))
 }
 
-/// Asks the key with an optional PIN and sends its answer. Answers {ok, works} or securityKeyPin.
+/// Asks the security key for the check `pb_two_step_checkup_key_request`
+/// prepared, without the accounts while the key waits for the person (with
+/// the PIN the person typed after the key asked for one: `pin` empty for
+/// none, and on its last try only with `last_try`), then sends its answer as
+/// provider 7. `{ok, works}`, or `securityKeyPin` (`failed`) when the key
+/// asks for its PIN. A check prepared since in its place is `canceled`.
 ///
 /// # Safety
 /// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
@@ -1930,7 +2096,9 @@ pub unsafe extern "C" fn pb_two_step_checkup_key_answer(
     }))
 }
 
-/// Records the date of Skip on this device. Answers {ok}.
+/// "Skip for now" at sign-up's second step: today's date, kept in the
+/// account's folder on this device, for the line shown a week later in
+/// place of the nudge ("A week after skipping"). `{ok}`.
 ///
 /// # Safety
 /// The pointer is null or a NUL-terminated UTF-8 string, valid for the call.
@@ -1940,7 +2108,10 @@ pub unsafe extern "C" fn pb_two_step_skipped(account: *const c_char) -> *mut c_c
     with_app_waiting(&account, |app| done(app.two_step_skipped()))
 }
 
-/// Checks the displayed sheet against registration and the signed-in vault.
+/// For the app's tests (the test-hooks feature, never a release): whether
+/// `words`, the sheet the screens showed, are the code sign-up sent
+/// (`proof`, its proof hash, and `wrap`, as the server got them), and open
+/// the signed-in account's user key. `{ok}`, true when all of that holds.
 ///
 /// # Safety
 /// All pointers are null or NUL-terminated UTF-8 strings valid for the call.
@@ -1968,7 +2139,9 @@ pub unsafe extern "C" fn pb_test_signup_sheet(
     })
 }
 
-/// Leaves post-sign-up setup and wipes its credentials. Answers {ok}.
+/// The second step's setup after sign-up is over (set up, skipped, or
+/// left): the master password's hash it was kept with, and an authenticator
+/// app's verification token, are wiped. `{ok}`.
 ///
 /// # Safety
 /// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
@@ -1981,7 +2154,12 @@ pub unsafe extern "C" fn pb_two_step_setup_done(account: *const c_char) -> *mut 
     })
 }
 
-/// Starts setup after sign-up. Answers {ok, key, uri}.
+/// Sets up an authenticator app right after sign-up (R7; `POST
+/// /api/two-factor/get-authenticator`, with the master password's hash kept
+/// from the sign-up's sign-in): `{ok, key, uri}`, its key (32 base32
+/// characters) and its `otpauth://` link with the account's email, for the
+/// QR code (`pb_qr`). Refused once one is set up, or when the setup isn't
+/// open (`pb_two_step_setup_done`).
 ///
 /// # Safety
 /// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
@@ -1991,7 +2169,12 @@ pub unsafe extern "C" fn pb_authenticator_start(account: *const c_char) -> *mut 
     with_app_waiting(&account, |app| recovery_result(app.authenticator_start()))
 }
 
-/// Checks the first code. Answers {ok, twoStepRecoveryCode?}.
+/// The authenticator app's first code, with the key `pb_authenticator_start`
+/// gave (`PUT /api/two-factor/authenticator`, with its verification token):
+/// once the server takes it, two-step login is on and the setup is over.
+/// `{ok}`, with `twoStepRecoveryCode` when the server made the two-step
+/// recovery code, to show once. A code it didn't take leaves the setup open
+/// for another.
 ///
 /// # Safety
 /// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
@@ -2009,7 +2192,10 @@ pub unsafe extern "C" fn pb_authenticator_finish(
     })
 }
 
-/// Encodes a link on this device. Answers {ok, size, modules} in rows.
+/// A link's QR code, made on this device (qr.rs: byte mode, level M,
+/// versions 1 to 10), for the authenticator app's key: `{ok, size,
+/// modules}`, `modules` the rows from the top, each module 1 for dark and 0
+/// for light, with no quiet zone. Nothing is sent or kept.
 ///
 /// # Safety
 /// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
@@ -2024,7 +2210,16 @@ pub unsafe extern "C" fn pb_qr(input: *const c_char) -> *mut c_char {
     })
 }
 
-/// Changes the master password and signs in again. Answers as pb_sign_in.
+/// Changes the account's master password (DESIGN.md in the meta repo,
+/// "Master password rules (D47.3)"; `POST /api/accounts/password`): the
+/// current one checked against the open vault first; the new one by the
+/// rules for the account's email and name, the organizations' policy in its
+/// sync, and the leaked passwords' check (taken when the service can't be
+/// reached, and asked again at the next unlock); then the same user key
+/// under the new master key, with the account's KDF settings. Once the
+/// server has it, the account locks, its refresh token and PIN go, and it
+/// signs in again with the new one: the same answer as `pb_sign_in`
+/// (two-step login may follow).
 ///
 /// # Safety
 /// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
@@ -2043,6 +2238,370 @@ pub unsafe extern "C" fn pb_change_master_password(
         }
         let result = a.change_master_password(&account, &current, &new);
         signed_in(a, result)
+    })
+}
+
+// Getting back into an account from this device (getting_back.rs; DESIGN.md
+// in the meta repo, "The recovery code (D47.1)", "Using it", and "A lost
+// second step (D47.4)"): by server and email, never an account's id, since
+// the account may not be on this device. Each step's answer is a stage for
+// the screens, `{ok, stage, ...}`: "secondStep" (as `pb_sign_in`'s
+// `twoFactor`: `providers`, only 0 and 7, `email` null, `yubikeyNfc` false,
+// `securityKey`, `securityKeyWhyNot`, and `lostSecondStep`, whether "I lost
+// my second step too" may be offered), "email" (`id`, `kind`, `emailTo`,
+// masked, `expiresAt`, and `keptHere`), "waiting" (`id`, `kind`,
+// `startedAt`, `endsAt`, `endsTwoStep`, and `keptHere`: false when this
+// device keeps the request in memory only, so closing PassBundle ends it
+// here), or "opened" (after the wait, the vault opened for the finishing
+// screens). Never the request's token, the proof, or a session. A refusal is
+// `failed`'s, with the server's sentence or the core's.
+
+/// A step that can end in a sign-in: its stage, or where the sign-in got
+/// to, as `pb_sign_in` answers.
+fn came(accounts: &Accounts, result: crate::Result<crate::accounts::Came>) -> Value {
+    match result {
+        Ok(crate::accounts::Came::Stage(stage)) if stage["ok"] == false => stage,
+        Ok(crate::accounts::Came::Stage(stage)) => recovery_result(Ok(stage)),
+        Ok(crate::accounts::Came::Step(step)) => signed_in(accounts, Ok(step)),
+        Err(e) => failed(e),
+    }
+}
+
+/// "Forgot your master password?", "Use my recovery code" (DESIGN.md in
+/// the meta repo, "Using it", step 2): the words read as the sheet has them
+/// (each refusal's own sentence, and nothing sent until they check out),
+/// then the first step of the recovery code's grant for the account at
+/// `server` with `email`, with this device's identifier, type, and name, as
+/// a sign-in sends them; `lost_second_step` adds "I lost my second step too"
+/// (offered only where a second step stage said `lostSecondStep`, and
+/// `pb_server_recovery_config` says the server sends email). The proof stays
+/// in memory until the wait starts or `pb_recovery_leave`; the words are
+/// never kept. A request in memory from before is replaced. Answers the
+/// stage it got to (above): the second step, the email code, or, on a server
+/// that sends no email, the wait. From the email stage on, the request is
+/// kept on this device by server and email (`pb_recovery_kept`).
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_recovery_start(
+    server: *const c_char,
+    email: *const c_char,
+    words: *const c_char,
+    lost_second_step: bool,
+) -> *mut c_char {
+    let (server, email) = (text(server), text(email));
+    let words = Zeroizing::new(text(words));
+    with_accounts_waiting(|a| {
+        recovery_result(a.recovery_start(&server, &email, &words, lost_second_step))
+    })
+}
+
+/// The second step that counts, at the recovery code's second step stage
+/// (step 3): the first step's fields again with `provider` and `token`, an
+/// authenticator app's code (0); a security key's answer (7) comes through
+/// `pb_recovery_key_answer`. Any other provider is refused before anything
+/// is sent, and a remembered device's token or a two-step recovery code is
+/// never sent here. Answers the next stage; a code the server didn't take is
+/// `failed` in the sign-in's words, and the stage stays for another try
+/// (the server ends the request after 5 wrong ones).
+///
+/// # Safety
+/// `token` is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_recovery_second_step(
+    provider: u8,
+    token: *const c_char,
+) -> *mut c_char {
+    let token = Zeroizing::new(text(token));
+    with_accounts_waiting(|a| recovery_result(a.recovery_second_step(provider, &token)))
+}
+
+/// Prepares the security key's check for the recovery code's second step
+/// stage, from the stage's `TwoFactorProviders2["7"]`, with a fresh
+/// challenge (the first step sent again) when the last was tried or is a
+/// few minutes old. `{ok}` once it's ready for `pb_recovery_key_answer`; or,
+/// when that fresh first step went past the second step, its stage.
+#[no_mangle]
+pub extern "C" fn pb_recovery_key_request() -> *mut c_char {
+    with_accounts_waiting(|a| match a.recovery_key_request() {
+        Ok(None) => json!({ "ok": true }),
+        Ok(Some(stage)) => recovery_result(Ok(stage)),
+        Err(e) => failed(e),
+    })
+}
+
+/// Asks the security key for the check `pb_recovery_key_request` prepared
+/// (with the PIN the person typed, when the key asked for one: `pin` empty
+/// for none, and on its last try only with `last_try`), without the
+/// accounts while the key waits for the person, then sends its answer as
+/// the second step (7). Answers the next stage, or `securityKeyPin` when the
+/// key asks for its PIN (`failed`). The PIN is in memory for this call only.
+///
+/// # Safety
+/// `pin` is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_recovery_key_answer(pin: *const c_char, last_try: bool) -> *mut c_char {
+    let pin = Zeroizing::new(text(pin));
+    out(waiting(|| {
+        let mut request = None;
+        let asked = accounts_value(|a| match a.recovery_key_pending() {
+            Ok(r) => {
+                request = Some(r);
+                json!({ "ok": true })
+            }
+            Err(e) => failed(e),
+        });
+        let Some(request) = request else { return asked };
+        let pin = if pin.is_empty() {
+            None
+        } else {
+            match crate::security_key::Pin::new(&pin, last_try) {
+                Ok(p) => Some(p),
+                Err(e) => return failed(e),
+            }
+        };
+        let answer = match catch_unwind(AssertUnwindSafe(|| {
+            crate::security_key::ask(&request, pin.as_ref())
+        })) {
+            Ok(Ok(answer)) => answer,
+            Ok(Err(e)) => return failed(e),
+            Err(_) => return json!({ "ok": false, "error": STOPPED }),
+        };
+        accounts_value(|a| recovery_result(a.recovery_key_answer(&request, &answer)))
+    }))
+}
+
+/// "I lost my second step too" (L-k), at the recovery code's second step
+/// stage: the first step again with `keykeeperLostSecondStep=start`. The
+/// request then waits at least 7 days and ends with two-step login off. The
+/// server says why where it isn't for this account (a server that sends no
+/// email, a two-step rule), and the stage stays. Answers the next stage.
+#[no_mangle]
+pub extern "C" fn pb_recovery_lost_second_step() -> *mut c_char {
+    with_accounts_waiting(|a| recovery_result(a.recovery_lost_second_step()))
+}
+
+/// The email's code at a request's email stage (step 4): the 8 digits
+/// (checked first), or "" for another code (at most 3 in all). On the
+/// recovery code's grant, with the request's id and token; on a lost second
+/// step's, with the password sign-in waiting for its second step, which the
+/// wait then gives up (the master password is typed again at its end,
+/// `pb_lost_second_step_finish`). Answers the next stage (the email stage
+/// again, or the wait, kept by server and email); the server's refusals
+/// ("That code didn't work. Check the email and try again." and the like,
+/// 429s included) are its sentences, and leave the stage for another try.
+///
+/// # Safety
+/// `code` is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_recovery_email_code(code: *const c_char) -> *mut c_char {
+    let code = Zeroizing::new(text(code));
+    with_accounts_waiting(|a| {
+        let result = a.recovery_email_code(&code);
+        came(a, result)
+    })
+}
+
+/// The request this device keeps for the account at `server` with
+/// `email`, for the sign-in screen ("You're getting back into this account.
+/// Your vault opens on December 18 at 10:41.") and the waiting page:
+/// `{ok, kept}`, with `kept` null when there's none, or `{id, kind ("code" or
+/// "second-step"), startedAt, endsAt, endsTwoStep, released, keptHere}`
+/// (`released`: what its release gave is kept here, so the words alone go
+/// on). Read from what's kept alone, without asking the server or opening
+/// what's sealed; what's past its end is swept first.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_recovery_kept(
+    server: *const c_char,
+    email: *const c_char,
+) -> *mut c_char {
+    let (server, email) = (text(server), text(email));
+    with_accounts(|a| json!({ "ok": true, "kept": a.recovery_kept(&server, &email) }))
+}
+
+/// Every request this device keeps, for the app's first screen to offer
+/// going back to one: `{ok, kept: [{server, email, kind, endsAt, released,
+/// keptHere}]}`. Read and swept as `pb_recovery_kept` is.
+#[no_mangle]
+pub extern "C" fn pb_recovery_kept_all() -> *mut c_char {
+    with_accounts(|a| json!({ "ok": true, "kept": a.recovery_kept_all() }))
+}
+
+/// How the request kept for the account at `server` with `email` stands,
+/// as its server says (`POST /api/keykeeper/recovery/requests/<id>/status`,
+/// with this device's token), for the waiting page: `{ok, id, kind, stage,
+/// startedAt, endsAt, message, serverDate, forgotten}`. A canceled or ended
+/// one has the server's `message` ("This was canceled from one of your
+/// devices or your email.") and is forgotten here (`forgotten`); `serverDate`
+/// lets the screens correct this device's clock. One the server no longer
+/// has is `failed` with its sentence, and forgotten too.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_recovery_status(
+    server: *const c_char,
+    email: *const c_char,
+) -> *mut c_char {
+    let (server, email) = (text(server), text(email));
+    with_accounts_waiting(|a| recovery_result(a.recovery_status(&server, &email)))
+}
+
+/// Start again: forgets the request this device keeps for the account at
+/// `server` with `email`, what its release gave, and its steps in memory.
+/// Nothing is sent: on the server it waits until it ends, or is canceled.
+/// `{ok}`.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_recovery_forget(
+    server: *const c_char,
+    email: *const c_char,
+) -> *mut c_char {
+    let (server, email) = (text(server), text(email));
+    with_accounts(|a| {
+        a.recovery_forget(&server, &email);
+        json!({ "ok": true })
+    })
+}
+
+/// Coming back after the wait (DESIGN.md in the meta repo, "Using it",
+/// steps 6 and 7): the words typed again (read as at the start), and the
+/// grant with the request kept for `server` and `email` and the proof.
+/// Before its end, the "waiting" stage again. Released, the user key from
+/// the words opens the wrap and the account's private keys (their MACs
+/// first), or "Your recovery code didn't open your vault." and nothing is
+/// kept; then the finishing screens' state goes in memory (the user key,
+/// the proof, the recovery session and its challenge, the account's id, KDF
+/// settings, and master password policy), and what the release gave is kept
+/// with the request until 7 days after it ("Settled in the web build").
+/// Released before (a fresh session, after PassBundle was closed, say), the
+/// wrap kept here opens with the words; with none kept here it says so, and
+/// the request is forgotten. Answers `{ok, stage: "opened"}` or the wait.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_recovery_release(
+    server: *const c_char,
+    email: *const c_char,
+    words: *const c_char,
+) -> *mut c_char {
+    let (server, email) = (text(server), text(email));
+    let words = Zeroizing::new(text(words));
+    with_accounts_waiting(|a| recovery_result(a.recovery_release(&server, &email, &words)))
+}
+
+/// The new master password, at the end of a recovery (DESIGN.md in the
+/// meta repo, "Master password rules (D47.3)", step 8): the rules for the
+/// account's email (password_rules.rs; a refusal has `field: "password"`),
+/// then its organizations' master password policy as the release or the
+/// latest session carried it, then the leaked passwords' check (taken when
+/// the service can't be reached, and asked again at the next unlock with
+/// it). Then the new master key with the account's own KDF settings, whose
+/// login hash and user key wrap wait in memory for `pb_recovery_finish`;
+/// the password itself is never kept. `{ok}`, or the first problem.
+///
+/// # Safety
+/// `password` is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_recovery_new_password(password: *const c_char) -> *mut c_char {
+    let password = Zeroizing::new(text(password));
+    with_accounts_waiting(|a| done(a.recovery_new_password(&password)))
+}
+
+/// The new recovery code, at the end of a recovery (step 8): made for the
+/// vault's user key the words opened, and checked on the device before it's
+/// shown (recovery_code.rs). `{ok, words}`, the 12 words in order, for the
+/// sheet, shown and two of its words typed back before `pb_recovery_finish`.
+/// A second call replaces it; only the last one made is sent. (Settings'
+/// own new code, for an account signed in, is `pb_recovery_new_code`.)
+#[no_mangle]
+pub extern "C" fn pb_recovery_new_sheet() -> *mut c_char {
+    with_accounts(|a| sheet_words(a.recovery_new_sheet()))
+}
+
+/// The finish (DESIGN.md in the meta repo, "Finishing"; `POST
+/// /api/keykeeper/recovery/finish`): the new master password's hash and the
+/// user key under the new master key, the KDF settings, and the new code's
+/// proof hash and wrap, signed (purpose `finish`) over the latest recovery
+/// session's challenge by the user key's signing key. A session whose 15
+/// minutes ran out gets one fresh session, signed again. Saved, this device
+/// signs in as a password sign-in does (the account here already, or a new
+/// one: the same answer as `pb_sign_in`), and everything of the recovery
+/// goes: memory, the kept request, and what its release gave. Saved but not
+/// signed in, `{ok: false, saved: true, error}` with the server's sentence,
+/// and `sso` (the organization's SSO identifier) or `twoStepRequiredBy` (and
+/// `webVault`, where to set two-step login up). Refused, `{ok: false, error,
+/// notSaved: true}` ("The recovery code you just wrote down wasn't saved.
+/// Your old one still works: keep it."); with no answer, `unknown: true`
+/// ("PassBundle couldn't tell whether your new recovery code was saved. Keep
+/// both sheets until you can sign in."); either with `ended` when the
+/// request is over (canceled, ended), and then forgotten here.
+#[no_mangle]
+pub extern "C" fn pb_recovery_finish() -> *mut c_char {
+    with_accounts_waiting(|a| {
+        let result = a.recovery_finish();
+        came(a, result)
+    })
+}
+
+/// Leaves getting back in: drops everything of it in memory (the proof,
+/// the second step's offer, the opened user key, the recovery session, the
+/// new password's values, the new code), as locking and signing out do (the
+/// web build's review, RW-R5). What's kept stays, for coming back. `{ok}`.
+#[no_mangle]
+pub extern "C" fn pb_recovery_leave() -> *mut c_char {
+    with_accounts(|a| {
+        a.recovery_leave();
+        json!({ "ok": true })
+    })
+}
+
+/// "I lost my second step" (DESIGN.md in the meta repo, "A lost second
+/// step (D47.4)"), from the two-step screen of the password sign-in waiting
+/// for its second step, where the server sends email: the password grant
+/// again with `keykeeperLostSecondStep=start` and none of two-step login's
+/// fields. Answers the "email" stage (`kind: "second-step"`, then
+/// `pb_recovery_email_code`, and the wait, `endsTwoStep: true`), kept by the
+/// account's server and email; for an account without two-step login, the
+/// sign-in, as `pb_sign_in` answers. A refusal (Strict, a server that sends
+/// no email, a two-step rule) is the server's sentence, and the sign-in
+/// keeps waiting for another way.
+#[no_mangle]
+pub extern "C" fn pb_lost_second_step_start() -> *mut c_char {
+    with_accounts_waiting(|a| {
+        let result = a.lost_second_step_start();
+        came(a, result)
+    })
+}
+
+/// After a lost second step's wait: signs in to the account at `server`
+/// with `email` and its master password, typed again, with the request kept
+/// for them, from the device it was made on. Before its end, the "waiting"
+/// stage again; after it, a sign-in, as `pb_sign_in` answers (two-step login
+/// is off, and this device's token is kept), and the request is forgotten.
+/// A wrong password can be tried again; a canceled or ended request is the
+/// server's sentence, and forgotten here.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_lost_second_step_finish(
+    server: *const c_char,
+    email: *const c_char,
+    password: *const c_char,
+) -> *mut c_char {
+    let (server, email) = (text(server), text(email));
+    let password = Zeroizing::new(text(password));
+    with_accounts_waiting(|a| {
+        let result = a.lost_second_step_finish(&server, &email, &password);
+        came(a, result)
     })
 }
 

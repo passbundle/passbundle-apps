@@ -530,10 +530,32 @@ fn every_call_on(on: &On, walked: &mut Walked) {
     }
 }
 
+/// Getting back into an account (getting_back.rs): by server and email,
+/// never a vault's id, since the account may not be on this device. The
+/// account's walk makes each (`the_same_calls_on_an_account_are_written_down`).
+const GETTING_BACK: &str = "getting back into an account: by server and email, never a vault's id";
+
 /// The calls that aren't about a vault, and why: the walk doesn't make
 /// them.
-const NOT_ABOUT_A_VAULT: [(&str, &str); 74] = [
+const NOT_ABOUT_A_VAULT: [(&str, &str); 91] = [
     ("pb_sign_in", "signing in to an account"),
+    ("pb_recovery_start", GETTING_BACK),
+    ("pb_recovery_second_step", GETTING_BACK),
+    ("pb_recovery_key_request", GETTING_BACK),
+    ("pb_recovery_key_answer", GETTING_BACK),
+    ("pb_recovery_lost_second_step", GETTING_BACK),
+    ("pb_recovery_email_code", GETTING_BACK),
+    ("pb_recovery_kept", GETTING_BACK),
+    ("pb_recovery_kept_all", GETTING_BACK),
+    ("pb_recovery_status", GETTING_BACK),
+    ("pb_recovery_forget", GETTING_BACK),
+    ("pb_recovery_release", GETTING_BACK),
+    ("pb_recovery_new_password", GETTING_BACK),
+    ("pb_recovery_new_sheet", GETTING_BACK),
+    ("pb_recovery_finish", GETTING_BACK),
+    ("pb_recovery_leave", GETTING_BACK),
+    ("pb_lost_second_step_start", GETTING_BACK),
+    ("pb_lost_second_step_finish", GETTING_BACK),
     ("pb_sign_up_prepare", "making an account"),
     ("pb_sign_up_recovery_code", "making an account"),
     ("pb_sign_up_forget_code", "making an account"),
@@ -2152,6 +2174,8 @@ fn the_same_calls_on_an_account_are_written_down() {
         dir: dir.clone(),
     };
     let mut walked = Walked::default();
+    // First: the stand-in's thread doesn't outlive every call below.
+    getting_back(&url, &email, &mut walked);
     every_call_on(&on, &mut walked);
     unsafe {
         let account = c(&id);
@@ -2175,4 +2199,131 @@ fn the_same_calls_on_an_account_are_written_down() {
         assert_ne!(answer["local"], true, "{name}: {answer}");
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Getting back into the walk's account, by its server and email: each call
+/// answers what it has to with nothing started (nothing is sent for words
+/// that aren't a code, or for steps with none before them), and the one with
+/// a code's words goes to the account's server (whose stand-in answers it as
+/// a sign-in, which isn't a step).
+fn getting_back(url: &str, email: &str, walked: &mut Walked) {
+    let (server, mail) = (c(url), c(email));
+    let none = c("");
+    let not_words = c("not a recovery code");
+    let key = passbundle_core::crypto::SymmetricKey::generate();
+    let words = c(&passbundle_core::recovery_code::make(&key).unwrap().code);
+    let mut put = |name: &str, ptr: *mut c_char| walked.put(name, answer(ptr));
+    unsafe {
+        put(
+            "pb_recovery_kept",
+            pb_recovery_kept(server.as_ptr(), mail.as_ptr()),
+        );
+        put("pb_recovery_kept_all", pb_recovery_kept_all());
+        put(
+            "pb_recovery_status",
+            pb_recovery_status(server.as_ptr(), mail.as_ptr()),
+        );
+        put(
+            "pb_recovery_forget",
+            pb_recovery_forget(server.as_ptr(), mail.as_ptr()),
+        );
+        put(
+            "pb_recovery_start not words",
+            pb_recovery_start(server.as_ptr(), mail.as_ptr(), not_words.as_ptr(), false),
+        );
+        put(
+            "pb_recovery_start",
+            pb_recovery_start(server.as_ptr(), mail.as_ptr(), words.as_ptr(), false),
+        );
+        put(
+            "pb_recovery_second_step",
+            pb_recovery_second_step(0, none.as_ptr()),
+        );
+        put("pb_recovery_key_request", pb_recovery_key_request());
+        put(
+            "pb_recovery_key_answer",
+            pb_recovery_key_answer(none.as_ptr(), false),
+        );
+        put(
+            "pb_recovery_lost_second_step",
+            pb_recovery_lost_second_step(),
+        );
+        let code = c("12345678");
+        put(
+            "pb_recovery_email_code",
+            pb_recovery_email_code(code.as_ptr()),
+        );
+        put(
+            "pb_recovery_release",
+            pb_recovery_release(server.as_ptr(), mail.as_ptr(), words.as_ptr()),
+        );
+        let password = c("Seven mallards fly west past 25 yellow boats!");
+        put(
+            "pb_recovery_new_password",
+            pb_recovery_new_password(password.as_ptr()),
+        );
+        put("pb_recovery_new_sheet", pb_recovery_new_sheet());
+        put("pb_recovery_finish", pb_recovery_finish());
+        put("pb_recovery_leave", pb_recovery_leave());
+        put("pb_lost_second_step_start", pb_lost_second_step_start());
+        put(
+            "pb_lost_second_step_finish",
+            pb_lost_second_step_finish(server.as_ptr(), mail.as_ptr(), password.as_ptr()),
+        );
+    }
+    let said = |name: &str| {
+        walked.get(name)["error"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    assert_eq!(
+        walked.get("pb_recovery_kept"),
+        &json!({ "ok": true, "kept": null })
+    );
+    assert_eq!(
+        walked.get("pb_recovery_kept_all"),
+        &json!({ "ok": true, "kept": [] })
+    );
+    assert_eq!(walked.get("pb_recovery_forget"), &json!({ "ok": true }));
+    assert_eq!(walked.get("pb_recovery_leave"), &json!({ "ok": true }));
+    let nothing_kept = "PassBundle on this device isn't getting back into that account. Start again with your recovery code.";
+    assert_eq!(said("pb_recovery_status"), nothing_kept);
+    assert_eq!(said("pb_lost_second_step_finish"), nothing_kept);
+    assert_eq!(
+        said("pb_recovery_start not words"),
+        "Word 1 isn't one of the recovery code's words. Check it."
+    );
+    // Its answer is a sign-in's, not a step's: unreadable, and nothing kept.
+    assert_eq!(walked.get("pb_recovery_start")["ok"], false);
+    assert!(said("pb_recovery_start").contains("account recovery answer"));
+    let steps_first = "Start getting back in with your recovery code first.";
+    for name in [
+        "pb_recovery_key_request",
+        "pb_recovery_lost_second_step",
+        "pb_recovery_email_code",
+    ] {
+        assert_eq!(said(name), steps_first, "{name}");
+    }
+    assert_eq!(
+        said("pb_recovery_second_step"),
+        "Enter the code from your authenticator app."
+    );
+    assert_eq!(
+        said("pb_recovery_key_answer"),
+        "Ask for the security key check first."
+    );
+    let open_first = "Type your recovery code again to open your vault first.";
+    for name in [
+        "pb_recovery_new_password",
+        "pb_recovery_new_sheet",
+        "pb_recovery_finish",
+    ] {
+        assert_eq!(said(name), open_first, "{name}");
+    }
+    assert_eq!(said("pb_recovery_release"), nothing_kept);
+    assert_eq!(
+        said("pb_lost_second_step_start"),
+        "Sign in with your master password first, then choose I lost my second step."
+    );
 }

@@ -115,6 +115,25 @@ typedef _Str2FlagNative = Pointer<Utf8> Function(
   Bool,
 );
 typedef _Str2Flag = Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>, bool);
+// Getting back in (core/src/getting_back.rs): the first step's server,
+// email, and words, with "I lost my second step too"; a second step's
+// provider and code; a security key's PIN, with whether it's its last try.
+typedef _Str3FlagNative = Pointer<Utf8> Function(
+  Pointer<Utf8>,
+  Pointer<Utf8>,
+  Pointer<Utf8>,
+  Bool,
+);
+typedef _Str3Flag = Pointer<Utf8> Function(
+  Pointer<Utf8>,
+  Pointer<Utf8>,
+  Pointer<Utf8>,
+  bool,
+);
+typedef _ProviderNative = Pointer<Utf8> Function(Uint8, Pointer<Utf8>);
+typedef _Provider = Pointer<Utf8> Function(int, Pointer<Utf8>);
+typedef _StrFlagNative = Pointer<Utf8> Function(Pointer<Utf8>, Bool);
+typedef _StrFlag = Pointer<Utf8> Function(Pointer<Utf8>, bool);
 typedef _TwoBytes = Pointer<Utf8> Function(
   Pointer<Uint8>,
   int,
@@ -462,6 +481,57 @@ class Core {
   );
   late final _testSignupSheet = _lib.lookupFunction<_Str4, _Str4>(
     'pb_test_signup_sheet',
+  );
+  late final _recoveryStart = _lib.lookupFunction<_Str3FlagNative, _Str3Flag>(
+    'pb_recovery_start',
+  );
+  late final _recoverySecondStep = _lib.lookupFunction<_ProviderNative, _Provider>(
+    'pb_recovery_second_step',
+  );
+  late final _recoveryKeyRequest = _lib.lookupFunction<_Str0, _Str0>(
+    'pb_recovery_key_request',
+  );
+  late final _recoveryKeyAnswer = _lib.lookupFunction<_StrFlagNative, _StrFlag>(
+    'pb_recovery_key_answer',
+  );
+  late final _recoveryLostSecondStep = _lib.lookupFunction<_Str0, _Str0>(
+    'pb_recovery_lost_second_step',
+  );
+  late final _recoveryEmailCode = _lib.lookupFunction<_Str1, _Str1>(
+    'pb_recovery_email_code',
+  );
+  late final _recoveryKept = _lib.lookupFunction<_Str2, _Str2>(
+    'pb_recovery_kept',
+  );
+  late final _recoveryKeptAll = _lib.lookupFunction<_Str0, _Str0>(
+    'pb_recovery_kept_all',
+  );
+  late final _recoveryStatus = _lib.lookupFunction<_Str2, _Str2>(
+    'pb_recovery_status',
+  );
+  late final _recoveryForget = _lib.lookupFunction<_Str2, _Str2>(
+    'pb_recovery_forget',
+  );
+  late final _recoveryRelease = _lib.lookupFunction<_Str3, _Str3>(
+    'pb_recovery_release',
+  );
+  late final _recoveryNewPassword = _lib.lookupFunction<_Str1, _Str1>(
+    'pb_recovery_new_password',
+  );
+  late final _recoveryNewSheet = _lib.lookupFunction<_Str0, _Str0>(
+    'pb_recovery_new_sheet',
+  );
+  late final _recoveryFinish = _lib.lookupFunction<_Str0, _Str0>(
+    'pb_recovery_finish',
+  );
+  late final _recoveryLeave = _lib.lookupFunction<_Str0, _Str0>(
+    'pb_recovery_leave',
+  );
+  late final _lostSecondStepStart = _lib.lookupFunction<_Str0, _Str0>(
+    'pb_lost_second_step_start',
+  );
+  late final _lostSecondStepFinish = _lib.lookupFunction<_Str3, _Str3>(
+    'pb_lost_second_step_finish',
   );
   late final _finish = _lib.lookupFunction<_FinishNative, _Finish>(
     'pb_finish_sign_in',
@@ -1265,16 +1335,35 @@ class Core {
     return answer;
   }
 
+  /// For tests (the core's test hooks): whether [words], the sheet the
+  /// screens showed, are the code sign-up sent ([proof], its proof hash, and
+  /// [wrap], as the server got them), and open the signed-in account's user
+  /// key.
   @visibleForTesting
   bool testSignupSheet(String words, String proof, String wrap) =>
       _with([account, words, proof, wrap], (p) =>
           _answer(_testSignupSheet(p[0], p[1], p[2], p[3]))['ok'] == true);
 
+  /// "Skip for now" at sign-up's second step: today's date, kept in the
+  /// account's folder on this device, for the line shown a week later in
+  /// place of the nudge ("A week after skipping").
   static Future<Answer> twoStepSkipped(String account) => _background(
     (c, _) => c._with([account], (p) => c._answer(c._twoStepSkipped(p[0]))),
   );
 
-  /// Checks the server and password and makes the keys in memory. Answers {ok}.
+  /// Making an account, before its step "If you forget your master password"
+  /// (DESIGN.md in the meta repo, "Strict: no way back (D54)", "At personal
+  /// sign-up, a step of its own"; docs/core.md, "Making an account"): checks
+  /// that a PassBundle server answers at `server`, that `email` is an address
+  /// and the master password meets the rules for it and `name`
+  /// (password_rules.rs), and that it isn't in the leaked passwords' list
+  /// (taken when the service can't be reached, and asked again at the
+  /// account's first unlock); then makes the account's keys, the slow part,
+  /// and keeps them in memory, one sign-up at a time: a newer one, or
+  /// [signUpDrop], replaces it, and a slow one that finishes after either
+  /// is let go (`canceled`). Nothing is sent to the server. `{ok}`, or the
+  /// first problem (a password's with `field: "password"`, a server's with
+  /// `field: "server"`).
   static Future<Answer> signUpPrepare(String server, String email, String name, String password) =>
     _background(
       (c, _) => c._with(
@@ -1283,31 +1372,58 @@ class Core {
       ),
     );
 
-  /// Makes or revisits the prepared sheet. Answers {ok, words} in order.
+  /// The recovery code for the prepared sign-up's "Keep a way back" (DESIGN.md
+  /// in the meta repo, "The recovery code (D47.1)", "Making it"): made for its
+  /// new user key, and checked on the device, the first time; the same sheet
+  /// each time it's asked again (Back, then Continue), until Strict is picked,
+  /// [signUpForgetCode], or sign-up is left. `{ok, words}`, the 12 words
+  /// in order. Only the code's proof hash and wrap go with the account; the
+  /// words never leave the device.
   static Future<Answer> signUpRecoveryCode() =>
     _background(
       (c, _) => c._answer(c._signUpRecoveryCode()),
     );
 
-  /// Discards just the prepared sheet. Answers {ok}.
+  /// Strict was picked, or the person went back past the recovery step
+  /// ("Going back"): the prepared sheet is forgotten, and nothing of it is
+  /// sent; the account's keys stay. `{ok}`, with or without a sign-up
+  /// prepared.
   static Future<Answer> signUpForgetCode() =>
     _background(
       (c, _) => c._answer(c._signUpForgetCode()),
     );
 
-  /// Registers the chosen code or Strict. Answers as pb_sign_in.
+  /// Sends the prepared account with its choice (DESIGN.md in the meta repo,
+  /// "At personal sign-up, a step of its own"): with `strict`,
+  /// `keykeeperStrict` and no code; otherwise the code
+  /// [signUpRecoveryCode] made, which must have been made ("Choose what
+  /// happens if you forget your master password first."). Then signs in to
+  /// it: the same answer as [signIn], and the second step's setup can
+  /// follow ([authenticatorStart]). A refusal before the server has the
+  /// account keeps the preparation for another try, with the server's
+  /// sentence; once it has it, `accountMade`, and the sheet is never sent
+  /// again.
   static Future<Answer> signUpFinish(bool strict) =>
     _signedIn(_background(
       (c, _) => c._answer(c._signUpFinish(strict)),
     ));
 
-  /// Leaves sign-up and forgets the keys and code. Answers {ok}.
+  /// Leaves sign-up: the prepared account's keys, its master password, and
+  /// its sheet are forgotten, and a slow preparation still running is let go
+  /// when it finishes. `{ok}`.
   static Future<Answer> signUpDrop() =>
     _background(
       (c, _) => c._answer(c._signUpDrop()),
     );
 
-  /// Checks the server before sign-up. Answers {ok, known, sendsEmail, newDeviceCheck}.
+  /// What a server says about getting back in, before signing in or making an
+  /// account there (`GET /api/config`'s `keykeeper`; DESIGN.md in the meta
+  /// repo, "A server that sends no email (R5, decided)"): `{ok, sendsEmail,
+  /// newDeviceCheck, known}`, for the sign-up step's paths, the confirm on
+  /// Skip, and whether "I lost my second step" is offered. A server that
+  /// doesn't say (`known` false) is taken as sending email, with the
+  /// new-device check on. Nothing is kept. An address that isn't a PassBundle
+  /// server's is `failed`, with `field: "server"`.
   static Future<Answer> serverRecoveryConfig(String server) =>
     _background(
       (c, _) => c._with(
@@ -1316,7 +1432,17 @@ class Core {
       ),
     );
 
-  /// Tries registration once this unlock. Answers {ok, outcome, why?}.
+  /// The user key's signing key (DESIGN.md in the meta repo, "What the server
+  /// stores and answers", "The user key's signing key"), which the app asks
+  /// once the sync after an unlock or a sign-in with the master password is
+  /// done: the key derived from the open vault, compared with the one the
+  /// sync carries, and registered with that master password's hash (a fresh
+  /// challenge, signed `register`) when the server has none or another. Once
+  /// per such unlock; never after a PIN, biometrics, or single sign-on
+  /// without the master password, and never without a fresh session. Neither
+  /// round trip holds the accounts. `{ok, outcome}`: "nothing", "same",
+  /// "registered", or "failed" with `why`, which the screens needn't show:
+  /// the next unlock with the master password tries again.
   static Future<Answer> signingKeyCheck(String account) =>
     _background(
       (c, _) => c._with(
@@ -1325,7 +1451,14 @@ class Core {
       ),
     );
 
-  /// Reads the kept sync even while locked. Answers {ok, mustChangePassword, recoveryCode, strict, emailStopped, masterPassword}.
+  /// What the account's kept sync says about getting back in, read even while
+  /// it's locked: `{ok, mustChangePassword, recoveryCode, strict,
+  /// emailStopped, masterPassword}`. `mustChangePassword`: "This wasn't me"
+  /// was used, and the next unlock asks for a new master password before the
+  /// vault opens; `emailStopped`: say once on this device that the server
+  /// stopped sending email; `masterPassword`: the account has one (not a
+  /// member who signs in only with single sign-on). A flag the sync doesn't
+  /// have is false. Nothing is sent.
   static Future<Answer> recoveryFlags(String account) =>
     _background(
       (c, _) => c._with(
@@ -1334,7 +1467,14 @@ class Core {
       ),
     );
 
-  /// Answers {ok, notice} for an unseen recovery on another device.
+  /// The account's latest finished recovery, as its latest sign-in's answer
+  /// carried it (`KeykeeperRecovered`, kept in its folder), for "Your account
+  /// was recovered on `<device>` at `<time>`." with "This wasn't me":
+  /// `{ok, notice}`, null when there's none, it was this device's own, or this
+  /// device showed it before ([recoveredNoticeSeen]); otherwise `{id,
+  /// kind, device, at, mayAnswer}`, where `mayAnswer` false means the
+  /// account's sessions have ended since, so "This wasn't me" opens the
+  /// sign-in history instead ("Settled in the web build"). Nothing is sent.
   static Future<Answer> recoveredNotice(String account) =>
     _background(
       (c, _) => c._with(
@@ -1343,7 +1483,9 @@ class Core {
       ),
     );
 
-  /// Remembers the recovery shown on this device. Answers {ok}.
+  /// The notice [recoveredNotice] answered with this `id` was shown: this
+  /// device doesn't show it again, whatever later sign-ins carry. Any other id
+  /// changes nothing. `{ok}`.
   static Future<Answer> recoveredNoticeSeen(String account, String id) =>
     _background(
       (c, _) => c._with(
@@ -1361,7 +1503,16 @@ class Core {
     return answer;
   }
 
-  /// Reports another device's recovery. Answers {ok, signedOut, mustChangePassword, newPasswordSet}.
+  /// "This wasn't me" for another device's recovery of the account
+  /// (`POST /api/keykeeper/recovered/<id>/not-me`; "Settled in the web build"): the
+  /// server signs that device out, has every device ask for a new master
+  /// password at its next unlock (kept here too, as [recoveryFlags]'s
+  /// `mustChangePassword`), and cancels what waits. `{ok, signedOut (the
+  /// device, in the server's words), mustChangePassword, newPasswordSet}`.
+  /// Where the server says this device's session ended, the account is signed
+  /// out here as [signOut] does, and the answer has
+  /// `thisDeviceSignedOut`, with `active` and `accounts` as [accounts]
+  /// says them.
   static Future<Answer> recoveredNotMe(String account, String id) =>
       _deviceResult(
         account,
@@ -1373,7 +1524,15 @@ class Core {
         ),
       );
 
-  /// Gets this account's ways back. Answers {ok, code, waits, strict, sendsEmail}.
+  /// Settings, "Getting back in" (DESIGN.md in the meta repo, "In Settings";
+  /// `GET /api/keykeeper/recovery`): `{ok, code, waits, strict, sendsEmail}`,
+  /// checked to be whole. `code`: null, or `{createdAt}`; `waits.code` and
+  /// `waits.secondStep`: each `{hours, lowered}`, `lowered` null or `{hours,
+  /// takesEffect}` (a lower wait takes effect only after the old one);
+  /// `strict`: `{on, passkeyOnly, policy, organization, turningOff,
+  /// passkeyOnlyTurningOff}`, the last two null or `{id, endsAt, mayCancel}`.
+  /// Only from a session that signed in with the master password or single
+  /// sign-on; otherwise the server's sentence.
   static Future<Answer> recoverySettings(String account) =>
     _background(
       (c, _) => c._with(
@@ -1382,7 +1541,13 @@ class Core {
       ),
     );
 
-  /// Changes waits in hours, leaving -1 unchanged. Answers with ok and Settings.
+  /// Changes the account's waits (DESIGN.md in the meta repo, "Waits"; `PUT
+  /// /api/keykeeper/recovery/waits`), in whole hours from 0 to 2160, -1 for
+  /// one left as it is, with the master password typed for it: checked
+  /// against the open vault first, so a wrong one sends nothing, and sent as
+  /// its hash. Raising takes effect at once, lowering only after the old wait,
+  /// as the server keeps them. The same answer as [recoverySettings], as
+  /// they are now.
   static Future<Answer> recoverySetWaits(String account, String password, int codeHours, int secondStepHours) =>
     _background(
       (c, _) => c._with(
@@ -1391,7 +1556,13 @@ class Core {
       ),
     );
 
-  /// Prepares a replacement sheet. Answers {ok, words} before sending anything.
+  /// "Make a new recovery code" (DESIGN.md in the meta repo, "In Settings"):
+  /// with the master password typed for it, checked against the open vault
+  /// first, a new code for the vault's user key, checked on the device, kept
+  /// in memory with that password's hash until [recoveryNewCodeSave]
+  /// sends it, or [recoveryNewCodeDrop], locking, or another one forgets
+  /// it. `{ok, words}`, the 12 words in order, before anything is sent: the
+  /// sheet is shown, and two of its words typed back, first.
   static Future<Answer> recoveryNewCode(String account, String password) =>
     _background(
       (c, _) => c._with(
@@ -1400,7 +1571,15 @@ class Core {
       ),
     );
 
-  /// Sends and forgets the prepared code. Answers with ok and Settings, or notSaved or unknown.
+  /// Sends the code [recoveryNewCode] made (`POST
+  /// /api/keykeeper/recovery/code`: its proof hash and wrap, with the master
+  /// password's hash), and forgets it whatever the answer. Once it's saved,
+  /// the old sheet stops working, and every recovery code request is
+  /// canceled. The same answer as [recoverySettings]. Refused,
+  /// `notSaved: true` (the screens add "The recovery code you just wrote down
+  /// wasn't saved. Your old one still works: keep it."); with no answer, or
+  /// one that can't be read, `unknown: true` (the web build's review, RW-R1).
+  /// With none made, "Make a new recovery code first."
   static Future<Answer> recoveryNewCodeSave(String account) =>
     _background(
       (c, _) => c._with(
@@ -1409,7 +1588,9 @@ class Core {
       ),
     );
 
-  /// Discards the unsent sheet and hash. Answers {ok}.
+  /// The sheet [recoveryNewCode] made was closed without saving: it, and
+  /// the master password's hash kept with it, are forgotten, and nothing is
+  /// sent. `{ok}`.
   static Future<Answer> recoveryNewCodeDrop(String account) =>
     _background(
       (c, _) => c._with(
@@ -1418,7 +1599,11 @@ class Core {
       ),
     );
 
-  /// Turns off the recovery code. Answers with ok and Settings.
+  /// "Turn off the recovery code" (`DELETE /api/keykeeper/recovery/code`),
+  /// with the master password typed for it, checked against the open vault
+  /// first: the server deletes the code's wrap and proof hash, and cancels
+  /// every recovery code request. A new sheet waiting to be saved is
+  /// forgotten. The same answer as [recoverySettings].
   static Future<Answer> recoveryCodeOff(String account, String password) =>
     _background(
       (c, _) => c._with(
@@ -1427,7 +1612,11 @@ class Core {
       ),
     );
 
-  /// Turns on Strict. Answers with ok and Settings.
+  /// Turns Strict on, at once (D54; `PUT /api/keykeeper/recovery/strict`),
+  /// with the master password typed for it, checked against the open vault
+  /// first: the server deletes the recovery code and cancels every request. A
+  /// new sheet waiting to be saved is forgotten. The same answer as
+  /// [recoverySettings].
   static Future<Answer> recoveryStrictOn(String account, String password) =>
     _background(
       (c, _) => c._with(
@@ -1436,7 +1625,12 @@ class Core {
       ),
     );
 
-  /// Starts turning off Strict or just its passkey rule. Answers with ok and Settings.
+  /// Starts turning Strict off (`POST /api/keykeeper/recovery/strict/off`),
+  /// or with `passkey_only` only its "Only a passkey or security key" tick: a
+  /// request that waits 7 days, with the notices and Cancel every wait has.
+  /// With the master password typed for it, checked against the open vault
+  /// first. The same answer as [recoverySettings], with its `turningOff`
+  /// (or `passkeyOnlyTurningOff`).
   static Future<Answer> recoveryStrictOff(String account, String password, bool passkeyOnly) =>
     _background(
       (c, _) => c._with(
@@ -1445,7 +1639,17 @@ class Core {
       ),
     );
 
-  /// Lists requests even while locked. Answers with ok, data, recent, waits, notice, locationSource and serverDate.
+  /// What's waiting to get into the account, for the prompt over the vault
+  /// and the OS's notification (DESIGN.md in the meta repo, "Notices and
+  /// Cancel"; `GET /api/keykeeper/recovery/waiting`), unlocked or locked (a
+  /// locked one asks with its kept refresh token, as push.rs does): `{ok,
+  /// data, recent, waits, notice, locationSource, serverDate}`, checked to be
+  /// whole. `data`: each open request, `{id, kind, stage, startedAt, endsAt,
+  /// thisDevice, approved, endsTwoStep, mayCancel, device, deviceType,
+  /// ipAddress, location, organization}`; `recent`: what ended lately, `{id,
+  /// kind, what, at, afterRelease, device, ipAddress, location, canceledBy}`;
+  /// `notice`: the server's line when it stopped sending email; `serverDate`,
+  /// to correct this device's clock.
   static Future<Answer> recoveryWaiting(String account) =>
     _background(
       (c, _) => c._with(
@@ -1454,7 +1658,12 @@ class Core {
       ),
     );
 
-  /// Cancels a request. Answers {ok, canceled, id, kind, device, afterRelease}.
+  /// "Cancel it" (`POST /api/keykeeper/recovery/requests/<id>/cancel`), from
+  /// any of the account's sessions: `{ok, canceled, id, kind, device,
+  /// afterRelease}`, `afterRelease` meaning the device that asked already had
+  /// the vault's key ([recoveryAfterCancel] says what to offer). An id
+  /// that isn't one is refused before anything is sent; one the server
+  /// doesn't have, or a policy's, is its sentence.
   static Future<Answer> recoveryCancel(String account, String id) =>
     _background(
       (c, _) => c._with(
@@ -1463,7 +1672,11 @@ class Core {
       ),
     );
 
-  /// Answers {sentence, action} for a canceled request.
+  /// What to say and offer after a Cancel (DESIGN.md in the meta repo, "After
+  /// a Cancel, the fix for what it shows"), by the request's `kind` and the
+  /// `device` that asked: `{ok, sentence, action}`, `action` being "newCode",
+  /// "changePassword", "signOutDevice", "keyChange" (whatever the kind, with
+  /// `after_release`), or null. Nothing is sent or kept.
   static Future<Answer> recoveryAfterCancel(String kind, String device, bool afterRelease) =>
     _background(
       (c, _) => c._with(
@@ -1472,7 +1685,13 @@ class Core {
       ),
     );
 
-  /// Gets sign-in history. Answers {ok, signedIn, data, keptDays, locationSource}.
+  /// Sign-in history (DESIGN.md in the meta repo, "Sign-in history and 'This
+  /// wasn't me'"; `GET /api/keykeeper/sign-ins`): `{ok, signedIn, data,
+  /// keptDays, locationSource}`, checked to be whole. `signedIn`: each device
+  /// signed in now, `{deviceIdentifier, device, deviceType, thisDevice,
+  /// canSignOut, signedIn, lastUsed}`; `data`: each sign-in in the last
+  /// `keptDays`, `{id, date, how, deviceIdentifier, device, deviceType,
+  /// thisDevice, canSignOut, ipAddress, location}`.
   static Future<Answer> signIns(String account) =>
     _background(
       (c, _) => c._with(
@@ -1481,7 +1700,13 @@ class Core {
       ),
     );
 
-  /// Signs out one device, here too if this one. Answers {ok, signedOut, thisDeviceSignedOut}.
+  /// "Sign out this device", from the sign-in history
+  /// (`POST /api/keykeeper/sign-ins/<deviceIdentifier>/sign-out`): `{ok, signedOut
+  /// (the device, in the server's words), thisDeviceSignedOut}`. When it's
+  /// this device, by its identifier (a name isn't unique), or the server says
+  /// this session ended, the account is signed out here too, as [signOut]
+  /// does, and the answer has `active` and `accounts`, as [accounts] says
+  /// them.
   static Future<Answer> signOutDevice(String account, String deviceIdentifier) =>
       _deviceResult(
         account,
@@ -1493,7 +1718,12 @@ class Core {
         ),
       );
 
-  /// Asks whether to check the second step. Answers {ok, due, providers}.
+  /// Whether to show "Check your second step still works" over the vault
+  /// (DESIGN.md in the meta repo, "Two-step login at sign-up (D47.2)", "The
+  /// check-up, a week later"; `GET /api/keykeeper/two-step-checkup`): `{ok,
+  /// due, providers}`, `due` false for the rest of the day after "Not now"
+  /// ([twoStepCheckupNotNow]), and `providers` the methods it can
+  /// check.
   static Future<Answer> twoStepCheckup(String account) =>
     _background(
       (c, _) => c._with(
@@ -1502,7 +1732,8 @@ class Core {
       ),
     );
 
-  /// Hides the check-up until tomorrow. Answers {ok}.
+  /// "Not now" on the check-up: it isn't due again on this device until
+  /// tomorrow (today's date, kept in the account's folder). `{ok}`.
   static Future<Answer> twoStepCheckupNotNow(String account) =>
     _background(
       (c, _) => c._with(
@@ -1511,7 +1742,12 @@ class Core {
       ),
     );
 
-  /// Checks a second step. Answers {ok, works}.
+  /// The check-up's "Check it" with a code (`POST
+  /// /api/keykeeper/two-step-checkup`, `provider` and `token` as a sign-in
+  /// sends them): `{ok, works}`, a wrong code being `works: false`, not a
+  /// refusal. A refusal never quotes the code. A security key's check goes
+  /// through [twoStepCheckupKeyRequest] and
+  /// [twoStepCheckupKeyAnswer].
   static Future<Answer> twoStepCheckupAnswer(String account, int provider, String token) =>
     _background(
       (c, _) => c._with(
@@ -1520,7 +1756,9 @@ class Core {
       ),
     );
 
-  /// Prepares the check-up's own WebAuthn challenge. Answers {ok}.
+  /// Prepares the check-up's security key check: a challenge of its own from
+  /// the server, kept apart from a sign-in's and a recovery's, for
+  /// [twoStepCheckupKeyAnswer]. `{ok}`.
   static Future<Answer> twoStepCheckupKeyRequest(String account) =>
     _background(
       (c, _) => c._with(
@@ -1529,7 +1767,12 @@ class Core {
       ),
     );
 
-  /// Asks the key with an optional PIN and sends its answer. Answers {ok, works} or securityKeyPin.
+  /// Asks the security key for the check [twoStepCheckupKeyRequest]
+  /// prepared, without the accounts while the key waits for the person (with
+  /// the PIN the person typed after the key asked for one: `pin` empty for
+  /// none, and on its last try only with `last_try`), then sends its answer as
+  /// provider 7. `{ok, works}`, or `securityKeyPin` (`failed`) when the key
+  /// asks for its PIN. A check prepared since in its place is `canceled`.
   static Future<Answer> twoStepCheckupKeyAnswer(String account, String pin, bool lastTry) =>
     _background(
       (c, _) => c._with(
@@ -1538,7 +1781,9 @@ class Core {
       ),
     );
 
-  /// Leaves post-sign-up setup and wipes its credentials. Answers {ok}.
+  /// The second step's setup after sign-up is over (set up, skipped, or
+  /// left): the master password's hash it was kept with, and an authenticator
+  /// app's verification token, are wiped. `{ok}`.
   static Future<Answer> twoStepSetupDone(String account) =>
     _background(
       (c, _) => c._with(
@@ -1547,7 +1792,12 @@ class Core {
       ),
     );
 
-  /// Starts setup after sign-up. Answers {ok, key, uri}.
+  /// Sets up an authenticator app right after sign-up (R7; `POST
+  /// /api/two-factor/get-authenticator`, with the master password's hash kept
+  /// from the sign-up's sign-in): `{ok, key, uri}`, its key (32 base32
+  /// characters) and its `otpauth://` link with the account's email, for the
+  /// QR code ([qr]). Refused once one is set up, or when the setup isn't
+  /// open ([twoStepSetupDone]).
   static Future<Answer> authenticatorStart(String account) =>
     _background(
       (c, _) => c._with(
@@ -1556,7 +1806,12 @@ class Core {
       ),
     );
 
-  /// Checks the first code. Answers {ok, twoStepRecoveryCode?}.
+  /// The authenticator app's first code, with the key [authenticatorStart]
+  /// gave (`PUT /api/two-factor/authenticator`, with its verification token):
+  /// once the server takes it, two-step login is on and the setup is over.
+  /// `{ok}`, with `twoStepRecoveryCode` when the server made the two-step
+  /// recovery code, to show once. A code it didn't take leaves the setup open
+  /// for another.
   static Future<Answer> authenticatorFinish(String account, String key, String code) =>
     _background(
       (c, _) => c._with(
@@ -1565,7 +1820,10 @@ class Core {
       ),
     );
 
-  /// Encodes a link on this device. Answers {ok, size, modules} in rows.
+  /// A link's QR code, made on this device (qr.rs: byte mode, level M,
+  /// versions 1 to 10), for the authenticator app's key: `{ok, size,
+  /// modules}`, `modules` the rows from the top, each module 1 for dark and 0
+  /// for light, with no quiet zone. Nothing is sent or kept.
   static Future<Answer> qr(String input) =>
     _background(
       (c, _) => c._with(
@@ -1574,7 +1832,16 @@ class Core {
       ),
     );
 
-  /// Changes the master password and signs in again. Answers as pb_sign_in.
+  /// Changes the account's master password (DESIGN.md in the meta repo,
+  /// "Master password rules (D47.3)"; `POST /api/accounts/password`): the
+  /// current one checked against the open vault first; the new one by the
+  /// rules for the account's email and name, the organizations' policy in its
+  /// sync, and the leaked passwords' check (taken when the service can't be
+  /// reached, and asked again at the next unlock); then the same user key
+  /// under the new master key, with the account's KDF settings. Once the
+  /// server has it, the account locks, its refresh token and PIN go, and it
+  /// signs in again with the new one: the same answer as [signIn]
+  /// (two-step login may follow).
   static Future<Answer> changeMasterPassword(String account, String current, String newPassword) =>
     _signedIn(_background(
       (c, _) => c._with(
@@ -1582,6 +1849,197 @@ class Core {
         (p) => c._answer(c._changeMasterPassword(p[0], p[1], p[2])),
       ),
     ));
+
+  // Getting back into an account from this device (core/src/getting_back.rs;
+  // DESIGN.md in the meta repo, "The recovery code (D47.1)", "Using it", and
+  // "A lost second step (D47.4)"), by server and email, never an account's
+  // id: the account may not be on this device. Each step answers a stage,
+  // `{ok, stage, ...}`: "secondStep" (as [signIn]'s `twoFactor`, with only
+  // providers 0 and 7, and `lostSecondStep`), "email" (`id`, `kind`,
+  // `emailTo`, `expiresAt`, `keptHere`), "waiting" (`id`, `kind`,
+  // `startedAt`, `endsAt`, `endsTwoStep`, `keptHere`: false when closing
+  // PassBundle ends it on this device), or "opened" (the vault opened for the
+  // finishing screens). Never the request's token, the proof, or a session.
+
+  /// "Forgot your master password?", "Use my recovery code": the words read
+  /// as the sheet has them (each refusal's own sentence, nothing sent until
+  /// they check out), then the recovery code's first step for the account at
+  /// [server] with [email], from this device; [lostSecondStep] adds "I lost
+  /// my second step too" (only where a second step stage offered it, and
+  /// [serverRecoveryConfig] says the server sends email). The words are
+  /// never kept. Answers the stage it got to: the second step, the email
+  /// code, or (on a server that sends no email) the wait.
+  static Future<Answer> recoveryStart(
+    String server,
+    String email,
+    String words,
+    bool lostSecondStep,
+  ) => _background(
+    (c, _) => c._with(
+      [server, email, words],
+      (p) => c._answer(c._recoveryStart(p[0], p[1], p[2], lostSecondStep)),
+    ),
+  );
+
+  /// The second step at the recovery code's "secondStep" stage: an
+  /// authenticator app's [code] ([provider] 0); a security key goes through
+  /// [recoveryKeyRequest] and [recoveryKeyAnswer]. Answers the next stage;
+  /// a code the server didn't take is an error, and the stage stays.
+  static Future<Answer> recoverySecondStep(int provider, String code) =>
+      _background(
+        (c, _) => c._with(
+          [code],
+          (p) => c._answer(c._recoverySecondStep(provider, p[0])),
+        ),
+      );
+
+  /// Prepares the security key's check at the "secondStep" stage, with a
+  /// fresh challenge when the last was tried or is a few minutes old: `ok`
+  /// once [recoveryKeyAnswer] can ask the key, or the stage the request got
+  /// to instead.
+  static Future<Answer> recoveryKeyRequest() =>
+      _background((c, _) => c._answer(c._recoveryKeyRequest()));
+
+  /// Asks the security key (with the [pin] the person typed when it asked
+  /// for one, "" for none; on its last try only with [lastTry]) and sends
+  /// its answer as the second step. Answers the next stage, or
+  /// `securityKeyPin` when the key asks for its PIN.
+  static Future<Answer> recoveryKeyAnswer(String pin, bool lastTry) =>
+      _background(
+        (c, _) => c._with(
+          [pin],
+          (p) => c._answer(c._recoveryKeyAnswer(p[0], lastTry)),
+        ),
+      );
+
+  /// "I lost my second step too", at the "secondStep" stage: the request
+  /// then waits at least 7 days and ends with two-step login off. Answers
+  /// the next stage, or the server's sentence where it isn't for this
+  /// account (no email, a two-step rule), and the stage stays.
+  static Future<Answer> recoveryLostSecondStep() =>
+      _background((c, _) => c._answer(c._recoveryLostSecondStep()));
+
+  /// The email's [code] at an "email" stage: 8 digits, or "" for another
+  /// code. On a lost second step's request it goes with the waiting password
+  /// sign-in, which its wait gives up. Answers the next stage (the email
+  /// stage again, or the wait).
+  static Future<Answer> recoveryEmailCode(String code) => _signedIn(
+    _background(
+      (c, _) => c._with([code], (p) => c._answer(c._recoveryEmailCode(p[0]))),
+    ),
+  );
+
+  /// The request this device keeps for the account at [server] with
+  /// [email], for the sign-in screen and the waiting page: `kept` null, or
+  /// `{id, kind, startedAt, endsAt, endsTwoStep, released, keptHere}`. Asks
+  /// no server.
+  static Future<Answer> recoveryKept(String server, String email) =>
+      _background(
+        (c, _) => c._with(
+          [server, email],
+          (p) => c._answer(c._recoveryKept(p[0], p[1])),
+        ),
+      );
+
+  /// Every request this device keeps, for the app's first screen: `kept`,
+  /// `[{server, email, kind, endsAt, released, keptHere}]`.
+  static Future<Answer> recoveryKeptAll() =>
+      _background((c, _) => c._answer(c._recoveryKeptAll()));
+
+  /// How the request kept for [server] and [email] stands, as its server
+  /// says: `{id, kind, stage, startedAt, endsAt, message, serverDate,
+  /// forgotten}`; a canceled or ended one has the server's `message` and is
+  /// forgotten here.
+  static Future<Answer> recoveryStatus(String server, String email) =>
+      _background(
+        (c, _) => c._with(
+          [server, email],
+          (p) => c._answer(c._recoveryStatus(p[0], p[1])),
+        ),
+      );
+
+  /// Start again: forgets the request kept for [server] and [email], and
+  /// its steps in memory. Nothing is sent.
+  static Future<Answer> recoveryForget(String server, String email) =>
+      _background(
+        (c, _) => c._with(
+          [server, email],
+          (p) => c._answer(c._recoveryForget(p[0], p[1])),
+        ),
+      );
+
+  /// Coming back after the wait with the [words] typed again: the wait
+  /// again before its end; after it, `stage: "opened"`, the vault's user key
+  /// opened on this device for the finishing screens ([recoveryNewPassword],
+  /// [recoveryNewSheet], [recoveryFinish]), or "Your recovery code didn't
+  /// open your vault." with nothing kept.
+  static Future<Answer> recoveryRelease(
+    String server,
+    String email,
+    String words,
+  ) => _background(
+    (c, _) => c._with(
+      [server, email, words],
+      (p) => c._answer(c._recoveryRelease(p[0], p[1], p[2])),
+    ),
+  );
+
+  /// The new master password at the end of a recovery: the rules for the
+  /// account's email (a refusal has `field: "password"`), its
+  /// organizations' policy, then the leaked passwords' check; its values
+  /// wait in memory for [recoveryFinish]. `ok`, or the first problem.
+  static Future<Answer> recoveryNewPassword(String password) => _background(
+    (c, _) => c._with(
+      [whole(password)],
+      (p) => c._answer(c._recoveryNewPassword(p[0])),
+    ),
+  );
+
+  /// The new recovery code for the opened vault: `words`, the 12 in order,
+  /// for the sheet, shown and two of them typed back before
+  /// [recoveryFinish]. Another call replaces it. (Settings' own new code,
+  /// for an account signed in, is [recoveryNewCode].)
+  static Future<Answer> recoveryNewSheet() =>
+      _background((c, _) => c._answer(c._recoveryNewSheet()));
+
+  /// The finish: the new master password and recovery code, signed with
+  /// the opened vault's signing key and sent. Saved, this device signs in
+  /// (as [signIn] answers, and the screens show the account). Saved but not
+  /// signed in: `saved` with the server's sentence and `sso` or
+  /// `twoStepRequiredBy`. Refused: `notSaved` (the old sheet still works),
+  /// or `unknown` (no answer came: keep both sheets), with `ended` when the
+  /// request is over.
+  static Future<Answer> recoveryFinish() =>
+      _signedIn(_background((c, _) => c._answer(c._recoveryFinish())));
+
+  /// Leaves getting back in: everything of it in memory goes (the opened
+  /// user key, the proof, the session, the new values). What's kept stays.
+  static Future<Answer> recoveryLeave() =>
+      _background((c, _) => c._answer(c._recoveryLeave()));
+
+  /// "I lost my second step", from the two-step screen of the password
+  /// sign-in waiting for its second step: the "email" stage (`kind:
+  /// "second-step"`, then [recoveryEmailCode] and the wait), or, for an
+  /// account without two-step login, the sign-in, as [signIn] answers. A
+  /// refusal leaves the sign-in waiting.
+  static Future<Answer> lostSecondStepStart() =>
+      _signedIn(_background((c, _) => c._answer(c._lostSecondStepStart())));
+
+  /// After a lost second step's wait: signs in to the account at [server]
+  /// with [email] and its master password, typed again. The wait again
+  /// before its end; after it, the sign-in, as [signIn] answers.
+  static Future<Answer> lostSecondStepFinish(
+    String server,
+    String email,
+    String password,
+  ) => _signedIn(
+    _background(
+      (c, _) => c._with(
+        [server, email, whole(password)],
+        (p) => c._answer(c._lostSecondStepFinish(p[0], p[1], p[2])),
+      ),
+    ),
+  );
 
   static Future<Answer> finishSignIn(
     int provider,

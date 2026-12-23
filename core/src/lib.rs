@@ -23,6 +23,7 @@ pub mod export;
 pub mod fill_rules;
 pub mod generator;
 pub mod generator_policy;
+pub mod getting_back;
 pub mod health;
 pub mod history;
 pub mod hybrid;

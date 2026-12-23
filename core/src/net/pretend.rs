@@ -127,15 +127,26 @@ impl Connector for Pretend {
 }
 
 /// A stand-in for an account server and the leaked password check, with
-/// no listener: the method, the path, and the body, answered with a status
-/// (0 for no answer at all, as offline) and a body. Only clients made on the
-/// test's thread use these answers.
-type Reply = std::sync::Arc<dyn Fn(&str, &str, &str) -> (u16, String) + Send + Sync>;
+/// no listener: the method, the path, the `Authorization` header (None
+/// without one), and the body, answered with a status (0 for no answer at
+/// all, as offline) and a body. Only clients made on the test's thread use
+/// these answers.
+type Reply = std::sync::Arc<dyn Fn(&str, &str, Option<&str>, &str) -> (u16, String) + Send + Sync>;
 thread_local! {
     static ANSWER: std::cell::RefCell<Option<Reply>> = const { std::cell::RefCell::new(None) };
 }
 pub(crate) fn answering<T>(
     reply: impl Fn(&str, &str, &str) -> (u16, String) + Send + Sync + 'static,
+    test: impl FnOnce() -> T,
+) -> T {
+    answering_with_authorization(move |method, path, _, body| reply(method, path, body), test)
+}
+
+/// `answering`, with each request's `Authorization` header too: for a
+/// stand-in that tells a session's bearer from a recovery session's
+/// (getting_back/tests.rs).
+pub(crate) fn answering_with_authorization<T>(
+    reply: impl Fn(&str, &str, Option<&str>, &str) -> (u16, String) + Send + Sync + 'static,
     test: impl FnOnce() -> T,
 ) -> T {
     struct Reset;
@@ -169,7 +180,16 @@ impl super::Middleware for Answers {
         let (parts, body) = request.into_parts();
         let mut data = zeroize::Zeroizing::new(String::new());
         body.into_reader().read_to_string(&mut data).unwrap();
-        let (status, text) = (self.0)(parts.method.as_str(), parts.uri.path(), &data);
+        let authorization = parts
+            .headers
+            .get("Authorization")
+            .and_then(|value| value.to_str().ok());
+        let (status, text) = (self.0)(
+            parts.method.as_str(),
+            parts.uri.path(),
+            authorization,
+            &data,
+        );
         if status == 0 {
             return Err(Error::ConnectionFailed);
         }

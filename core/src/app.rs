@@ -38,6 +38,8 @@ use crate::vault::{Item, ItemDraft, Sync, Vault};
 mod activity;
 pub(crate) mod bulk;
 mod delete_account;
+mod getting_back;
+pub(crate) use getting_back::Lost;
 pub mod personal;
 pub use delete_account::NotDeleted;
 mod fill_plan;
@@ -649,7 +651,7 @@ impl App {
 
     /// One identifier per install, whichever account signs in: this
     /// account's, or the install's (accounts.rs), or a new one.
-    fn device_identifier(&self) -> String {
+    pub(crate) fn device_identifier(&self) -> String {
         self.settings
             .as_ref()
             .map(|s| s.device_identifier.clone())

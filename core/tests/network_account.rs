@@ -19,7 +19,7 @@ use std::time::Duration;
 use passbundle_core::activity::Event;
 use passbundle_core::app::{App, Step as SignInStep};
 use passbundle_core::asset_links;
-use passbundle_core::crypto::EncString;
+use passbundle_core::crypto::{EncString, SymmetricKey};
 use passbundle_core::error::Error;
 use passbundle_core::health::OwnCounts;
 use passbundle_core::kdf::Prelogin;
@@ -234,6 +234,27 @@ fn call_everything(server: &Server, session: &mut Session, password: &str) {
     for request in recovery_requests() {
         let _ = server.recovery(session, request);
     }
+    // Getting back in (getting_back.rs): the recovery code's grant, a
+    // request's status, the finish, and the password grant after a lost
+    // second step's wait (its start is `ask_for_a_code`'s).
+    let _ = server.recovery_code_grant(
+        &[("username", EMAIL), ("keykeeperRecoveryProof", "proof")],
+        &["proof"],
+    );
+    let _ = server.recovery_status("request-1", "token");
+    let key = SymmetricKey::generate();
+    let _ = server.recovery_finish("session", json!({}), &key, &key);
+    let prelogin: Prelogin =
+        serde_json::from_value(core_vectors()["account"]["pbkdf2"]["prelogin"].clone()).unwrap();
+    let _ = server.sign_in_past_lost_second_step(
+        &prelogin,
+        EMAIL,
+        password,
+        &[
+            ("keykeeperRecoveryId", "request-1"),
+            ("keykeeperRecoveryToken", "token"),
+        ],
+    );
     let _ = server.organization_keys(session, ORG);
     let wrapped = core_vectors()["keys"]["encryptedOrganizationKey"].clone();
     let wrapped = EncString::parse(wrapped.as_str().unwrap()).unwrap();
@@ -303,13 +324,15 @@ fn wait_for_approval(url: &str, password: &str) {
     let _ = server.new_device_email(&mut pending);
 }
 
-/// Two-step login with a code by email.
+/// Two-step login with a code by email, and "I lost my second step" on the
+/// same sign-in (getting_back.rs).
 fn ask_for_a_code(url: &str, password: &str) {
     let server = Server::new(url, Device::this_one("d")).unwrap();
-    let Ok(SignIn::NeedsTwoFactor(pending)) = server.sign_in(EMAIL, password) else {
+    let Ok(SignIn::NeedsTwoFactor(mut pending)) = server.sign_in(EMAIL, password) else {
         panic!("the stand-in asks for a second step");
     };
     server.send_email_code(&pending).unwrap();
+    let _ = server.send_lost_second_step(&mut pending, &[("keykeeperLostSecondStep", "start")]);
 }
 
 /// An updater's settings for a stand-in for GitHub, with nothing installed.
@@ -533,6 +556,34 @@ fn no_request_an_account_makes_follows_a_redirect() {
 
     let prelogin: Prelogin =
         serde_json::from_value(v["account"]["pbkdf2"]["prelogin"].clone()).unwrap();
+    redirected(
+        "recovery code grant",
+        server
+            .recovery_code_grant(&[("username", EMAIL)], &[])
+            .map(|_| ()),
+    );
+    redirected(
+        "recovery status",
+        server.recovery_status("request-1", "token").map(|_| ()),
+    );
+    let key = SymmetricKey::generate();
+    redirected(
+        "recovery finish",
+        server
+            .recovery_finish("session", json!({}), &key, &key)
+            .map(|_| ()),
+    );
+    redirected(
+        "lost second step",
+        server
+            .sign_in_past_lost_second_step(
+                &prelogin,
+                EMAIL,
+                password,
+                &[("keykeeperLostSecondStep", "start")],
+            )
+            .map(|_| ()),
+    );
     let account = NewAccount::make("new@example.test", None, password).unwrap();
     let some = || "thing-1".to_owned();
     let token = session.access_token.clone();
