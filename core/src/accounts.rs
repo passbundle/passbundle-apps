@@ -45,6 +45,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::app::{App, Prepared, SsoStart, SsoWait, State, Step};
 use crate::autolock::{Readings, Reason};
+use crate::crypto::SymmetricKey;
 use crate::error::{Error, Result};
 use crate::expiration::{Counts, Date, Schedule};
 use crate::kdf::normalize_email;
@@ -167,6 +168,10 @@ pub struct Accounts {
     last: Option<Last>,
     /// The agent's address and program, when not the installed one (tests).
     agent: Option<(PathBuf, PathBuf)>,
+    /// Biometric unlock to turn off in the desktop agent: a local vault's,
+    /// and an account's taken off this device. Left for whoever holds the
+    /// accounts to do once it lets go (`take_agent_removals`).
+    agent_removals: Vec<crate::agent::Target>,
     /// Each account's name and color, by its id.
     labels: HashMap<String, Label>,
     /// Opened beside the app by another process, iOS's AutoFill extension
@@ -321,6 +326,7 @@ impl Accounts {
             install,
             last: index.last.clone(),
             agent: None,
+            agent_removals: Vec::new(),
             labels: HashMap::new(),
             beside: false,
             local: Local::in_app_folder(dir),
@@ -398,6 +404,7 @@ impl Accounts {
             install,
             last: None,
             agent: None,
+            agent_removals: Vec::new(),
             labels: HashMap::new(),
             beside: true,
             // The iPhone's AutoFill extension opens no local vault yet
@@ -525,7 +532,7 @@ impl Accounts {
         self.locals[at].delete(password)?;
         self.let_go_of(at);
         // Its PIN went with its folder; its biometric key is kept elsewhere.
-        let _ = self.remove_local_biometric(id);
+        self.leave_local_removal(id);
         Ok(())
     }
 
@@ -553,7 +560,7 @@ impl Accounts {
         }
         self.locals[at].delete_forgotten()?;
         self.let_go_of(at);
-        let _ = self.remove_local_biometric(id);
+        self.leave_local_removal(id);
         Ok(())
     }
 
@@ -571,7 +578,7 @@ impl Accounts {
         let opened = vault.unlock(typed);
         let stale = vault.take_stale_biometric();
         if stale {
-            let _ = self.remove_local_biometric(id);
+            self.leave_local_removal(id);
         }
         opened
     }
@@ -588,7 +595,7 @@ impl Accounts {
         let vault = self.local(id).ok_or(LocalError::Missing)?;
         let changed = vault.change_password(current, new);
         if vault.take_stale_biometric() {
-            let _ = self.remove_local_biometric(id);
+            self.leave_local_removal(id);
         }
         changed
     }
@@ -600,40 +607,68 @@ impl Accounts {
     /// connects to no socket for it (the strace check, DESIGN.md "Nothing on
     /// the network", step 6): only a test's stand-in (`use_agent_at`).
     fn local_agent(&self, id: &str) -> Result<crate::agent::Agent> {
+        self.local_agent_target(id)?.connect()
+    }
+
+    /// Which agent to ask about a local vault, under its id here: the bridge
+    /// reads it here, then talks to the agent without holding the accounts.
+    pub fn local_agent_target(&self, id: &str) -> Result<crate::agent::Target> {
         let (address, program) = match &self.agent {
             Some(found) => found.clone(),
             None if cfg!(target_os = "linux") => return Err(Error::NoAgent),
             None => crate::agent::Agent::installed()?,
         };
-        crate::agent::Agent::connect(&address, &program, id)
+        Ok(crate::agent::Target {
+            address,
+            program,
+            user_id: id.to_owned(),
+        })
     }
 
     /// Whether a local vault can unlock with Windows Hello (or the agent's
     /// stand-in) here.
     pub fn local_biometric_status(&self, id: &str) -> Result<crate::agent::Status> {
+        self.local_biometric_status_target(id)?.connect()?.status()
+    }
+
+    /// Which agent `local_biometric_status` asks, for a local vault here.
+    pub fn local_biometric_status_target(&self, id: &str) -> Result<crate::agent::Target> {
         if !self.is_local(id) {
             return Err(Error::SignedOut);
         }
-        self.local_agent(id)?.status()
+        self.local_agent_target(id)
     }
 
     /// Turns it on for an open local vault, not one a PIN opened: the agent
     /// asks, naming the vault, then keeps the user key under its id here.
     /// Whether the person agreed.
     pub fn local_biometric_enroll(&self, id: &str) -> std::result::Result<bool, LocalError> {
+        let (target, key, name) = self.local_biometric_enrollment(id)?;
+        target
+            .connect()
+            .and_then(|mut agent| agent.enroll(&key, &name))
+            .map_err(LocalError::Core)
+    }
+
+    /// What turning it on for a local vault gives the agent: where it is,
+    /// the vault's user key, and the name its prompt says.
+    pub fn local_biometric_enrollment(
+        &self,
+        id: &str,
+    ) -> std::result::Result<(crate::agent::Target, SymmetricKey, String), LocalError> {
         let vault = self.local_ref(id).ok_or(LocalError::Missing)?;
         if !vault.is_unlocked() {
             return Err(LocalError::Locked);
         }
         let key = vault
             .user_key_for_biometric()
-            .ok_or(LocalError::Core(crate::app::BIOMETRICS_AFTER_PIN))?;
+            .ok_or(LocalError::Core(crate::app::BIOMETRICS_AFTER_PIN))?
+            .clone();
         let name = self
             .local_name(id)
             .unwrap_or_else(|| ON_THIS_DEVICE.to_owned());
-        self.local_agent(id)
-            .and_then(|mut agent| agent.enroll(key, &name))
-            .map_err(LocalError::Core)
+        let target = self.local_agent_target(id).map_err(LocalError::Core)?;
+        Ok((target, key, name))
     }
 
     /// Unlocks a local vault with the key the agent keeps under its id here
@@ -655,29 +690,69 @@ impl Accounts {
         let Some(key) = key else {
             return Ok(false);
         };
+        self.local_unlock_with_biometric_key(id, &key, method)
+    }
+
+    /// The second half of `local_biometric_unlock`, with the key the agent
+    /// gave: the bridge asks the agent without holding the accounts.
+    pub fn local_unlock_with_biometric_key(
+        &mut self,
+        id: &str,
+        key: &SymmetricKey,
+        method: &'static str,
+    ) -> std::result::Result<bool, LocalError> {
         let vault = self.local(id).ok_or(LocalError::Missing)?;
-        vault.unlock_with_biometric_key(&key, method).map(|()| true)
+        vault.unlock_with_biometric_key(key, method).map(|()| true)
     }
 
     /// Turns a local vault's biometric unlock off where it's kept, by its
-    /// id here: Android's own Keystore key and sealed key, the Mac app's
-    /// file (its Swift), or the desktop agent's. Another's is never touched.
-    pub fn remove_local_biometric(&self, id: &str) -> Result<()> {
+    /// id here: Android's own Keystore key and sealed key, and the Mac
+    /// app's file (its Swift), now; the desktop agent's later
+    /// (`take_agent_removals`), never while the accounts are held. Another's
+    /// is never touched. A failure is let go, as it always was here.
+    fn leave_local_removal(&mut self, id: &str) {
+        if let Ok(Some(target)) = self.local_biometric_removal(id) {
+            self.agent_removals.push(target);
+        }
+    }
+
+    /// What's left for the desktop agent: biometric unlock to turn off, for
+    /// local vaults and for accounts signed out (`App::sign_out`), taken
+    /// once. The bridge tells the agent after it lets go of the accounts
+    /// (ffi.rs, `on_accounts`), so a slow or silent agent never holds up
+    /// unlocking, signing out, or anything else.
+    pub fn take_agent_removals(&mut self) -> Vec<crate::agent::Target> {
+        let mut removals = std::mem::take(&mut self.agent_removals);
+        for app in self.list.iter_mut().chain(self.adding.as_mut()) {
+            removals.extend(app.take_agent_removals());
+        }
+        removals
+    }
+
+    /// Tells the desktop agent now what's left for it, for callers that
+    /// don't hold the accounts for anything else (the core's tests).
+    pub fn run_agent_removals(&mut self) {
+        crate::agent::remove_all(self.take_agent_removals());
+    }
+
+    /// Turns it off where the device itself keeps it, or says which agent
+    /// to tell, for the bridge to tell without holding the accounts.
+    pub fn local_biometric_removal(&self, id: &str) -> Result<Option<crate::agent::Target>> {
         #[cfg(target_os = "android")]
         {
             crate::android::remove_biometric(id);
-            Ok(())
+            Ok(None)
         }
         #[cfg(all(any(target_os = "ios", target_os = "macos"), feature = "ffi"))]
         {
             crate::ffi::remove_biometric(id);
-            Ok(())
+            Ok(None)
         }
         #[cfg(not(any(
             target_os = "android",
             all(any(target_os = "ios", target_os = "macos"), feature = "ffi")
         )))]
-        self.local_agent(id)?.remove()
+        self.local_agent_target(id).map(Some)
     }
 
     /// A local vault that was deleted: let go of, and not shown.
@@ -896,7 +971,7 @@ impl Accounts {
             // Under another master password, the biometric key opened the
             // vault that was here: it goes, as after a new one.
             if vault.take_stale_biometric() {
-                let _ = self.remove_local_biometric(replace);
+                self.leave_local_removal(replace);
             }
             replaced?;
             replace.to_owned()
@@ -1709,6 +1784,8 @@ impl Accounts {
     /// "sign out" when its time came) off this device.
     fn remove_at(&mut self, at: usize) {
         let mut app = self.list.remove(at);
+        // What its sign-out left for the desktop agent stays to be done.
+        self.agent_removals.extend(app.take_agent_removals());
         app.lock();
         if let Some((server, email)) = app.account() {
             self.last = Some(Last {

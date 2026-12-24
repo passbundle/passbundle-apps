@@ -142,9 +142,49 @@ fn accounts_value(call: impl FnOnce(&mut Accounts) -> Value) -> Value {
 fn with_accounts_waiting(call: impl FnOnce(&mut Accounts) -> Value + Send) -> *mut c_char {
     out(std::thread::scope(|scope| {
         scope
-            .spawn(|| accounts_value(call))
+            .spawn(|| {
+                OWN_THREAD.set(true);
+                accounts_value(call)
+            })
             .join()
             .unwrap_or_else(|_| json!({ "ok": false, "error": STOPPED }))
+    }))
+}
+
+thread_local! {
+    /// This is one of the core's own threads (`with_accounts_waiting`,
+    /// `gathered_then`), where a call may wait on the desktop agent; Dart's
+    /// threads never do.
+    static OWN_THREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// For a call to the desktop agent: `gather` reads what it needs under the
+/// accounts' lock, then `talk` asks the agent without it, on a thread of the
+/// core's own (as `with_accounts_waiting`). So an agent that's slow, or never
+/// answers, can't hold up unlocking with the master password or signing
+/// out. `talk` takes the lock again itself for anything it does after.
+fn gathered_then<T>(
+    gather: impl FnOnce(&mut Accounts) -> std::result::Result<T, Value> + Send,
+    talk: impl FnOnce(T) -> Value + Send,
+) -> *mut c_char {
+    let stopped = || json!({ "ok": false, "error": STOPPED });
+    out(std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                OWN_THREAD.set(true);
+                let gathered = catch_unwind(AssertUnwindSafe(|| {
+                    let guard = APP.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                    on_accounts(guard, gather)
+                }));
+                match gathered {
+                    Ok(Ok(gathered)) => catch_unwind(AssertUnwindSafe(|| talk(gathered)))
+                        .unwrap_or_else(|_| stopped()),
+                    Ok(Err(answer)) => answer,
+                    Err(_) => stopped(),
+                }
+            })
+            .join()
+            .unwrap_or_else(|_| stopped())
     }))
 }
 
@@ -162,10 +202,10 @@ fn with_accounts_now(call: impl FnOnce(&mut Accounts) -> Value) -> Option<*mut c
     .unwrap_or_else(|_| json!({ "ok": false, "error": STOPPED }))))
 }
 
-fn on_accounts(
+fn on_accounts<T>(
     mut guard: MutexGuard<'_, Option<Accounts>>,
-    call: impl FnOnce(&mut Accounts) -> Value,
-) -> Value {
+    call: impl FnOnce(&mut Accounts) -> T,
+) -> T {
     let accounts = guard.get_or_insert_with(|| {
         let dir = Store::default_dir();
         Accounts::open(&dir, secrets(&dir))
@@ -173,7 +213,28 @@ fn on_accounts(
     notices(accounts);
     let value = call(accounts);
     notices(accounts);
+    let removals = accounts.take_agent_removals();
+    drop(guard);
+    tell_agent_after(removals);
     value
+}
+
+/// Turns biometric unlock off in the desktop agent where signing out, by
+/// the person or by policy, or a local vault's change left it for later
+/// (`Accounts::take_agent_removals`), once the accounts are let go: a slow
+/// or silent agent never holds up anything else. On a thread of the core's
+/// own it's done before the call answers, as it was before; from one of
+/// Dart's (a tick's policy sign-out, say), on a thread of its own, so the
+/// screens never wait on the agent.
+fn tell_agent_after(removals: Vec<crate::agent::Target>) {
+    if removals.is_empty() {
+        return;
+    }
+    if OWN_THREAD.get() {
+        crate::agent::remove_all(removals);
+    } else {
+        std::thread::spawn(move || crate::agent::remove_all(removals));
+    }
 }
 
 /// Why an account's call refuses a local vault's id (`on_account`).
@@ -1037,17 +1098,23 @@ fn method() -> &'static str {
 #[no_mangle]
 pub unsafe extern "C" fn pb_biometric_status(account: *const c_char) -> *mut c_char {
     let account = text(account);
-    with_accounts_waiting(|accounts| {
-        // A local vault's is under its id here (piece 8).
-        if accounts.is_local(&account) {
-            let status = biometric_status_here(accounts.local_biometric_status(&account));
-            return json!({ "status": status, "method": method() });
-        }
-        on_account(accounts, &account, NotLocal::Account, |app| {
-            let status = biometric_status_here(app.biometric_status());
-            json!({ "status": status, "method": method() })
-        })
-    })
+    gathered_then(
+        |accounts| {
+            // A local vault's is under its id here (piece 8).
+            Ok(if accounts.is_local(&account) {
+                accounts.local_biometric_status_target(&account)
+            } else {
+                match accounts.app(&account) {
+                    Some(app) => app.agent_target(),
+                    None => App::nobody().agent_target(),
+                }
+            })
+        },
+        |target| {
+            let said = target.and_then(|target| target.connect()?.status());
+            json!({ "status": biometric_status_here(said), "method": method() })
+        },
+    )
 }
 
 /// What the screens are told about unlocking with biometrics, from what the
@@ -1081,20 +1148,31 @@ pub extern "C" fn pb_start_agent() -> *mut c_char {
 #[no_mangle]
 pub unsafe extern "C" fn pb_biometric_enroll(account: *const c_char) -> *mut c_char {
     let account = text(account);
-    with_accounts_waiting(|accounts| {
-        if accounts.is_local(&account) {
-            return match accounts.local_biometric_enroll(&account) {
-                Ok(on) => json!({ "ok": true, "on": on }),
-                Err(e) => local_failed(e),
-            };
-        }
-        on_account(accounts, &account, NotLocal::Account, |app| {
-            match app.enroll_biometric() {
-                Ok(on) => json!({ "ok": true, "on": on }),
-                Err(e) => failed(e),
+    gathered_then(
+        |accounts| {
+            if accounts.is_local(&account) {
+                return match accounts.local_biometric_enrollment(&account) {
+                    Ok(enrollment) => Ok((enrollment, true)),
+                    Err(e) => Err(local_failed(e)),
+                };
             }
-        })
-    })
+            let enrollment = match accounts.app(&account) {
+                Some(app) => app.biometric_enrollment(),
+                None => App::nobody().biometric_enrollment(),
+            };
+            enrollment
+                .map(|enrollment| (enrollment, false))
+                .map_err(failed)
+        },
+        |((target, key, email), local)| match target
+            .connect()
+            .and_then(|mut agent| agent.enroll(&key, &email))
+        {
+            Ok(on) => json!({ "ok": true, "on": on }),
+            Err(e) if local => local_failed(LocalError::Core(e)),
+            Err(e) => failed(e),
+        },
+    )
 }
 
 /// Unlocks with it (the agent asks); `unlocked` is false if the person cancelled.
@@ -1104,22 +1182,64 @@ pub unsafe extern "C" fn pb_biometric_enroll(account: *const c_char) -> *mut c_c
 #[no_mangle]
 pub unsafe extern "C" fn pb_biometric_unlock(account: *const c_char) -> *mut c_char {
     let account = text(account);
-    with_accounts_waiting(|accounts| {
-        // A key a local vault's header doesn't take asks for the master
-        // password, and the agent keeps it (`useMasterPassword`).
-        if accounts.is_local(&account) {
-            return match accounts.local_biometric_unlock(&account, method()) {
-                Ok(unlocked) => json!({ "ok": true, "unlocked": unlocked }),
-                Err(e) => local_failed(e),
-            };
-        }
-        on_account(accounts, &account, NotLocal::Account, |app| {
-            match app.unlock_with_biometric() {
-                Ok(unlocked) => json!({ "ok": true, "unlocked": unlocked }),
-                Err(e) => failed(e),
+    gathered_then(
+        |accounts| {
+            if accounts.is_local(&account) {
+                return match accounts.local_agent_target(&account) {
+                    Ok(target) => Ok((target, true)),
+                    Err(e) => Err(local_failed(LocalError::Core(e))),
+                };
             }
-        })
-    })
+            let target = match accounts.app(&account) {
+                Some(app) => app.agent_target(),
+                None => App::nobody().agent_target(),
+            };
+            target.map(|target| (target, false)).map_err(failed)
+        },
+        |(target, local)| {
+            let fail = |e| {
+                if local {
+                    local_failed(LocalError::Core(e))
+                } else {
+                    failed(e)
+                }
+            };
+            let mut agent = match target.connect() {
+                Ok(agent) => agent,
+                Err(e) => return fail(e),
+            };
+            let key = match agent.unlock() {
+                Ok(Some(key)) => key,
+                Ok(None) => return json!({ "ok": true, "unlocked": false }),
+                Err(e) => return fail(e),
+            };
+            // A key a local vault's header doesn't take asks for the master
+            // password, and the agent keeps it (`useMasterPassword`).
+            if local {
+                return accounts_value(|accounts| {
+                    match accounts.local_unlock_with_biometric_key(&account, &key, method()) {
+                        Ok(unlocked) => json!({ "ok": true, "unlocked": unlocked }),
+                        Err(e) => local_failed(e),
+                    }
+                });
+            }
+            // A key that no longer opens the vault turns it off, as
+            // `App::unlock_with_biometric` does.
+            let mut out_of_date = false;
+            let answer = app_value(&account, |app| match app.unlock_with_key(key) {
+                Ok(()) => json!({ "ok": true, "unlocked": true }),
+                Err(Error::Refused(why)) => {
+                    out_of_date = true;
+                    failed(Error::Refused(why))
+                }
+                Err(e) => failed(e),
+            });
+            if out_of_date {
+                let _ = agent.remove();
+            }
+            answer
+        },
+    )
 }
 
 /// Turns it off, for the browser extension too.
@@ -1129,14 +1249,23 @@ pub unsafe extern "C" fn pb_biometric_unlock(account: *const c_char) -> *mut c_c
 #[no_mangle]
 pub unsafe extern "C" fn pb_biometric_remove(account: *const c_char) -> *mut c_char {
     let account = text(account);
-    with_accounts_waiting(|accounts| {
-        if accounts.is_local(&account) {
-            return done(accounts.remove_local_biometric(&account));
-        }
-        on_account(accounts, &account, NotLocal::Account, |app| {
-            done(app.remove_biometric())
-        })
-    })
+    gathered_then(
+        |accounts| {
+            let removal = if accounts.is_local(&account) {
+                accounts.local_biometric_removal(&account)
+            } else {
+                match accounts.app(&account) {
+                    Some(app) => app.biometric_removal(),
+                    None => App::nobody().biometric_removal(),
+                }
+            };
+            removal.map_err(failed)
+        },
+        |removal| match removal {
+            Some(target) => done(target.connect().and_then(|mut agent| agent.remove())),
+            None => done(Ok(())),
+        },
+    )
 }
 
 /// Whether this account can unlock with a PIN on this device (DESIGN.md in
@@ -5494,12 +5623,44 @@ pub unsafe extern "C" fn pb_confirm_with_master_password(
 #[no_mangle]
 pub unsafe extern "C" fn pb_confirm_approval_with_biometric(account: *const c_char) -> *mut c_char {
     let account = text(account);
-    with_app_waiting(&account, |app| {
-        match app.confirm_approval_with_biometric() {
-            Ok(confirmed) => json!({ "ok": true, "confirmed": confirmed }),
-            Err(e) => failed(e),
-        }
-    })
+    gathered_then(
+        |accounts| {
+            if accounts.is_local(&account) {
+                return Err(NotLocal::Account.refused());
+            }
+            let target = match accounts.app(&account) {
+                Some(app) => app.biometric_approval_target(),
+                None => App::nobody().biometric_approval_target(),
+            };
+            target.map_err(failed)
+        },
+        |target| {
+            let mut agent = match target.connect() {
+                Ok(agent) => agent,
+                Err(e) => return failed(e),
+            };
+            let key = match agent.unlock_to_approve() {
+                Ok(Some(key)) => key,
+                Ok(None) => return json!({ "ok": true, "confirmed": false }),
+                Err(e) => return failed(e),
+            };
+            // As `App::confirm_approval_with_biometric`: a key that no
+            // longer opens the vault turns that unlock off.
+            let mut out_of_date = false;
+            let answer = app_value(&account, |app| match app.confirm_approval_with_key(key) {
+                Ok(()) => json!({ "ok": true, "confirmed": true }),
+                Err(Error::Refused(why)) => {
+                    out_of_date = true;
+                    failed(Error::Refused(why))
+                }
+                Err(e) => failed(e),
+            });
+            if out_of_date {
+                let _ = agent.remove();
+            }
+            answer
+        },
+    )
 }
 
 /// Whether approving a sign-in asks for biometrics or the master password

@@ -17,10 +17,7 @@ use std::{
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use passbundle_agent::channel::SessionKey;
-use rsa::{
-    pkcs8::{DecodePrivateKey, EncodePublicKey},
-    Oaep, RsaPrivateKey,
-};
+use passbundle_agent::hybrid::{HybridKey, Purpose};
 use serde_json::{json, Value};
 
 const USER: &str = "3f1c2a64-8d0e-4b7f-9a55-6c2e1d0b9f10";
@@ -148,35 +145,25 @@ fn the_extension_enrolls_and_unlocks_through_the_host_and_the_agent() {
         json!({ "command": "connected" })
     );
 
-    // The key exchange, with the vectors' fixed test key.
-    let vectors: Value =
-        serde_json::from_str(include_str!("vectors/native-messaging.json")).unwrap();
-    let private_key = RsaPrivateKey::from_pkcs8_der(
-        &STANDARD
-            .decode(vectors["rsa"]["privateKeyPkcs8"].as_str().unwrap())
-            .unwrap(),
-    )
-    .unwrap();
-    let public_key = private_key.to_public_key().to_public_key_der().unwrap();
+    let private_key = HybridKey::generate();
     write_frame(
         &mut extension.stdin,
         &json!({ "appId": "app-1", "message": {
             "command": "setupEncryption",
-            "publicKey": STANDARD.encode(public_key.as_bytes()),
+            "publicKey": private_key.public_key_base64(),
             "userId": USER, "messageId": 0, "timestamp": now(),
         } }),
     );
     let reply = read_frame(&mut extension.stdout);
     assert_eq!(reply["command"], "setupEncryption");
     let shared = private_key
-        .decrypt(
-            Oaep::new::<sha1::Sha1>(),
-            &STANDARD
-                .decode(reply["sharedSecret"].as_str().unwrap())
-                .unwrap(),
+        .open(
+            reply["sharedSecret"].as_str().unwrap(),
+            Purpose::AgentSession,
+            &[USER],
         )
         .unwrap();
-    extension.session = Some(SessionKey::from_test_bytes(&shared));
+    extension.session = Some(SessionKey::from_test_bytes(&shared[..]));
 
     let user_key = STANDARD.encode((0u8..64).collect::<Vec<_>>());
     let status = extension.call(json!({ "command": "getBiometricsStatusForUser" }));

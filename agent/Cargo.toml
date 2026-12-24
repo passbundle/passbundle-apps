@@ -44,8 +44,10 @@ cbc = { version = "0.1", features = ["alloc"] }
 hkdf = "0.12"
 hmac = "0.12"
 rand = "0.8"
-rsa = { version = "0.9", default-features = false, features = ["std"] }
-sha1 = "0.10"
+# The core's hybrid wrap for the agent session (src/hybrid.rs).
+ml-kem = { version = "0.3", features = ["zeroize"] }
+p384 = { version = "0.13", default-features = false, features = ["ecdh", "pkcs8", "std"] }
+sha3 = "0.10"
 zeroize = { version = "1", features = ["derive"] }
 png = "0.18"
 serde = { version = "1", features = ["derive"] }
