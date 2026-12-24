@@ -299,13 +299,15 @@ fn the_challenge_takes_the_unlock_made_for_it_and_offers_what_a_sign_in_would() 
                 "pin"
             );
             app.reset_challenge(false, Some(1)).unwrap();
+            // The phones' tests run on a phone, where this app is "mobile".
+            let client = app.server.as_ref().unwrap().client_id();
             let sent = state.lock().unwrap().bodies(CHALLENGE);
             assert_eq!(
                 sent,
                 vec![
-                    json!({"clientId":"desktop","sendCode":false}),
-                    json!({"clientId":"desktop","sendCode":true}),
-                    json!({"clientId":"desktop","sendCode":false,"twoFactorProvider":1}),
+                    json!({"clientId":client,"sendCode":false}),
+                    json!({"clientId":client,"sendCode":true}),
+                    json!({"clientId":client,"sendCode":false,"twoFactorProvider":1}),
                 ]
             );
             // Locking drops it, and the unlock it took.
@@ -367,7 +369,7 @@ fn a_reset_is_signed_over_the_latest_challenge_and_exactly_the_values_it_sends()
             assert_eq!(body["emailCode"], CODE);
             assert_eq!(body["twoFactorProvider"], 0);
             assert_eq!(body["twoFactorToken"], "123456");
-            assert_eq!(body["clientId"], "desktop");
+            assert_eq!(body["clientId"], app.server.as_ref().unwrap().client_id());
             // The same user key, under the new master key: no key moves.
             let key = EncString::parse(body["key"].as_str().unwrap()).unwrap();
             assert!(key.decrypt_key(&master.stretch()).unwrap() == user_key);
