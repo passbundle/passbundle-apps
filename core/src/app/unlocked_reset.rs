@@ -14,7 +14,7 @@
 //!   biometric prompt that says "Set a new master password"
 //!   (`unlock_for_reset_with_key`, `confirm_reset_with_key`), or Windows
 //!   Hello's own prompt from that dialog
-//!   (`unlock_for_reset_with_biometric`, `confirm_reset_with_biometric`).
+//!   (`unlock_for_reset_with_agent_key`, `confirm_reset_with_agent_key`).
 //!   Each is noted (`proven`), and the first challenge takes it within two
 //!   minutes. An ordinary unlock, or a sign-in's approval confirmed with
 //!   biometrics, never is (the review, RA-R7). What it was says why the

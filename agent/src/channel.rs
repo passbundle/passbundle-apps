@@ -1,31 +1,20 @@
-//! The encrypted channel between the browser extension and the agent, exactly
-//! as upstream's extension sets it up with upstream's desktop app
-//! (`apps/browser/src/background/nativeMessaging.background.ts`):
-//!
-//! - The extension sends a new RSA-2048 public key (SPKI). The agent makes a
-//!   64-byte session key (a 32-byte AES-256-CBC key, then a 32-byte
-//!   HMAC-SHA256 key) and sends it back encrypted to that key with RSA-OAEP
-//!   (SHA-1 for the hash and MGF1, as upstream).
-//! - Every message after that is a type-2 EncString under the session key:
-//!   `2.<iv>|<ciphertext>|<mac>`, base64, with the MAC over IV and ciphertext.
-//!
-//! `tests/vectors/native-messaging.json` pins both against upstream's own
-//! crypto (`tests/vectors/check-upstream.mjs`). See DESIGN.md, "Biometric unlock".
+//! The encrypted channel to the extension and the app. The agent wraps a
+//! fresh 64-byte session key to the caller's hybrid public key for this user.
+//! Type 2 messages still use AES-256-CBC and HMAC-SHA256 over IV and ciphertext.
+//! See DESIGN.md, "Biometric unlock", and tests/vectors/native-messaging-v2.json.
 
 use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, BlockEncryptMut, KeyIvInit};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use hmac::{Hmac, Mac};
 use rand::{rngs::OsRng, RngCore};
-use rsa::{pkcs8::DecodePublicKey, Oaep, RsaPublicKey};
 use sha2::Sha256;
 use zeroize::{Zeroize, ZeroizeOnDrop};
+
+use crate::hybrid::{self, Purpose};
 
 type Aes256CbcEnc = cbc::Encryptor<aes::Aes256>;
 type Aes256CbcDec = cbc::Decryptor<aes::Aes256>;
 type HmacSha256 = Hmac<Sha256>;
-
-/// The extension's key is RSA-2048; refuse anything weaker or absurd.
-const RSA_BITS: std::ops::RangeInclusive<usize> = 2048..=4096;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ChannelError {
@@ -64,20 +53,9 @@ impl SessionKey {
         &self.0[32..]
     }
 
-    /// The session key encrypted to the extension's public key (SPKI DER),
-    /// for `setupEncryption`'s `sharedSecret`.
-    ///
-    /// The agent only ever encrypts with RSA, never decrypts or signs, so the
-    /// timing side channel in the `rsa` crate's private-key operations
-    /// (RUSTSEC-2023-0071) doesn't apply.
-    pub fn wrap_for(&self, spki_der: &[u8]) -> Result<Vec<u8>, ChannelError> {
-        let public_key =
-            RsaPublicKey::from_public_key_der(spki_der).map_err(|_| ChannelError::BadPublicKey)?;
-        if !RSA_BITS.contains(&(rsa::traits::PublicKeyParts::size(&public_key) * 8)) {
-            return Err(ChannelError::BadPublicKey);
-        }
-        public_key
-            .encrypt(&mut OsRng, Oaep::new::<sha1::Sha1>(), &self.0)
+    /// The complete pq1. string goes in setupEncryption's sharedSecret.
+    pub fn wrap_for(&self, public_key: &[u8], user_id: &str) -> Result<String, ChannelError> {
+        hybrid::wrap(public_key, Purpose::AgentSession, &[user_id], &self.0)
             .map_err(|_| ChannelError::BadPublicKey)
     }
 
@@ -135,7 +113,7 @@ impl SessionKey {
 
 #[cfg(test)]
 mod tests {
-    use rsa::{pkcs8::DecodePrivateKey, RsaPrivateKey};
+    use crate::hybrid::HybridKey;
     use serde::Deserialize;
 
     use super::*;
@@ -145,7 +123,9 @@ mod tests {
     struct Vectors {
         session_key: String,
         messages: Vec<Message>,
-        rsa: Rsa,
+        seed: String,
+        setup: Setup,
+        shared_secret: String,
     }
 
     #[derive(Deserialize)]
@@ -158,14 +138,13 @@ mod tests {
 
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
-    struct Rsa {
-        public_key_spki: String,
-        private_key_pkcs8: String,
-        wrapped_session_key: String,
+    struct Setup {
+        public_key: String,
+        user_id: String,
     }
 
     fn vectors() -> Vectors {
-        serde_json::from_str(include_str!("../tests/vectors/native-messaging.json")).unwrap()
+        serde_json::from_str(include_str!("../tests/vectors/native-messaging-v2.json")).unwrap()
     }
 
     fn b64(s: &str) -> Vec<u8> {
@@ -239,33 +218,37 @@ mod tests {
     }
 
     #[test]
-    fn the_session_key_wraps_as_upstream_unwraps_it() {
+    fn the_session_key_opens_only_for_the_setup_user_and_purpose() {
         let v = vectors();
-        let private_key = RsaPrivateKey::from_pkcs8_der(&b64(&v.rsa.private_key_pkcs8)).unwrap();
-        let oaep = || Oaep::new::<sha1::Sha1>();
-        // The vector's wrapped key (made with Node, unwrapped by upstream's
-        // code in check-upstream.mjs) uses the same parameters as ours.
-        let from_vector = private_key
-            .decrypt(oaep(), &b64(&v.rsa.wrapped_session_key))
-            .unwrap();
-        assert_eq!(from_vector, b64(&v.session_key));
-        let key = session_key(&v);
-        let wrapped = key.wrap_for(&b64(&v.rsa.public_key_spki)).unwrap();
-        assert_eq!(
-            private_key.decrypt(oaep(), &wrapped).unwrap(),
-            b64(&v.session_key)
-        );
+        let caller = HybridKey::from_seed(&b64(&v.seed).try_into().unwrap()).unwrap();
+        let public = b64(&v.setup.public_key);
+        assert_eq!(caller.public_key(), public);
+        let user = v.setup.user_id.as_str();
+        let fresh = session_key(&v).wrap_for(&public, user).unwrap();
+        assert_ne!(fresh, v.shared_secret);
+        for wrapped in [fresh, v.shared_secret] {
+            let opened = caller
+                .open(&wrapped, Purpose::AgentSession, &[user])
+                .unwrap();
+            assert_eq!(opened[..], b64(&v.session_key));
+            assert!(caller
+                .open(&wrapped, Purpose::AgentSession, &["other"])
+                .is_err());
+            assert!(caller
+                .open(&wrapped, Purpose::OrganizationKey, &[user])
+                .is_err());
+        }
     }
 
     #[test]
-    fn a_weak_or_malformed_public_key_is_refused() {
+    fn a_malformed_public_key_is_refused() {
         let key = SessionKey::generate();
-        assert_eq!(key.wrap_for(b"not a key"), Err(ChannelError::BadPublicKey));
-        let weak = RsaPrivateKey::new(&mut OsRng, 1024).unwrap();
-        let spki = rsa::pkcs8::EncodePublicKey::to_public_key_der(&weak.to_public_key()).unwrap();
         assert_eq!(
-            key.wrap_for(spki.as_bytes()),
+            key.wrap_for(b"not a key", "user"),
             Err(ChannelError::BadPublicKey)
         );
+        let mut bad = b64(&vectors().setup.public_key);
+        bad[3 + 1568] = 0;
+        assert_eq!(key.wrap_for(&bad, "user"), Err(ChannelError::BadPublicKey));
     }
 }

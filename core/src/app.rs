@@ -296,6 +296,10 @@ pub struct App {
     /// The desktop agent's tray was told of items to be reminded about, so
     /// signing out tells it there are none.
     told_agent: bool,
+    /// Biometric unlock to turn off in the desktop agent, left for whoever
+    /// holds the app to do once it lets go (`take_agent_removals`): signing
+    /// out, by the person or by policy, never waits on the agent.
+    agent_removals: Vec<agent::Target>,
     /// A PIN opened the vault that's open now (app/pin.rs): until it locks,
     /// or the master password unlocks it. Biometric unlock can't be turned
     /// on meanwhile.
@@ -485,6 +489,7 @@ impl App {
             own_health_seen_by: Vec::new(),
             own_weak: Default::default(),
             told_agent: false,
+            agent_removals: Vec::new(),
             opened_with_pin: false,
             export_confirmed: None,
             pending_import: None,
@@ -1482,11 +1487,21 @@ impl App {
     }
 
     fn agent(&self) -> Result<Agent> {
+        self.agent_target()?.connect()
+    }
+
+    /// Which agent to ask about this account, and its id: the bridge reads
+    /// it here, then talks to the agent without holding the accounts.
+    pub fn agent_target(&self) -> Result<agent::Target> {
         let (address, program) = match &self.agent {
             Some(found) => found.clone(),
             None => Agent::installed()?,
         };
-        Agent::connect(&address, &program, &self.user_id()?)
+        Ok(agent::Target {
+            address,
+            program,
+            user_id: self.user_id()?,
+        })
     }
 
     /// Whether this account can unlock with Windows Hello or Touch ID here
@@ -1498,11 +1513,22 @@ impl App {
     /// Turns it on, while unlocked: the agent asks, then keeps the user key
     /// sealed (the same enrollment as the extension's). Returns whether the person agreed.
     pub fn enroll_biometric(&self) -> Result<bool> {
+        let (target, key, email) = self.biometric_enrollment()?;
+        target.connect()?.enroll(&key, &email)
+    }
+
+    /// What turning it on gives the agent: where it is, the user key, and
+    /// the email its prompt names. Refused while locked, or opened with a PIN.
+    pub fn biometric_enrollment(&self) -> Result<(agent::Target, SymmetricKey, String)> {
         let vault = self.vault.as_ref().ok_or(Error::SignedOut)?;
         if self.opened_with_pin {
             return Err(BIOMETRICS_AFTER_PIN);
         }
-        self.agent()?.enroll(vault.user_key(), &vault.email)
+        Ok((
+            self.agent_target()?,
+            vault.user_key().clone(),
+            vault.email.clone(),
+        ))
     }
 
     /// Unlocks the kept vault with the user key the agent returns. False if
@@ -1522,15 +1548,15 @@ impl App {
         }
     }
 
-    /// `unlock_with_biometric`, started from the reset's own prompt (Windows
-    /// Hello's, through the desktop agent): the unlock made for a new master
-    /// password from this device (unlocked_reset.rs).
-    pub fn unlock_for_reset_with_biometric(&mut self) -> Result<bool> {
-        let unlocked = self.unlock_with_biometric()?;
-        if unlocked {
-            self.proven(Unlocked::agent());
-        }
-        Ok(unlocked)
+    /// `unlock_with_key`, with the key the desktop agent gave after Windows
+    /// Hello's prompt, started from the reset's own dialog on the lock screen
+    /// (the bridge asks the agent without holding the accounts,
+    /// `pb_reset_unlock_biometric`): the unlock made for a new master password
+    /// from this device (unlocked_reset.rs).
+    pub fn unlock_for_reset_with_agent_key(&mut self, key: SymmetricKey) -> Result<()> {
+        self.unlock_with_key(key)?;
+        self.proven(Unlocked::agent());
+        Ok(())
     }
 
     /// Opens the kept vault with a user key the OS kept for biometric unlock
@@ -1566,21 +1592,44 @@ impl App {
     /// iOS the Keychain item, and in the Mac app the user key sealed to the
     /// Secure Enclave (its Swift): this account's, by its id on this device.
     pub fn remove_biometric(&self) -> Result<()> {
+        match self.biometric_removal()? {
+            Some(target) => target.connect()?.remove(),
+            None => Ok(()),
+        }
+    }
+
+    /// What signing out left for the desktop agent (`sign_out`), taken
+    /// once, for the bridge to tell it after it lets go of the accounts
+    /// (`agent::remove_all`).
+    pub fn take_agent_removals(&mut self) -> Vec<agent::Target> {
+        std::mem::take(&mut self.agent_removals)
+    }
+
+    /// Tells the desktop agent now what signing out left for it, for
+    /// callers that don't hold the app for anything else (the core's tests).
+    pub fn run_agent_removals(&mut self) {
+        agent::remove_all(self.take_agent_removals());
+    }
+
+    /// Turns it off where the device itself keeps it (a phone, or the Mac
+    /// app's Swift), or says which agent to tell, for the bridge to tell
+    /// without holding the accounts.
+    pub fn biometric_removal(&self) -> Result<Option<agent::Target>> {
         #[cfg(target_os = "android")]
         {
             crate::android::remove_biometric(&self.id);
-            Ok(())
+            Ok(None)
         }
         #[cfg(all(any(target_os = "ios", target_os = "macos"), feature = "ffi"))]
         {
             crate::ffi::remove_biometric(&self.id);
-            Ok(())
+            Ok(None)
         }
         #[cfg(not(any(
             target_os = "android",
             all(any(target_os = "ios", target_os = "macos"), feature = "ffi")
         )))]
-        self.agent()?.remove()
+        self.agent_target().map(Some)
     }
 
     /// Brings the vault up to date from the server and keeps the new sync.
@@ -2150,10 +2199,14 @@ impl App {
 
     /// Forgets the vault and the session on this device, unlocking with
     /// Windows Hello or Touch ID if it was on, and the PIN if one was set
-    /// (`Store::forget_vault`); keeps the server and email.
+    /// (`Store::forget_vault`); keeps the server and email. The desktop
+    /// agent is told to turn it off later (`take_agent_removals`), never
+    /// while the app is held; a phone's own, and the Mac app's, go now.
     pub fn sign_out(&mut self) {
         if self.store.has_sync() {
-            let _ = self.remove_biometric();
+            if let Ok(Some(target)) = self.biometric_removal() {
+                self.agent_removals.push(target);
+            }
         }
         // The agent's tray stops saying this account's items expire.
         if self.told_agent {
@@ -2277,22 +2330,11 @@ impl App {
     /// `confirm_approval_with_key`. False if the person cancelled. A key that
     /// no longer opens the vault turns that unlock off, as unlocking does.
     pub fn confirm_approval_with_biometric(&mut self) -> Result<bool> {
-        self.confirmed = None;
-        self.agent_confirms(Self::confirm_approval_with_key)
-    }
-
-    /// The desktop agent's prompt (Windows Hello's own words), then `with`
-    /// the key it gave. False if the person cancelled; a key that no longer
-    /// opens the vault turns that unlock off.
-    fn agent_confirms(
-        &mut self,
-        with: impl FnOnce(&mut Self, SymmetricKey) -> Result<()>,
-    ) -> Result<bool> {
-        let mut agent = self.agent()?;
+        let mut agent = self.biometric_approval_target()?.connect()?;
         let Some(key) = agent.unlock_to_approve()? else {
             return Ok(false);
         };
-        match with(self, key) {
+        match self.confirm_approval_with_key(key) {
             Err(Error::Refused(why)) => {
                 let _ = agent.remove();
                 Err(Error::Refused(why))
@@ -2301,16 +2343,23 @@ impl App {
         }
     }
 
-    /// Windows Hello through the desktop agent while the vault is open, from
-    /// the reset's own dialog, then `confirm_reset_with_key`: the unlock made
-    /// for a new master password from this device. False if the person
-    /// cancelled.
-    pub fn confirm_reset_with_biometric(&mut self) -> Result<bool> {
-        let confirmed = self.agent_confirms(Self::confirm_reset_with_key)?;
-        if confirmed {
-            self.proven(Unlocked::agent());
-        }
-        Ok(confirmed)
+    /// The key the desktop agent gave after Windows Hello's prompt, started
+    /// from the reset's own dialog while the vault is open (the bridge asks
+    /// the agent without holding the accounts, `pb_reset_confirm_biometric`):
+    /// the unlock made for a new master password from this device, if it's
+    /// the open vault's. It confirms no sign-in's approval.
+    pub fn confirm_reset_with_agent_key(&mut self, key: SymmetricKey) -> Result<()> {
+        self.same_as_open(&key)?;
+        self.proven(Unlocked::agent());
+        Ok(())
+    }
+
+    /// Forgets any earlier confirmation, and says which agent asks for this
+    /// one (`confirm_approval_with_biometric`, which the bridge does in
+    /// parts, without holding the accounts while the agent asks).
+    pub fn biometric_approval_target(&mut self) -> Result<agent::Target> {
+        self.confirmed = None;
+        self.agent_target()
     }
 
     /// Sign-in requests waiting for this account's answer, newest first,
@@ -2625,14 +2674,18 @@ impl App {
                     "that sign-in request changed since it was shown; deny it",
                 ));
             }
+            // The hybrid wrap, purpose 4, for this request and the account's
+            // email (DESIGN.md, "Quantum-safe requests").
             Some(device_approval::wrap_user_key(
                 request.public_key(),
+                &request.id,
+                &vault.email,
                 vault.user_key(),
             )?)
         } else {
             None
         };
-        server.answer_sign_in_request(session, id, wrapped.as_ref())?;
+        server.answer_sign_in_request(session, id, wrapped.as_deref())?;
         if let Some((_, requests)) = &mut self.sign_in_requests {
             requests.retain(|r| r.id != id);
         }

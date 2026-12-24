@@ -1,10 +1,11 @@
 //! Enrolling in account recovery at unlock (DESIGN.md in the meta repo,
-//! "Enrolling at unlock", "Our apps"; src/app/recovery.rs): on the vectors'
-//! sample vault kept on this device, with a stand-in for the server that
-//! serves the organization's public key and takes the enrollment, and the
-//! meta repo's recovery-at-unlock vectors for the organization's key pair
-//! and its fingerprint, the pin. The fingerprint and the wrap themselves are
-//! checked against the vectors in src/recovery.rs.
+//! "Enrolling at unlock", "Our apps", and "Account recovery (piece 2)";
+//! src/app/recovery.rs): on the vectors' sample vault kept on this device,
+//! with a stand-in for the server that serves the organization's public keys
+//! (its RSA key and its quantum-safe key) and takes the enrollment, and the
+//! meta repo's recovery-at-unlock vectors (version 2) for the organization's
+//! quantum-safe key pair and its fingerprint, the pin. The fingerprint and
+//! the wrap themselves are checked against the vectors in src/recovery.rs.
 //!
 //! The core's tests against a real server (tests/server.rs) can't drive
 //! this: their servers send no email, so they don't offer account recovery,
@@ -16,9 +17,8 @@ mod stand_in;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use base64::{engine::general_purpose::STANDARD, Engine};
 use passbundle_core::app::{App, Step};
-use passbundle_core::crypto::{EncString, PrivateKey};
+use passbundle_core::hybrid::{HybridKey, Purpose};
 use passbundle_core::recovery::{Outcome, Tried, NOT_THE_PINNED_KEY, NO_PIN};
 use passbundle_core::secrets::MemorySecretStore;
 use passbundle_core::store::Store;
@@ -41,7 +41,7 @@ const ORG_2: &str = "9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
 const NOWHERE: &str = "http://127.0.0.1:1";
 
 fn vectors() -> Value {
-    serde_json::from_str(include_str!("vectors/recovery-at-unlock-v1.json")).unwrap()
+    serde_json::from_str(include_str!("vectors/recovery-at-unlock-v2.json")).unwrap()
 }
 
 /// The install command's fingerprint of the organization's key: the pin.
@@ -52,6 +52,7 @@ fn pin() -> String {
         .to_owned()
 }
 
+/// The organization's quantum-safe public key, as the server serves it.
 fn organization_public_key() -> String {
     vectors()["organization"]["publicKey"]
         .as_str()
@@ -62,6 +63,12 @@ fn organization_public_key() -> String {
 /// What a hacked server could serve in the organization's place.
 fn other_public_key() -> String {
     vectors()["other"]["publicKey"].as_str().unwrap().to_owned()
+}
+
+/// The pin an install command made before piece 2 carries: of the
+/// organization's RSA key.
+fn old_pin() -> String {
+    vectors()["old"]["fingerprint"].as_str().unwrap().to_owned()
 }
 
 fn user_id() -> String {
@@ -98,7 +105,8 @@ fn due(sync: &mut Value) {
 /// What the stand-in holds and serves.
 struct Held {
     sync: Value,
-    /// Each organization's public key, as the server serves it.
+    /// Each organization's quantum-safe public key, as the server serves it
+    /// beside its RSA key; empty for none.
     keys: HashMap<String, String>,
     /// The enrollment's refusal, in the server's words.
     refuse: Option<&'static str>,
@@ -169,7 +177,13 @@ impl StandIn {
                     match held.keys.get(org) {
                         Some(key) => (
                             200,
-                            json!({ "object": "organizationPublicKey", "publicKey": key }),
+                            json!({
+                                "object": "organizationPublicKey",
+                                // The RSA key, which the pin of an install
+                                // command from before names: never read.
+                                "publicKey": vectors()["old"]["publicKey"],
+                                "keykeeperKemPublicKey": if key.is_empty() { Value::Null } else { key.as_str().into() },
+                            }),
                         ),
                         None => (404, json!({ "message": "Organization not found" })),
                     }
@@ -283,17 +297,31 @@ fn outcomes(tried: &[Tried]) -> Vec<(String, Outcome)> {
         .collect()
 }
 
-/// What the organization's private key opens a wrapped user key to.
-fn opened_by_the_organization(wrapped: &Value) -> Vec<u8> {
-    let private = PrivateKey::from_pkcs8_der(
-        &STANDARD
-            .decode(vectors()["organization"]["privateKey"].as_str().unwrap())
-            .unwrap(),
-    )
-    .unwrap();
-    private
-        .decrypt(&EncString::parse(wrapped.as_str().unwrap()).unwrap())
+/// The organization's quantum-safe key pair, from the vectors' seed (hex).
+fn organization() -> HybridKey {
+    let hex = vectors()["organization"]["seed"]
+        .as_str()
         .unwrap()
+        .to_owned();
+    let seed: Vec<u8> = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+        .collect();
+    HybridKey::from_seed(&seed.try_into().unwrap()).unwrap()
+}
+
+/// What the organization's quantum-safe key opens a wrapped user key to, as
+/// its admins' Recover account opens it: purpose 2, for this organization
+/// and this account.
+fn opened_by_the_organization(wrapped: &Value) -> Vec<u8> {
+    organization()
+        .open_key(
+            wrapped.as_str().unwrap(),
+            Purpose::AccountRecovery,
+            &[ORG, &user_id()],
+        )
+        .unwrap()
+        .to_bytes()
         .to_vec()
 }
 
@@ -311,32 +339,42 @@ fn a_member_whose_organization_enrolls_everyone_is_enrolled_to_the_pinned_key_an
         server.about_the_vault(),
         vec![keys_path(ORG), enrollment_path(ORG), SYNC.to_owned()]
     );
+    // The vectors' requests, for this sample's organization and account.
     let v = vectors();
     let requests = v["enrollment"]["requests"].as_array().unwrap();
     for (asked, vector) in server.about_the_vault().iter().zip(requests) {
+        let path = vector["path"]
+            .as_str()
+            .unwrap()
+            .replace(v["organization"]["id"].as_str().unwrap(), ORG)
+            .replace(v["enrollment"]["userId"].as_str().unwrap(), &user_id());
         assert_eq!(
             asked,
-            &format!(
-                "{} {}",
-                vector["method"].as_str().unwrap(),
-                vector["path"].as_str().unwrap()
-            )
+            &format!("{} {path}", vector["method"].as_str().unwrap())
         );
     }
 
     // Only the wrapped user key, never the master password's hash: the
-    // server's no-password path. The organization's private key opens it
-    // to the user key, so it went to the pinned key.
+    // server's no-password path. A quantum-safe wrap the organization's key
+    // opens to the user key, for this organization and account, so it went
+    // to the pinned key; never RSA.
     let sent = server.enrollments();
     assert_eq!(sent.len(), 1);
     let body = sent[0].as_object().unwrap();
     assert_eq!(body.keys().collect::<Vec<_>>(), vec!["resetPasswordKey"]);
     let wrapped = &sent[0]["resetPasswordKey"];
-    assert!(wrapped.as_str().unwrap().starts_with("4."));
+    assert!(wrapped.as_str().unwrap().starts_with("pq1."));
     assert_eq!(
         opened_by_the_organization(wrapped),
         user_key().to_bytes().to_vec()
     );
+    assert!(organization()
+        .open_key(
+            wrapped.as_str().unwrap(),
+            Purpose::AccountRecovery,
+            &[ORG_2, &user_id()],
+        )
+        .is_err());
 
     // Once per unlock: nothing more now.
     server.forget();
@@ -455,6 +493,22 @@ fn a_pin_that_isnt_the_organizations_key_sends_nothing_but_the_question() {
     // Asked for the key, and nothing else: no enrollment, no sync.
     assert_eq!(server.about_the_vault(), vec![keys_path(ORG)]);
     assert!(server.enrollments().is_empty());
+}
+
+#[test]
+fn an_install_command_from_before_pins_the_rsa_key_and_sends_nothing_but_the_question() {
+    // With the organization's quantum-safe key served, and with only its RSA
+    // key, which the old pin names.
+    for served in [organization_public_key(), String::new()] {
+        let (_sample, server, mut app) = unlocked_with(due, &[(ORG, served)], None);
+        let tried = app.recovery_at_unlock(Some(&old_pin()));
+        assert_eq!(
+            outcomes(&tried),
+            vec![(ORG.to_owned(), Outcome::NotThePinnedKey)]
+        );
+        assert_eq!(server.about_the_vault(), vec![keys_path(ORG)]);
+        assert!(server.enrollments().is_empty());
+    }
 }
 
 #[test]

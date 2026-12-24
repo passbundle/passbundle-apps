@@ -239,10 +239,10 @@ mod tests {
     /// What the stand-in was asked: method, path, Authorization, body.
     type Heard = Arc<Mutex<Vec<(String, String, String, String)>>>;
 
-    /// The request's public key upstream's clients make (the vectors').
+    /// A request's public key, a hybrid one (the vectors').
     fn request_key() -> String {
         let v: Value =
-            serde_json::from_str(include_str!("../tests/vectors/device-approval-v1.json")).unwrap();
+            serde_json::from_str(include_str!("../tests/vectors/device-approval-v2.json")).unwrap();
         v["request"]["publicKey"].as_str().unwrap().to_owned()
     }
 

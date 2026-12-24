@@ -1,9 +1,9 @@
 //! What the agent says to the browser extension: upstream's native-messaging
 //! protocol for biometric unlock (as upstream's desktop app speaks it in
 //! `apps/desktop/src/services/biometric-message-handler.service.ts`), plus our
-//! two enrollment commands. Pure logic: the OS prompts and key storage are
-//! behind [`Biometrics`], so every rule here is tested without them. See
-//! DESIGN.md, "Biometric unlock".
+//! hybrid setup and enrollment commands. The OS prompts and key storage
+//! are behind [`Biometrics`], so every rule here is tested without them.
+//! See DESIGN.md, "Biometric unlock".
 
 use std::{
     collections::HashMap,
@@ -50,6 +50,16 @@ pub enum BiometricsStatus {
 fn forget_key(message: &mut Value) {
     if let Some(Value::String(key)) = message.get_mut("userKeyB64") {
         key.zeroize();
+    }
+}
+
+/// A message the extension sent, its user key wiped however the agent is
+/// done with it, early returns included.
+struct Wiped(Value);
+
+impl Drop for Wiped {
+    fn drop(&mut self) {
+        forget_key(&mut self.0);
     }
 }
 
@@ -121,8 +131,8 @@ pub struct Connection<'a> {
     biometrics: &'a dyn Biometrics,
     gate: &'a PromptGate,
     context: Context,
-    /// Session keys by the extension's `appId`.
-    sessions: HashMap<String, SessionKey>,
+    /// The setup user and key for each appId.
+    sessions: HashMap<String, (String, SessionKey)>,
     now_ms: Box<dyn Fn() -> i64 + Send + 'a>,
     /// What the tray says about items expiring, which the app tells it.
     reminders: Option<&'a Reminders>,
@@ -171,11 +181,16 @@ impl<'a> Connection<'a> {
             return None;
         }
         let message = outer.get("message")?;
-        if message.get("command").and_then(Value::as_str) == Some("setupEncryption") {
-            return self.setup_encryption(app_id, message);
+        match message.get("command").and_then(Value::as_str) {
+            Some("setupEncryption") => return self.setup_encryption(app_id, message),
+            // Signed out, the extension has no account to set up a channel
+            // for, and asks for the computer's status in the clear: the one
+            // thing answered that way.
+            Some("getBiometricsStatus") => return self.status_in_the_clear(app_id, message),
+            _ => {}
         }
         let encrypted = message.get("encryptedString")?.as_str()?;
-        let Some(session) = self.sessions.get(&app_id) else {
+        let Some((setup_user, session)) = self.sessions.get(&app_id) else {
             return Some(invalidate(&app_id));
         };
         // Messages can carry the user key: every copy here is overwritten
@@ -184,26 +199,24 @@ impl<'a> Connection<'a> {
             self.sessions.remove(&app_id);
             return Some(invalidate(&app_id));
         };
-        let mut inner: Value = serde_json::from_str(&plaintext).ok()?;
-        if !self.fresh(&inner) {
+        let inner = Wiped(serde_json::from_str(&plaintext).ok()?);
+        if !self.fresh(&inner.0) {
             return None;
         }
-        let message_id = inner.get("messageId")?.as_i64()?;
-        let command = inner.get("command")?.as_str()?.to_owned();
-        let user_id = inner
-            .get("userId")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        let reply = self.command(&command, &user_id, &inner);
-        forget_key(&mut inner);
+        let message_id = inner.0.get("messageId")?.as_i64()?;
+        let command = inner.0.get("command")?.as_str()?.to_owned();
+        if inner.0["userId"].as_str() != Some(setup_user.as_str()) {
+            self.sessions.remove(&app_id);
+            return Some(invalidate(&app_id));
+        }
+        let reply = self.command(&command, setup_user, &inner.0);
+        drop(inner);
         let mut reply = reply?;
         reply.insert("command".into(), json!(command));
         reply.insert("messageId".into(), json!(message_id));
         // Stamped as it's sent: a prompt can take most of the extension's
         // 60 seconds, and it drops replies more than 10 seconds old.
         reply.insert("timestamp".into(), json!((self.now_ms)()));
-        let session = self.sessions.get(&app_id)?;
         let mut reply = Value::Object(reply);
         let plain = Zeroizing::new(reply.to_string());
         forget_key(&mut reply);
@@ -225,13 +238,26 @@ impl<'a> Connection<'a> {
             .is_some_and(|t| (self.now_ms)().abs_diff(t) <= MESSAGE_VALID_MS)
     }
 
+    /// Answers a setup with the session key wrapped to the caller's key, or
+    /// says it's refused (a stale clock, no user id, a key that isn't a
+    /// hybrid one: an RSA key from an older caller, say), so the caller
+    /// stops waiting. The answer names the setup's `messageId`.
     fn setup_encryption(&mut self, app_id: String, message: &Value) -> Option<String> {
-        if !self.fresh(message) {
-            return None;
-        }
-        let public_key = STANDARD.decode(message.get("publicKey")?.as_str()?).ok()?;
-        let session = SessionKey::generate();
-        let shared_secret = session.wrap_for(&public_key).ok()?;
+        let message_id = message
+            .get("messageId")
+            .and_then(Value::as_i64)
+            .unwrap_or(-1);
+        let Some((user_id, session, shared_secret)) = self.new_session(message) else {
+            return Some(
+                json!({
+                    "appId": app_id,
+                    "command": "setupEncryption",
+                    "messageId": message_id,
+                    "refused": true,
+                })
+                .to_string(),
+            );
+        };
         // Any user may set up a channel: enrolling needs one, and nothing is
         // returned without a prompt. (Upstream answers `wrongUserId` for an
         // account its desktop app doesn't have; the agent has none.)
@@ -240,13 +266,52 @@ impl<'a> Connection<'a> {
             // start over.
             self.sessions.clear();
         }
-        self.sessions.insert(app_id.clone(), session);
+        self.sessions.insert(app_id.clone(), (user_id, session));
         Some(
             json!({
                 "appId": app_id,
                 "command": "setupEncryption",
-                "messageId": -1,
-                "sharedSecret": STANDARD.encode(shared_secret),
+                "messageId": message_id,
+                "sharedSecret": shared_secret,
+            })
+            .to_string(),
+        )
+    }
+
+    /// A new session for a setup the agent takes: its user, its key, and the
+    /// key wrapped for the caller.
+    fn new_session(&self, message: &Value) -> Option<(String, SessionKey, String)> {
+        if !self.fresh(message) {
+            return None;
+        }
+        let user_id = message
+            .get("userId")?
+            .as_str()
+            .filter(|id| !id.is_empty())?;
+        let public_key = STANDARD.decode(message.get("publicKey")?.as_str()?).ok()?;
+        let session = SessionKey::generate();
+        let shared_secret = session.wrap_for(&public_key, user_id).ok()?;
+        Some((user_id.to_owned(), session, shared_secret))
+    }
+
+    /// The computer's biometrics status, in the clear: what a signed-out
+    /// extension asks (`getBiometricsStatus`), which says nothing about any
+    /// account and returns no key.
+    fn status_in_the_clear(&self, app_id: String, message: &Value) -> Option<String> {
+        if !self.fresh(message) {
+            return None;
+        }
+        let message_id = message.get("messageId")?.as_i64()?;
+        Some(
+            json!({
+                "appId": app_id,
+                "messageId": message_id,
+                "message": {
+                    "command": "getBiometricsStatus",
+                    "messageId": message_id,
+                    "response": self.biometrics.status() as i32,
+                    "timestamp": (self.now_ms)(),
+                },
             })
             .to_string(),
         )
@@ -409,10 +474,7 @@ fn enc_string_object(enc_string: &str) -> Value {
 mod tests {
     use std::sync::Mutex as StdMutex;
 
-    use rsa::{
-        pkcs8::{DecodePrivateKey, EncodePublicKey},
-        Oaep, RsaPrivateKey,
-    };
+    use crate::hybrid::{HybridKey, Purpose};
 
     use super::*;
 
@@ -485,36 +547,24 @@ mod tests {
 
     /// The extension's side, as nativeMessaging.background.ts does it.
     struct Extension {
-        private_key: RsaPrivateKey,
+        private_key: HybridKey,
         session: Option<SessionKey>,
     }
 
     impl Extension {
         fn new() -> Self {
-            // The fixed test key from the vectors: generating one per test is slow.
-            let vectors: Value =
-                serde_json::from_str(include_str!("../tests/vectors/native-messaging.json"))
-                    .unwrap();
-            let der = STANDARD
-                .decode(vectors["rsa"]["privateKeyPkcs8"].as_str().unwrap())
-                .unwrap();
             Self {
-                private_key: RsaPrivateKey::from_pkcs8_der(&der).unwrap(),
+                private_key: HybridKey::generate(),
                 session: None,
             }
         }
 
         fn setup(&mut self, connection: &mut Connection, timestamp: i64) -> Option<Value> {
-            let public_key = self
-                .private_key
-                .to_public_key()
-                .to_public_key_der()
-                .unwrap();
             let frame = json!({
                 "appId": "app-1",
                 "message": {
                     "command": "setupEncryption",
-                    "publicKey": STANDARD.encode(public_key.as_bytes()),
+                    "publicKey": self.private_key.public_key_base64(),
                     "userId": USER,
                     "messageId": 0,
                     "timestamp": timestamp,
@@ -524,14 +574,17 @@ mod tests {
                 serde_json::from_str(&connection.handle(&frame.to_string())?).unwrap();
             assert_eq!(reply["command"], "setupEncryption");
             assert_eq!(reply["appId"], "app-1");
-            let wrapped = STANDARD
-                .decode(reply["sharedSecret"].as_str().unwrap())
-                .unwrap();
+            assert_eq!(reply["messageId"], 0);
+            if reply["refused"] == true {
+                assert!(reply.get("sharedSecret").is_none());
+                return None;
+            }
+            let wrapped = reply["sharedSecret"].as_str().unwrap();
             let key = self
                 .private_key
-                .decrypt(Oaep::new::<sha1::Sha1>(), &wrapped)
+                .open(wrapped, Purpose::AgentSession, &[USER])
                 .unwrap();
-            self.session = Some(SessionKey::from_test_bytes(&key));
+            self.session = Some(SessionKey::from_test_bytes(&key[..]));
             Some(reply)
         }
 
@@ -568,6 +621,149 @@ mod tests {
 
     fn user_key() -> Vec<u8> {
         (0u8..64).collect()
+    }
+
+    #[test]
+    fn refuses_rsa_or_a_missing_user_without_installing_a_session() {
+        let fake = Fake::new(&[]);
+        let gate = PromptGate::default();
+        let mut connection = Connection::new(&fake, &gate, context()).with_clock(|| NOW);
+        let old: Value =
+            serde_json::from_str(include_str!("../tests/vectors/native-messaging.json")).unwrap();
+        let v: Value =
+            serde_json::from_str(include_str!("../tests/vectors/native-messaging-v2.json"))
+                .unwrap();
+        let mut rsa = v["setup"].clone();
+        rsa["publicKey"] = json!(old["rsa"]["publicKeySpki"].as_str().unwrap());
+        let mut missing = v["setup"].clone();
+        missing.as_object_mut().unwrap().remove("userId");
+        let mut empty = v["setup"].clone();
+        empty["userId"] = json!("");
+        // A computer whose clock jumped more than 10 seconds between the
+        // caller's stamp and the agent's reading (waking from sleep, say).
+        let mut jumped = v["setup"].clone();
+        jumped["timestamp"] = json!(NOW - 10_001);
+        for setup in [rsa, missing, empty, jumped] {
+            let frame = json!({ "appId": "app-1", "message": setup });
+            // Turned down in so many words, so the caller stops waiting.
+            let reply: Value =
+                serde_json::from_str(&connection.handle(&frame.to_string()).unwrap()).unwrap();
+            assert_eq!(
+                reply,
+                json!({
+                    "appId": "app-1",
+                    "command": "setupEncryption",
+                    "messageId": 0,
+                    "refused": true,
+                })
+            );
+            assert!(connection.sessions.is_empty());
+        }
+        // The same frame with the vector's hybrid key and user succeeds.
+        let frame = json!({ "appId": "app-1", "message": v["setup"] });
+        let reply: Value =
+            serde_json::from_str(&connection.handle(&frame.to_string()).unwrap()).unwrap();
+        let seed = STANDARD.decode(v["seed"].as_str().unwrap()).unwrap();
+        let caller = HybridKey::from_seed(&seed.try_into().unwrap()).unwrap();
+        let opened = caller
+            .open(
+                reply["sharedSecret"].as_str().unwrap(),
+                Purpose::AgentSession,
+                &[USER],
+            )
+            .unwrap();
+        let probe = SessionKey::from_test_bytes(&opened[..]).encrypt("test");
+        assert_eq!(
+            connection.sessions["app-1"].1.decrypt(&probe).unwrap(),
+            "test"
+        );
+        // The answer names the setup it answers.
+        assert_eq!(reply["messageId"], v["setup"]["messageId"]);
+        // A setup that's turned down names the setup, and changes nothing.
+        let mut rsa = v["setup"].clone();
+        rsa["publicKey"] = json!(old["rsa"]["publicKeySpki"].as_str().unwrap());
+        rsa["messageId"] = json!(7);
+        let frame = json!({ "appId": "app-1", "message": rsa });
+        let reply: Value =
+            serde_json::from_str(&connection.handle(&frame.to_string()).unwrap()).unwrap();
+        assert_eq!(reply["refused"], true);
+        assert_eq!(reply["messageId"], 7);
+        assert_eq!(
+            connection.sessions["app-1"].1.decrypt(&probe).unwrap(),
+            "test"
+        );
+    }
+
+    #[test]
+    fn a_signed_out_extension_gets_the_computers_status_in_the_clear_and_nothing_else() {
+        let mut fake = Fake::new(&[]);
+        fake.status = BiometricsStatus::HardwareUnavailable;
+        let gate = PromptGate::default();
+        let mut connection = Connection::new(&fake, &gate, context()).with_clock(|| NOW);
+        let frame = |message: Value| json!({ "appId": "app-1", "message": message }).to_string();
+        let reply: Value = serde_json::from_str(
+            &connection
+                .handle(&frame(json!({
+                    "command": "getBiometricsStatus", "messageId": 3, "timestamp": NOW,
+                })))
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            reply,
+            json!({
+                "appId": "app-1",
+                "messageId": 3,
+                "message": {
+                    "command": "getBiometricsStatus",
+                    "messageId": 3,
+                    "response": BiometricsStatus::HardwareUnavailable as i32,
+                    "timestamp": NOW,
+                },
+            })
+        );
+        // Stale, or any other command in the clear: no answer, no prompt.
+        assert!(connection
+            .handle(&frame(json!({
+                "command": "getBiometricsStatus", "messageId": 4, "timestamp": NOW - 10_001,
+            })))
+            .is_none());
+        for command in [
+            "getBiometricsStatusForUser",
+            "unlockWithBiometricsForUser",
+            "authenticateWithBiometrics",
+            "keykeeper.biometric.enroll",
+            "keykeeper.biometric.remove",
+        ] {
+            let message = json!({
+                "command": command, "messageId": 5, "userId": USER, "timestamp": NOW,
+                "forUserId": USER, "userKeyB64": STANDARD.encode(user_key()),
+            });
+            assert!(connection.handle(&frame(message)).is_none(), "{command}");
+        }
+        assert!(fake.reasons.lock().unwrap().is_empty());
+        assert!(connection.sessions.is_empty());
+    }
+
+    #[test]
+    fn a_command_for_another_user_ends_the_session() {
+        let fake = Fake::new(&[]);
+        let gate = PromptGate::default();
+        let mut connection = Connection::new(&fake, &gate, context()).with_clock(|| NOW);
+        let mut extension = Extension::new();
+        extension.setup(&mut connection, NOW).unwrap();
+        let message = json!({
+            "command": "authenticateWithBiometrics", "messageId": 1,
+            "userId": "other", "timestamp": NOW,
+        });
+        let encrypted = extension.session.unwrap().encrypt(&message.to_string());
+        let frame = json!({"appId": "app-1", "message": enc_string_object(&encrypted)});
+        assert_eq!(
+            connection.handle(&frame.to_string()),
+            Some(invalidate("app-1"))
+        );
+        assert!(connection.sessions.is_empty());
+        assert!(fake.reasons.lock().unwrap().is_empty());
     }
 
     #[test]
@@ -878,7 +1074,7 @@ mod tests {
         let gate = PromptGate::default();
         let mut connection = Connection::new(&fake, &gate, context()).with_clock(|| NOW);
         let mut extension = Extension::new();
-        // A key exchange from more than 10 seconds ago is ignored.
+        // A key exchange from more than 10 seconds ago is refused.
         assert!(extension.setup(&mut connection, NOW - 10_001).is_none());
         extension.setup(&mut connection, NOW - 10_000).unwrap();
         let old = json!({ "command": "getBiometricsStatus", "timestamp": NOW - 10_001 });
@@ -930,21 +1126,20 @@ mod tests {
         let fake = Fake::new(&[]);
         let gate = PromptGate::default();
         let mut connection = Connection::new(&fake, &gate, context()).with_clock(|| NOW);
-        let public_key = Extension::new()
-            .private_key
-            .to_public_key()
-            .to_public_key_der()
-            .unwrap();
+        let public_key = Extension::new().private_key.public_key_base64();
         let mut set_up = |app_id: &str| {
             let frame = json!({
                 "appId": app_id,
                 "message": {
                     "command": "setupEncryption",
-                    "publicKey": STANDARD.encode(public_key.as_bytes()),
+                    "publicKey": public_key,
+                    "userId": USER,
                     "timestamp": NOW,
                 },
             });
-            let answered = connection.handle(&frame.to_string()).is_some();
+            let answered = connection
+                .handle(&frame.to_string())
+                .is_some_and(|reply| reply.contains("sharedSecret"));
             (answered, connection.sessions.len())
         };
         for n in 1..=100 {
