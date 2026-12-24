@@ -294,8 +294,9 @@ mod windows {
     use windows_sys::Win32::{
         Foundation::{
             CloseHandle, DuplicateHandle, GetLastError, LocalFree, DUPLICATE_SAME_ACCESS,
-            ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED,
-            GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT,
+            ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_BUSY,
+            ERROR_PIPE_CONNECTED, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
+            WAIT_TIMEOUT,
         },
         Security::{
             Authorization::{
@@ -395,16 +396,24 @@ mod windows {
         /// and returns the connected one.
         pub fn accept(&self) -> io::Result<ServerStream> {
             let mut next = self.next.lock().unwrap();
-            let handle = *next;
-            let connected = unsafe { ConnectNamedPipe(handle, ptr::null_mut()) } != 0
-                || unsafe { GetLastError() } == ERROR_PIPE_CONNECTED;
-            let error = (!connected).then(io::Error::last_os_error);
-            *next = create_instance(&self.name, &self.security, false)?;
-            if let Some(error) = error {
+            loop {
+                let handle = *next;
+                let connected = unsafe { ConnectNamedPipe(handle, ptr::null_mut()) } != 0
+                    || unsafe { GetLastError() } == ERROR_PIPE_CONNECTED;
+                let error = (!connected).then(io::Error::last_os_error);
+                *next = create_instance(&self.name, &self.security, false)?;
+                let Some(error) = error else {
+                    return Ok(unsafe { File::from_raw_handle(handle as _) });
+                };
                 unsafe { CloseHandle(handle) };
-                return Err(error);
+                // A client opened this instance and closed it again before
+                // the agent waited on it, as a check that the agent is
+                // running does (the app's as it opens, and tests'). There's
+                // nobody to serve, and the listener is fine: wait on the next.
+                if error.raw_os_error() != Some(ERROR_NO_DATA as i32) {
+                    return Err(error);
+                }
             }
-            Ok(unsafe { File::from_raw_handle(handle as _) })
         }
     }
 
@@ -878,6 +887,37 @@ mod tests {
             let mut stream = listener.accept().unwrap();
             let frame = read_frame(&mut stream).unwrap().unwrap();
             write_frame(&mut stream, &[b"echo: ".as_slice(), &frame].concat()).unwrap();
+        });
+        let mut client = connect(&address).unwrap();
+        write_frame(&mut client, b"hello").unwrap();
+        assert_eq!(read_frame(&mut client).unwrap().unwrap(), b"echo: hello");
+        server.join().unwrap();
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    /// A program that connects and leaves before the agent waits for it, as
+    /// a check that the agent is running does, doesn't stop the agent
+    /// listening: the next one is served. On Windows the agent was told "the
+    /// pipe is being closed" for it, and stopped listening for everyone.
+    #[test]
+    fn one_that_leaves_before_the_agent_waits_for_it_doesnt_stop_it_listening() {
+        let base = if cfg!(unix) {
+            PathBuf::from("/tmp")
+        } else {
+            std::env::temp_dir()
+        };
+        let home = base.join(format!("pb-ipc-left-{}", std::process::id()));
+        let address = address_for(home.as_os_str(), "PassBundle", "passbundle.com");
+        let listener = Listener::bind(&address).unwrap();
+        // Gone before anything accepts.
+        drop(connect(&address).unwrap());
+        let server = std::thread::spawn(move || loop {
+            let mut stream = listener.accept().unwrap();
+            // Nothing to read from one that left.
+            if let Some(frame) = read_frame(&mut stream).unwrap() {
+                write_frame(&mut stream, &[b"echo: ".as_slice(), &frame].concat()).unwrap();
+                return;
+            }
         });
         let mut client = connect(&address).unwrap();
         write_frame(&mut client, b"hello").unwrap();

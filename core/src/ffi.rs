@@ -1104,7 +1104,7 @@ pub unsafe extern "C" fn pb_biometric_status(account: *const c_char) -> *mut c_c
             })
         },
         |target| {
-            let said = target.and_then(|target| target.connect()?.status());
+            let said = target.and_then(|target| target.connect_once_started()?.status());
             json!({ "status": biometric_status_here(said), "method": method() })
         },
     )
@@ -1173,7 +1173,7 @@ pub unsafe extern "C" fn pb_biometric_enroll(account: *const c_char) -> *mut c_c
                 .map_err(failed)
         },
         |((target, key, email), local)| match target
-            .connect()
+            .connect_once_started()
             .and_then(|mut agent| agent.enroll(&key, &email))
         {
             Ok(on) => json!({ "ok": true, "on": on }),
@@ -1212,7 +1212,7 @@ pub unsafe extern "C" fn pb_biometric_unlock(account: *const c_char) -> *mut c_c
                     failed(e)
                 }
             };
-            let mut agent = match target.connect() {
+            let mut agent = match target.connect_once_started() {
                 Ok(agent) => agent,
                 Err(e) => return fail(e),
             };
@@ -1270,7 +1270,11 @@ pub unsafe extern "C" fn pb_biometric_remove(account: *const c_char) -> *mut c_c
             removal.map_err(failed)
         },
         |removal| match removal {
-            Some(target) => done(target.connect().and_then(|mut agent| agent.remove())),
+            Some(target) => done(
+                target
+                    .connect_once_started()
+                    .and_then(|mut agent| agent.remove()),
+            ),
             None => done(Ok(())),
         },
     )
@@ -5538,7 +5542,7 @@ pub unsafe extern "C" fn pb_confirm_approval_with_biometric(account: *const c_ch
             target.map_err(failed)
         },
         |target| {
-            let mut agent = match target.connect() {
+            let mut agent = match target.connect_once_started() {
                 Ok(agent) => agent,
                 Err(e) => return failed(e),
             };
