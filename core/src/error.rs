@@ -235,6 +235,9 @@ pub enum Error {
     /// invited, at their first single sign-on): the web vault sets one first
     /// (its address). Nothing was kept.
     SsoNoMasterPassword { web_vault: String },
+    /// A new master password the rules refuse (password_rules.rs), and the
+    /// first reason, which the screens say under its field. Nothing was sent.
+    MasterPassword(crate::password_rules::Refusal),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -490,6 +493,7 @@ impl fmt::Display for Error {
                 f,
                 "Your account doesn't have a master password yet. Use single sign-on once in the web vault at {web_vault}, which asks you to set one, then sign in here."
             ),
+            Error::MasterPassword(why) => write!(f, "{why}"),
         }
     }
 }

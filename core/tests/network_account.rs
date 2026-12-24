@@ -159,9 +159,8 @@ fn signed_in(server: &Server, password: &str) -> Session {
 fn call_everything(server: &Server, session: &mut Session, password: &str) {
     let some = || "thing-1".to_owned();
     server.check().unwrap();
-    let account = NewAccount::make("new@example.test", None, password, None).unwrap();
+    let account = NewAccount::make("new@example.test", None, password).unwrap();
     server.register(&account).unwrap();
-    let _ = server.password_hint(EMAIL);
     let _ = server.sso_identifier_for(EMAIL);
     let _ = server.sso_prevalidate("acme");
     let _ = server.known_device(EMAIL);
@@ -474,7 +473,7 @@ fn no_request_an_account_makes_follows_a_redirect() {
 
     let prelogin: Prelogin =
         serde_json::from_value(v["account"]["pbkdf2"]["prelogin"].clone()).unwrap();
-    let account = NewAccount::make("new@example.test", None, password, None).unwrap();
+    let account = NewAccount::make("new@example.test", None, password).unwrap();
     let some = || "thing-1".to_owned();
     let token = session.access_token.clone();
     redirected(
@@ -488,7 +487,6 @@ fn no_request_an_account_makes_follows_a_redirect() {
             .raw_post("/identity/accounts/register/finish", json!({}))
             .map(|_| ()),
     );
-    redirected("hint", server.password_hint(EMAIL).map(|_| ()));
     redirected("sso", server.sso_identifier_for(EMAIL).map(|_| ()));
     redirected("prevalidate", server.sso_prevalidate("acme"));
     redirected("known device", server.known_device(EMAIL).map(|_| ()));

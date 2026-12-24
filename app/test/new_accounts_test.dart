@@ -190,6 +190,8 @@ void main() {
       find.widgetWithText(TextField, 'Master password again'),
       'correct horse battery',
     );
+    // The form, with its guide, is taller than the window: scrolled to.
+    await tester.ensureVisible(find.text('Create account'));
     await tester.tap(find.text('Create account'));
     await tester.pump();
   }

@@ -21,6 +21,7 @@ import 'package:flutter/material.dart';
 import 'accounts.dart';
 import 'core.dart';
 import 'device_sign_in.dart';
+import 'master_password.dart';
 import 'new_device.dart';
 import 'secret_copy.dart';
 import 'sso.dart';
@@ -206,11 +207,8 @@ class _SignInScreenState extends State<SignInScreen> {
   /// none: back to signing in, which says so. Inside setState.
   void leaveFormIfClosed() {
     if (!creating || !closedHere) return;
-    creating = false;
-    error = null;
+    leaveCreating();
     refused = null;
-    password.clear();
-    confirm.clear();
   }
 
   /// PassBundle's server or the person's own: the other one.
@@ -260,11 +258,9 @@ class _SignInScreenState extends State<SignInScreen> {
   bool working = false;
   bool hidden = true;
 
-  /// What's wrong with the email, under it: asking for a hint without one.
+  /// What's wrong with the email, under it: single sign-on or signing in
+  /// with a device asked for without one.
   String? emailError;
-
-  /// Asking the server for the hint: its link spins meanwhile.
-  bool gettingHint = false;
 
   /// How strong the new master password is, as it's typed (making an
   /// account): the core's `score` and `word`, or null with nothing typed.
@@ -279,57 +275,14 @@ class _SignInScreenState extends State<SignInScreen> {
     });
   }
 
-  /// "Get your master password hint", before signing in, as the web vault
-  /// has it: for the email typed, on the server shown. The server emails it,
-  /// or shows it where it's set to, as the lock screen's does.
-  Future<void> getHint() async {
-    final address = email.text.trim();
-    if (address.isEmpty) {
-      setState(() => emailError = 'Type your email first, then ask for your hint.');
-      return;
-    }
-    setState(() {
-      gettingHint = true;
-      emailError = null;
-      serverError = null;
-    });
-    final answer = await whileBusy(() => Core.passwordHintAt(signInTo, address));
-    if (!mounted) return;
-    setState(() => gettingHint = false);
-    if (aboutTheServer(answer)) return;
-    final hint = answer.body['hint'] as String?;
-    await showDialog<void>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(
-          answer.ok ? 'Master password hint' : 'Couldn\'t get your hint',
-        ),
-        content: Text(
-          !answer.ok
-              ? answer.error ?? 'Try again in a moment.'
-              : hint != null
-              ? 'Your hint: $hint'
-              : 'If $address has an account with a hint, its server emailed the hint there.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('OK'),
-          ),
-        ],
-      ),
-    );
-  }
-
   /// Making an account instead (docs/core.md, "Making an account").
   late bool creating = widget.creating;
   final name = TextEditingController();
   final confirm = TextEditingController();
-  final hint = TextEditingController();
 
   /// What's wrong in the form for making an account, each said under its
   /// own field: `email` (with what the server said about the account),
-  /// `password`, `confirm` (the master password again), and `hint`.
+  /// `password`, and `confirm` (the master password again).
   Map<String, String> formErrors = const {};
 
   /// The second step, once the server asks for one: what it offers (two_step.dart).
@@ -481,24 +434,63 @@ class _SignInScreenState extends State<SignInScreen> {
     }
   }
 
+  /// "Suggest one" (master_password.dart): six random words the rules take
+  /// for this email and name, in both fields, shown so they can be written
+  /// down. Never in the field before it's asked for.
+  /// When the core can't find one the rules take for this email (an email
+  /// that rules out nearly every word), it says so under the master
+  /// password, and nothing changes.
+  void suggestPassword() {
+    final suggested = Core().masterPasswordSuggestion(
+      email.text.trim(),
+      name.text.trim(),
+    );
+    if (suggested.password case final words?) {
+      password.text = words;
+      confirm.text = words;
+      setState(() {
+        hidden = false;
+        formErrors = const {};
+      });
+      judge();
+    } else {
+      setState(() => formErrors = {'password': suggested.error ?? ''});
+    }
+  }
+
+  /// Back to signing in from making an account: the new master password's
+  /// fields emptied, and the sign-in's master password hidden again, as a
+  /// suggestion shown here left it. Inside setState.
+  void leaveCreating() {
+    creating = false;
+    error = null;
+    formErrors = const {};
+    password.clear();
+    confirm.clear();
+    strength = null;
+    hidden = true;
+  }
+
   /// Makes the account, then signs in to it, as signing in does. The
-  /// passwords are checked here first, then go to the core, and the fields
-  /// don't keep them.
+  /// passwords are checked here first, by the master password rules in the
+  /// core (core/src/password_rules.rs), then go to the core, which also asks
+  /// whether the master password is in a list of leaked passwords, and the
+  /// fields don't keep them.
   Future<void> createAccount() async {
     if (working) return;
     final typed = password.text;
     final again = confirm.text;
-    final hinted = hint.text.trim().toLowerCase();
+    final problem = Core().masterPasswordProblem(
+      email.text.trim(),
+      name.text.trim(),
+      typed,
+    );
     final wrong = {
       if (email.text.trim().isEmpty) 'email': 'Enter your email address.',
-      if (typed.characters.length < 12)
-        'password': 'Use at least 12 characters.'
+      if (problem != null)
+        'password': problem
       else if (typed != again)
         'confirm': 'The two master passwords don\'t match.',
-      if (typed.trim().isNotEmpty &&
-          hinted.isNotEmpty &&
-          hinted.contains(typed.trim().toLowerCase()))
-        'hint': 'The hint can\'t give away your master password.',
     };
     if (wrong.isNotEmpty) {
       setState(() {
@@ -522,7 +514,6 @@ class _SignInScreenState extends State<SignInScreen> {
         email.text.trim(),
         name.text.trim(),
         typed,
-        hint.text.trim(),
       ),
     );
     if (!mounted || aboutTheServer(answer)) return;
@@ -537,10 +528,19 @@ class _SignInScreenState extends State<SignInScreen> {
       });
       return;
     }
+    if (!answer.ok && answer.body['field'] == 'password') {
+      // The master password, refused before the account was sent: in a
+      // list of leaked passwords.
+      setState(() {
+        working = false;
+        formErrors = {'password': answer.error ?? ''};
+      });
+      return;
+    }
     if (answer.body['accountMade'] == true) {
       // The account is there: signing in is what's left, with the same email.
       setState(() {
-        creating = false;
+        leaveCreating();
         working = false;
         error = answer.error;
       });
@@ -607,13 +607,7 @@ class _SignInScreenState extends State<SignInScreen> {
           error = null;
         });
       } else if (creating) {
-        setState(() {
-          creating = false;
-          error = null;
-          formErrors = const {};
-          password.clear();
-          confirm.clear();
-        });
+        setState(leaveCreating);
       } else {
         widget.onCancel?.call();
       }
@@ -755,7 +749,7 @@ class _SignInScreenState extends State<SignInScreen> {
         // the person is signed in.
         TextButton.icon(
           key: const ValueKey('sign-in-with-device'),
-          onPressed: working || gettingHint ? null : signInWithDevice,
+          onPressed: working ? null : signInWithDevice,
           icon: startingDevice
               ? const SizedBox.square(
                   dimension: 18,
@@ -772,19 +766,6 @@ class _SignInScreenState extends State<SignInScreen> {
           key: const ValueKey('use-sso'),
           onPressed: working ? null : useSso,
           child: const Text('Use single sign-on'),
-        ),
-        TextButton(
-          key: const ValueKey('sign-in-hint'),
-          onPressed: working || gettingHint ? null : getHint,
-          child: gettingHint
-              ? const SizedBox.square(
-                  dimension: 18,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    semanticsLabel: 'Getting your master password hint',
-                  ),
-                )
-              : const Text('Get your master password hint'),
         ),
         const SizedBox(height: 8),
         if (closedHere)
@@ -873,8 +854,10 @@ class _SignInScreenState extends State<SignInScreen> {
   );
 
   /// Making an account: the email (any address the server takes), a name,
-  /// the master password twice, and a hint, on the same server choice as
-  /// signing in.
+  /// and the master password twice, with the guide above the fields and
+  /// Suggest one under the master password's (master_password.dart), on the
+  /// same server choice as signing in. No hint: DESIGN.md, "No master password
+  /// hint (D64)".
   Widget _createAccount(BuildContext context) => Centered(
     children: [
       heading(
@@ -884,6 +867,13 @@ class _SignInScreenState extends State<SignInScreen> {
             ? null
             : 'Your organization\'s server: ${Uri.tryParse(managed!)?.host ?? managed}',
       ),
+      const SizedBox(height: 12),
+      Text(
+        masterPasswordGuide,
+        key: const ValueKey('master-password-guide'),
+        style: TextStyle(color: context.colors.muted, fontSize: 13),
+      ),
+      const SizedBox(height: 12),
       if (selfHosted) _serverField(),
       TextField(
         controller: email,
@@ -925,8 +915,9 @@ class _SignInScreenState extends State<SignInScreen> {
           onChanged: (_) => judge(),
           decoration: InputDecoration(
             labelText: 'Master password',
-            helperText: 'At least 12 characters',
+            helperText: 'At least 15 characters',
             errorText: formErrors['password'],
+            errorMaxLines: 3,
             suffixIcon: _hideButton(),
           ),
         ),
@@ -936,6 +927,20 @@ class _SignInScreenState extends State<SignInScreen> {
           score: (judged['score'] as num?)?.toInt() ?? 0,
           word: judged['word'] as String? ?? 'weak',
         ),
+      // A small link, never a value already in the field.
+      Align(
+        alignment: Alignment.centerLeft,
+        child: TextButton(
+          key: const ValueKey('master-password-suggest'),
+          style: TextButton.styleFrom(
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            minimumSize: const Size(0, 32),
+            textStyle: const TextStyle(fontSize: 13),
+          ),
+          onPressed: working ? null : suggestPassword,
+          child: const Text('Suggest one'),
+        ),
+      ),
       const SizedBox(height: 12),
       SecretCopy(
         child: TextField(
@@ -946,28 +951,12 @@ class _SignInScreenState extends State<SignInScreen> {
           enableSuggestions: false,
           autocorrect: false,
           enableIMEPersonalizedLearning: false,
+          onSubmitted: (_) => createAccount(),
           decoration: InputDecoration(
             labelText: 'Master password again',
             errorText: formErrors['confirm'],
           ),
         ),
-      ),
-      const SizedBox(height: 12),
-      TextField(
-        controller: hint,
-        enabled: !working,
-        onSubmitted: (_) => createAccount(),
-        decoration: InputDecoration(
-          labelText: 'Hint (optional)',
-          helperText: 'Something that reminds you, never the password',
-          errorText: formErrors['hint'],
-          errorMaxLines: 3,
-        ),
-      ),
-      const SizedBox(height: 12),
-      Text(
-        'Your master password opens your vault, and only you know it: PassBundle can\'t see it or reset it if you forget it.',
-        style: TextStyle(color: context.colors.muted, fontSize: 13),
       ),
       const SizedBox(height: 16),
       WorkingButton(
@@ -977,16 +966,7 @@ class _SignInScreenState extends State<SignInScreen> {
       ),
       const SizedBox(height: 8),
       TextButton(
-        onPressed: working
-            ? null
-            : () => setState(() {
-                creating = false;
-                error = null;
-                formErrors = const {};
-                password.clear();
-                confirm.clear();
-                strength = null;
-              }),
+        onPressed: working ? null : () => setState(leaveCreating),
         child: const Text('I have an account: sign in'),
       ),
       if (managed == null)
@@ -996,7 +976,15 @@ class _SignInScreenState extends State<SignInScreen> {
         ),
       // Back to the first screen, which "Create account" was picked on.
       if (widget.backLabel case final back? when widget.onCancel != null)
-        _quiet(back, working ? null : widget.onCancel),
+        _quiet(
+          back,
+          working
+              ? null
+              : () {
+                  setState(leaveCreating);
+                  widget.onCancel!();
+                },
+        ),
     ],
   );
 
@@ -1181,9 +1169,6 @@ class _UnlockScreenState extends State<UnlockScreen> {
   /// The prompt asked for by itself is up ([promptIfAsked]).
   bool prompting = false;
 
-  /// Asking the server for the hint: its link spins meanwhile.
-  bool gettingHint = false;
-
   @override
   void initState() {
     super.initState();
@@ -1271,37 +1256,6 @@ class _UnlockScreenState extends State<UnlockScreen> {
     prompting = true;
     widget.onPrompted?.call();
     unlockWithBiometric(byItself: true).whenComplete(() => prompting = false);
-  }
-
-  /// The master password hint, from the account's server: emailed to the
-  /// account's email, or shown here when the server is set to show it.
-  Future<void> getHint() async {
-    setState(() => gettingHint = true);
-    final answer = await whileBusy(Core.passwordHint);
-    if (!mounted) return;
-    setState(() => gettingHint = false);
-    final hint = answer.body['hint'] as String?;
-    await showDialog<void>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(
-          answer.ok ? 'Master password hint' : 'Couldn\'t get your hint',
-        ),
-        content: Text(
-          !answer.ok
-              ? answer.error ?? 'Try again in a moment.'
-              : hint != null
-              ? 'Your hint: $hint'
-              : 'If your account has a hint, your server emailed it to ${widget.email}.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('OK'),
-          ),
-        ],
-      ),
-    );
   }
 
   /// Unlocks with the phone's biometrics, the Mac's Touch ID, or the
@@ -1475,21 +1429,6 @@ class _UnlockScreenState extends State<UnlockScreen> {
           label: Text('Unlock with $method'),
         ),
       ],
-      // First run, or a while away: the hint the account was made with.
-      if (!usingPin)
-        TextButton(
-          key: const ValueKey('password-hint'),
-          onPressed: working || gettingHint ? null : getHint,
-          child: gettingHint
-              ? const SizedBox.square(
-                  dimension: 18,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    semanticsLabel: 'Getting your master password hint',
-                  ),
-                )
-              : const Text('Get your master password hint'),
-        ),
       // The others: a phone's sheet, or a dialog over a computer's screen,
       // without Sign out (the screen's own is below).
       if (widget.menu case final menu? when menu.several)

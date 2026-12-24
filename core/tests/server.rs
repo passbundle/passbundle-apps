@@ -784,6 +784,86 @@ fn the_app_keeps_the_vault_locks_unlocks_offline_and_signs_out() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A master password made in the app whose check against leaked passwords
+/// couldn't be made (pending_checks.rs): when the first sign-in after making
+/// the account doesn't go through, the check waits by the account's server
+/// and email, past the app stopping and another account signed in to
+/// meanwhile, and the account's next sign-in with its master password asks
+/// it, and only that account's. An account the server turns down leaves
+/// nothing waiting, and making the same one again, turned down, leaves the
+/// first's waiting.
+#[test]
+fn a_check_waiting_from_making_an_account_is_asked_at_its_next_sign_in_only() {
+    use passbundle_core::accounts::Accounts;
+    use passbundle_core::pending_checks::PendingChecks;
+    use passbundle_core::signup::NewAccount;
+    use std::sync::Arc;
+    let Some(server) = server() else { return };
+    let url = std::env::var("PB_TEST_SERVER").unwrap();
+    let kept_url = url.trim_end_matches('/').to_owned();
+    let (made, other) = (new_email("made-here"), new_email("other"));
+    let dir = std::env::temp_dir().join(format!("pb-pending-{}", uuid::Uuid::new_v4().simple()));
+    let secrets = Arc::new(MemorySecretStore::default());
+
+    // Made, and waiting, as making it leaves it when its sign-in fails.
+    sign_up(&server, &made);
+    PendingChecks::open(Store::new(&dir)).add(&kept_url, &made);
+    sign_up(&server, &other);
+
+    // The app starts again; another account is signed in to first.
+    let mut accounts = Accounts::open(&dir, secrets.clone());
+    assert_eq!(
+        accounts.sign_in(&url, &other, PASSWORD).unwrap(),
+        Step::Done
+    );
+    let o = accounts.active().unwrap().to_owned();
+    assert!(accounts
+        .app(&o)
+        .unwrap()
+        .master_password_to_check()
+        .is_none());
+    assert!(PendingChecks::open(Store::new(&dir)).contains(&kept_url, &made));
+
+    // Made again at the same server and address before its first sign-in
+    // here, its check unmade too: turned down, as the server has it, and the
+    // first's still waits, once.
+    let duplicate = NewAccount::make(&made, None, PASSWORD).unwrap();
+    assert!(accounts.register(&url, &duplicate, PASSWORD, true).is_err());
+    drop(accounts);
+    assert!(PendingChecks::open(Store::new(&dir)).contains(&kept_url, &made));
+    let kept = std::fs::read_to_string(dir.join("master-password-checks.json")).unwrap();
+    assert_eq!(kept.matches(made.as_str()).count(), 1, "{kept}");
+
+    // Then the account it was made for: its sign-in asks, once.
+    let mut accounts = Accounts::open(&dir, secrets.clone());
+    assert_eq!(accounts.sign_in(&url, &made, PASSWORD).unwrap(), Step::Done);
+    let m = accounts.active().unwrap().to_owned();
+    assert_ne!(m, o);
+    let app = accounts.app(&m).unwrap();
+    assert!(app.master_password_to_check().is_some());
+    assert!(app.master_password_to_check().is_none());
+    assert!(
+        Store::new(dir.join("accounts").join(&m))
+            .master_password_check()
+            .unchecked
+    );
+    assert!(!PendingChecks::open(Store::new(&dir)).contains(&kept_url, &made));
+    assert!(accounts
+        .app(&o)
+        .unwrap()
+        .master_password_to_check()
+        .is_none());
+
+    // The server turns the address down (it has an account, though not on
+    // this device): nothing waits.
+    let taken = new_email("taken");
+    sign_up(&server, &taken);
+    let again = NewAccount::make(&taken, None, PASSWORD).unwrap();
+    assert!(accounts.register(&url, &again, PASSWORD, true).is_err());
+    assert!(!PendingChecks::open(Store::new(&dir)).contains(&kept_url, &taken));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// Several accounts side by side (DESIGN.md in the meta repo, "Several
 /// accounts in the apps"): a work account and a personal one signed in on
 /// one device, each with its own vault, session, and lock; signing in to one
@@ -1831,7 +1911,7 @@ fn an_ssh_key_comes_through_sync() {
 /// in at once, the email as typed counts as the email, another device signs
 /// in with the master password and opens the (empty) vault, and the server
 /// refuses a second account for the same email. A short master password is
-/// refused before anything is sent.
+/// refused before anything is sent (password_rules.rs).
 #[test]
 fn an_account_is_made_in_the_app_and_opens_elsewhere() {
     let Some(server) = server() else { return };
@@ -1841,9 +1921,9 @@ fn an_account_is_made_in_the_app_and_opens_elsewhere() {
     let mut app = App::open(Store::new(&dir), Box::new(MemorySecretStore::default()));
 
     assert_eq!(
-        app.sign_up(&url, &email, None, "too short", None).err(),
-        Some(Error::Refused(
-            "a master password needs at least 12 characters"
+        app.sign_up(&url, &email, None, "too short").err(),
+        Some(Error::MasterPassword(
+            passbundle_core::password_rules::Refusal::Short
         ))
     );
     let step = app
@@ -1852,7 +1932,6 @@ fn an_account_is_made_in_the_app_and_opens_elsewhere() {
             &format!("  {} ", email.to_uppercase()),
             Some("Made in the app"),
             PASSWORD,
-            Some("the usual"),
         )
         .unwrap();
     assert!(matches!(step, Step::Done));
@@ -1887,7 +1966,7 @@ fn an_account_is_made_in_the_app_and_opens_elsewhere() {
         Store::new(&other_dir),
         Box::new(MemorySecretStore::default()),
     );
-    assert!(other.sign_up(&url, &email, None, PASSWORD, None).is_err());
+    assert!(other.sign_up(&url, &email, None, PASSWORD).is_err());
     let _ = std::fs::remove_dir_all(dir);
     let _ = std::fs::remove_dir_all(other_dir);
 }
@@ -1936,7 +2015,7 @@ fn a_server_says_it_takes_no_new_accounts_and_refuses_one_with_why() {
         assert_eq!(server.takes_new_accounts(), Ok(Some(false)));
         assert_eq!(server.check(), Ok(()));
         refused(
-            app.sign_up(&url, &new_email("closed"), None, PASSWORD, None)
+            app.sign_up(&url, &new_email("closed"), None, PASSWORD)
                 .err(),
             NoNewAccounts::Closed,
         );
@@ -1954,13 +2033,13 @@ fn a_server_says_it_takes_no_new_accounts_and_refuses_one_with_why() {
             &uuid::Uuid::new_v4().to_string()[..8]
         );
         refused(
-            app.sign_up(&url, &elsewhere, None, PASSWORD, None).err(),
+            app.sign_up(&url, &elsewhere, None, PASSWORD).err(),
             NoNewAccounts::Address,
         );
         assert!(matches!(app.state(), State::SignedOut { .. }));
         // An address it takes.
         let step = app
-            .sign_up(&url, &new_email("taken"), None, PASSWORD, None)
+            .sign_up(&url, &new_email("taken"), None, PASSWORD)
             .unwrap();
         assert!(matches!(step, Step::Done));
     }

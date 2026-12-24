@@ -252,12 +252,19 @@ fn every_call_on(on: &On, walked: &mut Walked) {
         // version history, sign-in requests, and push.
         put("pb_sync", pb_sync(id));
         put("pb_sync_settings", pb_sync_settings(id));
-        put("pb_password_hint", pb_password_hint(id));
         put(
             "pb_recovery_at_unlock",
             pb_recovery_at_unlock(id, none.as_ptr()),
         );
         put("pb_dismiss_two_step_nudge", pb_dismiss_two_step_nudge(id));
+        put(
+            "pb_master_password_check_at_unlock",
+            pb_master_password_check_at_unlock(id),
+        );
+        put(
+            "pb_master_password_leaked_said",
+            pb_master_password_leaked_said(id),
+        );
         put("pb_passkey_ask_again", pb_passkey_ask_again(id));
         // With a password that isn't it: refused on the device, before the
         // server is asked.
@@ -459,7 +466,7 @@ fn every_call_on(on: &On, walked: &mut Walked) {
 
 /// The calls that aren't about a vault, and why: the walk doesn't make
 /// them.
-const NOT_ABOUT_A_VAULT: [(&str, &str); 64] = [
+const NOT_ABOUT_A_VAULT: [(&str, &str); 66] = [
     ("pb_sign_in", "signing in to an account"),
     ("pb_sign_up", "making an account"),
     ("pb_finish_sign_in", "signing in: two-step login"),
@@ -493,7 +500,6 @@ const NOT_ABOUT_A_VAULT: [(&str, &str); 64] = [
         "signing in: a link a second copy of the app got",
     ),
     ("pb_check_server", "a server, before signing in"),
-    ("pb_password_hint_at", "a server, before signing in"),
     ("pb_servers", "where to sign in"),
     ("pb_update_status", "updating the app"),
     ("pb_update_check", "updating the app"),
@@ -521,6 +527,14 @@ const NOT_ABOUT_A_VAULT: [(&str, &str); 64] = [
     ("pb_set_screenshots", "the device's own choice"),
     (
         "pb_password_strength",
+        "what's typed, before there's a vault",
+    ),
+    (
+        "pb_master_password_check",
+        "what's typed, before there's a vault",
+    ),
+    (
+        "pb_master_password_suggest",
         "what's typed, before there's a vault",
     ),
     ("pb_version", "the core itself"),
@@ -562,6 +576,10 @@ const NOT_ABOUT_A_VAULT: [(&str, &str); 64] = [
     (
         "pb_test_unconfirmed",
         "a test hook: a local vault's next save taken as one the disk didn't confirm, for the app's tests",
+    ),
+    (
+        "pb_test_pwned_passwords",
+        "a test hook: a stand-in for Pwned Passwords, for the app's tests",
     ),
 ];
 
@@ -1543,9 +1561,10 @@ fn every_call_on_a_local_vault_sends_nothing_and_each_refusal_says_so() {
         ("pb_sign_out", ACCOUNT),
         ("pb_sync", ACCOUNT),
         ("pb_sync_settings", ACCOUNT),
-        ("pb_password_hint", ACCOUNT),
         ("pb_recovery_at_unlock", ACCOUNT),
         ("pb_dismiss_two_step_nudge", ACCOUNT),
+        ("pb_master_password_check_at_unlock", ACCOUNT),
+        ("pb_master_password_leaked_said", ACCOUNT),
         ("pb_passkey_ask_again", ACCOUNT),
         ("pb_set_passkey_ask_again", ACCOUNT),
         ("pb_delete_account", ACCOUNT),

@@ -188,6 +188,10 @@ pub struct Accounts {
     /// how many in a row.
     restoring: Option<Backup>,
     restore_tries: Option<(PathBuf, u32)>,
+    /// Accounts made on this device whose master password's check waits
+    /// until they're signed in to here (pending_checks.rs). None beside the
+    /// app, which never takes one over.
+    pending_checks: Option<crate::pending_checks::PendingChecks>,
     /// The local vault the screens show, when it's one (`local.json`'s
     /// `shown`); `active` stays the account shown last, as accounts.json
     /// keeps it for an older version.
@@ -246,6 +250,7 @@ impl Accounts {
     /// from before several accounts carried over first.
     pub fn open(dir: &Path, secrets: Arc<dyn SecretStore>) -> Accounts {
         let device = Store::new(dir);
+        let device_for_checks = device.clone();
         let mut index: Index = device
             .read("accounts.json")
             .and_then(|text| serde_json::from_str(&text).ok())
@@ -328,6 +333,9 @@ impl Accounts {
             locals: Vec::new(),
             restoring: None,
             restore_tries: None,
+            pending_checks: Some(crate::pending_checks::PendingChecks::open(
+                device_for_checks,
+            )),
             shown_local: None,
         };
         accounts.list = kept.iter().map(|id| accounts.app_for(id)).collect();
@@ -405,6 +413,7 @@ impl Accounts {
             locals: Vec::new(),
             restoring: None,
             restore_tries: None,
+            pending_checks: None,
             shown_local: None,
         };
         accounts.list = kept
@@ -992,6 +1001,9 @@ impl Accounts {
             Box::new(self.secrets.clone()),
         );
         app.use_install_identifier(&self.install);
+        if let Some(pending) = &self.pending_checks {
+            app.use_pending_checks(pending.clone());
+        }
         if let Some((address, program)) = &self.agent {
             app.use_agent_at(address.clone(), program.clone());
         }
@@ -1438,22 +1450,40 @@ impl Accounts {
     }
 
     /// Makes an account on the server, then signs in to it (`App::register`);
-    /// it's added as a new one.
+    /// it's added as a new one. `unchecked`: its master password couldn't be
+    /// checked against leaked passwords (pwned_passwords.rs), so its next
+    /// sign-in or unlock with it asks again, starting with this sign-in's: it
+    /// waits by the account's server and email (pending_checks.rs) from
+    /// before the server is asked, so a first sign-in that fails, or the app
+    /// stopping, loses nothing, and only this account asks.
     pub fn register(
         &mut self,
         server: &str,
         account: &crate::signup::NewAccount,
         password: &str,
+        unchecked: bool,
     ) -> Result<Step> {
         let id = self.route(server, &account.email)?;
         if !id.is_empty() {
             return Err(Error::AlreadyHere);
         }
         self.give_up_others(&id);
-        let made = self
-            .app(&id)
-            .expect("routed to one")
-            .register(server, account, password);
+        let (kept_server, kept_email) = as_kept(server, &account.email);
+        // Whether this added the check: one that already waited (an account
+        // made here before with this address) is never this one to take back.
+        let added = unchecked
+            && self
+                .pending_checks
+                .as_ref()
+                .is_some_and(|pending| pending.add(&kept_server, &kept_email));
+        let app = self.app(&id).expect("routed to one");
+        let made = app.register(server, account, password);
+        // Turned down by the server: there's no account to ask about.
+        if added && !(made.is_ok() || matches!(made, Err(Error::AccountMade { .. }))) {
+            if let Some(pending) = &self.pending_checks {
+                pending.remove(&kept_server, &kept_email);
+            }
+        }
         self.after(&id, made)
     }
 

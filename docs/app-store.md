@@ -131,7 +131,7 @@ For TestFlight only the beta description and test information are needed. The re
 
 ## App privacy (the "nutrition label")
 
-Derived from what the iPhone app sends (`core/src/net.rs` lists every kind of request the core makes; on iPhone that's the account's server and the file storage it points attachments to, plus Duo's or a company's sign-in page in Apple's sign-in sheet) and what the hosted service keeps ([the privacy policy](https://passbundle.com/privacy/)). Apple counts data as collected when it leaves the device and is kept in a readable form longer than the request takes ([App privacy details](https://developer.apple.com/app-store/app-privacy-details/)). The answers are for the hosted service; a company's own server collects for that company, not for us.
+Derived from what the iPhone app sends (`core/src/net.rs` lists every kind of request the core makes; on iPhone that's the account's server and the file storage it points attachments to, plus Duo's or a company's sign-in page in Apple's sign-in sheet, and Have I Been Pwned, asked with the first 5 characters of a new master password's SHA-1 hash whether it's in a list of leaked passwords) and what the hosted service keeps ([the privacy policy](https://passbundle.com/privacy/)). Apple counts data as collected when it leaves the device and is kept in a readable form longer than the request takes ([App privacy details](https://developer.apple.com/app-store/app-privacy-details/)). The answers are for the hosted service; a company's own server collects for that company, not for us.
 
 **Tracking:** No. No data is used for tracking, and nothing is shared with data brokers or advertisers.
 
@@ -142,12 +142,11 @@ Derived from what the iPhone app sends (`core/src/net.rs` lists every kind of re
 | Identifiers, Device ID | Yes | Yes | App Functionality | A random ID the app makes once per install, sent at sign-in with "PassBundle on iOS", for the device list, sign-in approvals, and the new-device check |
 | Location, Coarse Location | Yes | Yes | App Functionality | Sign-ins and security events are kept with their IP address, and the service shows roughly where a sign-in came from (country, city when known) |
 | Usage Data, Product Interaction | Yes | Yes | App Functionality | Where an organization turns on event logs: that the person viewed, copied, or filled one of its items, and when |
-| User Content, Other User Content | Yes | Yes | App Functionality | The master password hint, if the person gives one at sign-up: it's kept as typed |
 | Other Data Types | Yes | Yes | App Functionality | Where an organization turns on Members' own passwords: four counts of the person's weak, reused, and exposed passwords, never which ones |
 
 Not collected: the vault's contents (items, their names, usernames, websites, notes, files), which leave the device only encrypted with a key the service never has, so they're never readable to us; financial info (the app sells nothing, and cards in the vault are encrypted); contacts, photos, health, browsing or search history, diagnostics (the app has no crash reporting or analytics), and precise location.
 
-Judgment calls for the owner: whether to list Coarse Location (the location is worked out when it's shown, from IP addresses that are kept), and the hint under Other User Content. Listing both is the cautious answer.
+Judgment call for the owner: whether to list Coarse Location (the location is worked out when it's shown, from IP addresses that are kept). Listing it is the cautious answer.
 
 ## Privacy manifests
 

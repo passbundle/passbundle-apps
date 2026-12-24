@@ -221,7 +221,16 @@ void machineDoesntLock(bool lockOnSleep) {
   showIcons(false);
   // And nothing given an expiration date by an earlier test.
   Core().testExpiration(const {});
+  // And Have I Been Pwned is never asked from a test: making an account
+  // asks a port with nothing on it here instead, as if offline, so the
+  // master password is taken (master_password.dart). Tests about the check
+  // start a stand-in for it (master_password_test.dart).
+  Core().testPwnedPasswords(noPwnedPasswords);
 }
+
+/// Where tests ask Pwned Passwords when they don't stand in for it: a port
+/// on this computer with nothing on it.
+const noPwnedPasswords = 'http://127.0.0.1:9/range/';
 
 /// "YYYY-MM-DD" for today and some days, where this computer is.
 String isoInDays(int days) {

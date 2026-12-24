@@ -70,6 +70,9 @@ pub enum Purpose {
     /// and downloading it. The Mac's and Android's updaters are their own
     /// (Updater.swift, Updater.kt).
     Updates,
+    /// Have I Been Pwned's Pwned Passwords, for a new master password: only
+    /// the first 5 characters of its SHA-1 hash (pwned_passwords.rs).
+    PwnedPasswords,
     /// A website's own icon, from the website itself, for a local vault
     /// whose icon setting is on (site_icons.rs): its home page, the icon it
     /// declares, and `/favicon.ico`.
@@ -78,10 +81,11 @@ pub enum Purpose {
 
 impl Purpose {
     /// Every purpose there is, for the tests.
-    pub const ALL: [Purpose; 4] = [
+    pub const ALL: [Purpose; 5] = [
         Purpose::AccountServer,
         Purpose::AssetLinks,
         Purpose::Updates,
+        Purpose::PwnedPasswords,
         Purpose::SiteIcons,
     ];
 }
@@ -562,6 +566,24 @@ pub(crate) fn updates(loopback: bool, seconds: u64) -> Client {
             .https_only(!loopback)
             .timeout_connect(Some(Duration::from_secs(15)))
             .timeout_global(Some(Duration::from_secs(seconds.max(1) + 5)))
+            .user_agent("PassBundle")
+            .tls_config(tls(RootCerts::PlatformVerifier)),
+    )
+}
+
+/// For Have I Been Pwned's Pwned Passwords (pwned_passwords.rs), asked
+/// about a new master password: the service's own address, over HTTPS, or
+/// with `loopback` a test's stand-in on this computer over plain HTTP. No
+/// redirects, so the answer is the service's; 10 seconds, after which the
+/// password is taken and asked about again at the next unlock.
+pub(crate) fn pwned_passwords(loopback: bool) -> Client {
+    Client::new(
+        Purpose::PwnedPasswords,
+        Agent::config_builder()
+            .https_only(!loopback)
+            .http_status_as_error(false)
+            .max_redirects(0)
+            .timeout_global(Some(Duration::from_secs(10)))
             .user_agent("PassBundle")
             .tls_config(tls(RootCerts::PlatformVerifier)),
     )

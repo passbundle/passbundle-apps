@@ -87,6 +87,21 @@ pub struct Screenshots {
     pub allow: bool,
 }
 
+/// The account's master password and leaked passwords, kept on this device
+/// (password_rules.rs, pwned_passwords.rs): whether the one set here couldn't
+/// be checked then, so the next unlock with it asks again (`unchecked`), and
+/// whether that found it in a list of leaked passwords, for the vault to say
+/// (`leaked`). Never anything of the password.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MasterPasswordCheck {
+    pub unchecked: bool,
+    pub leaked: bool,
+}
+
+/// Where `MasterPasswordCheck` is kept, only while one of them is true.
+const MASTER_PASSWORD_CHECK: &str = "master-password-check.json";
+
 /// Website icons for the vaults on this device that use the device's
 /// setting (the meta repo's DESIGN.md, "Website icons for a local vault,
 /// and icons people pick (D44)"): off until the person turns them on. Each
@@ -150,6 +165,31 @@ impl Store {
 
     pub(crate) fn read(&self, name: &str) -> Option<String> {
         fs::read_to_string(self.path(name)?).ok()
+    }
+
+    /// `read`, telling a file that isn't there (`Ok(None)`) from one that
+    /// couldn't be read.
+    pub(crate) fn read_existing(&self, name: &str) -> std::io::Result<Option<String>> {
+        let Some(path) = self.path(name) else {
+            return Ok(None);
+        };
+        match fs::read_to_string(path) {
+            Ok(text) => Ok(Some(text)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// `remove`, saying whether the file is gone.
+    pub(crate) fn remove_existing(&self, name: &str) -> Result<()> {
+        let Some(path) = self.path(name) else {
+            return Ok(());
+        };
+        match fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(disk(e)),
+        }
     }
 
     /// Removes a file, if it's there.
@@ -312,6 +352,36 @@ impl Store {
         self.write(
             "appearance.json",
             &serde_json::to_string_pretty(appearance).expect("appearance always serializes"),
+        )
+    }
+
+    /// The master password's check against leaked passwords
+    /// (`MasterPasswordCheck`): neither until a master password set here
+    /// couldn't be checked.
+    pub fn master_password_check(&self) -> MasterPasswordCheck {
+        self.read_master_password_check().unwrap_or_default()
+    }
+
+    /// `master_password_check`, or an error when the file is there and
+    /// couldn't be read, or isn't what this writes (cut short, say), rather
+    /// than taking it for none.
+    pub fn read_master_password_check(&self) -> std::io::Result<MasterPasswordCheck> {
+        self.read_existing(MASTER_PASSWORD_CHECK)?.map_or(
+            Ok(MasterPasswordCheck::default()),
+            |text| {
+                serde_json::from_str(&text)
+                    .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+            },
+        )
+    }
+
+    pub fn save_master_password_check(&self, check: &MasterPasswordCheck) -> Result<()> {
+        if *check == MasterPasswordCheck::default() {
+            return self.remove_existing(MASTER_PASSWORD_CHECK);
+        }
+        self.write(
+            MASTER_PASSWORD_CHECK,
+            &serde_json::to_string_pretty(check).expect("the check always serializes"),
         )
     }
 

@@ -453,6 +453,7 @@ impl Probe {
             Purpose::Updates => super::updates(plain, 10),
             #[cfg(phone)]
             Purpose::Updates => unreachable!("phones' updaters are their own"),
+            Purpose::PwnedPasswords => super::pwned_passwords(plain),
             Purpose::SiteIcons => super::site_icons_unchecked(),
         })
     }
