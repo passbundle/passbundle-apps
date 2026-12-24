@@ -2336,14 +2336,18 @@ impl App {
                     "that sign-in request changed since it was shown; deny it",
                 ));
             }
+            // The hybrid wrap, purpose 4, for this request and the account's
+            // email (DESIGN.md, "Quantum-safe requests").
             Some(device_approval::wrap_user_key(
                 request.public_key(),
+                &request.id,
+                &vault.email,
                 vault.user_key(),
             )?)
         } else {
             None
         };
-        server.answer_sign_in_request(session, id, wrapped.as_ref())?;
+        server.answer_sign_in_request(session, id, wrapped.as_deref())?;
         if let Some((_, requests)) = &mut self.sign_in_requests {
             requests.retain(|r| r.id != id);
         }
