@@ -5,7 +5,9 @@
 //! until it knows it reached the agent installed next to the app.
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::process::{Child, Command};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use passbundle_ipc::{read_frame, write_frame, ClientStream};
@@ -58,6 +60,78 @@ fn lost(_: std::io::Error) -> Error {
     Error::AgentStopped
 }
 
+/// How long a connection waits for an agent this program just started to
+/// listen. It normally does within a second; a computer still busy signing
+/// in can take longer.
+const STARTING_FOR: Duration = Duration::from_secs(10);
+/// How often a connection tries again meanwhile.
+const STARTING_RETRY: Duration = Duration::from_millis(50);
+
+/// The agent this program started last (`Agent::start`), while it may not
+/// be listening yet.
+static STARTING: Mutex<Option<Starting>> = Mutex::new(None);
+
+struct Starting {
+    address: PathBuf,
+    agent: Arc<Mutex<Child>>,
+    since: Instant,
+}
+
+/// Whether an agent this program started for `address` may still be on its
+/// way: started less than `STARTING_FOR` ago, and still running. One that
+/// exited (another was already running, or it couldn't listen) isn't.
+fn starting(address: &Path) -> bool {
+    let mut last = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(started) = last.as_ref() else {
+        return false;
+    };
+    let running = matches!(
+        started
+            .agent
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .try_wait(),
+        Ok(None)
+    );
+    if !running || started.since.elapsed() >= STARTING_FOR {
+        *last = None;
+        return false;
+    }
+    started.address == address
+}
+
+/// The agent's socket. While an agent this program started is on its way,
+/// nothing there yet means not yet, rather than no agent: the app starts
+/// the agent as it opens, and asks it about Windows Hello right away.
+fn reach(address: &Path) -> Result<ClientStream> {
+    loop {
+        match passbundle_ipc::connect(address) {
+            Ok(stream) => return Ok(stream),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+                ) && starting(address) =>
+            {
+                std::thread::sleep(STARTING_RETRY)
+            }
+            Err(_) => return Err(Error::NoAgent),
+        }
+    }
+}
+
+/// An agent this program started. It keeps running when this is dropped.
+pub struct StartedAgent(Arc<Mutex<Child>>);
+
+impl StartedAgent {
+    /// Stops it (the core's tests).
+    pub fn stop(&self) {
+        let mut agent = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = agent.kill();
+        let _ = agent.wait();
+    }
+}
+
 /// Overwrites a user key in a message before it's dropped.
 fn forget_key(message: &mut Value) {
     if let Some(Value::String(key)) = message.get_mut("userKeyB64") {
@@ -82,6 +156,12 @@ pub struct Target {
 impl Target {
     pub fn connect(&self) -> Result<Agent> {
         Agent::connect(&self.address, &self.program, &self.user_id)
+    }
+
+    /// `connect`, waiting for an agent this program just started to listen
+    /// (`Agent::connect_once_started`). Never while holding the accounts.
+    pub fn connect_once_started(&self) -> Result<Agent> {
+        Agent::connect_once_started(&self.address, &self.program, &self.user_id)
     }
 }
 
@@ -119,16 +199,27 @@ impl Agent {
     /// the app closes; only one runs per person. Returns whether it started one.
     pub fn start_installed() -> Result<bool> {
         let (address, program) = Agent::installed()?;
-        if passbundle_ipc::connect(&address).is_ok() {
-            return Ok(false);
+        Ok(Agent::start(&address, Command::new(program))?.is_some())
+    }
+
+    /// Starts the agent `command` runs, unless one listens at `address`
+    /// already or this program started one there that's still on its way.
+    /// Until it listens, `connect_once_started` waits for it (while it runs,
+    /// and `STARTING_FOR` at most) instead of finding no agent.
+    pub fn start(address: &Path, mut command: Command) -> Result<Option<StartedAgent>> {
+        if passbundle_ipc::connect(address).is_ok() || starting(address) {
+            return Ok(None);
         }
-        if !program.is_file() {
+        if !Path::new(command.get_program()).is_file() {
             return Err(Error::NoAgent);
         }
-        std::process::Command::new(&program)
-            .spawn()
-            .map(|_| true)
-            .map_err(|_| Error::NoAgent)
+        let agent = Arc::new(Mutex::new(command.spawn().map_err(|_| Error::NoAgent)?));
+        *STARTING.lock().unwrap_or_else(PoisonError::into_inner) = Some(Starting {
+            address: address.to_owned(),
+            agent: Arc::clone(&agent),
+            since: Instant::now(),
+        });
+        Ok(Some(StartedAgent(agent)))
     }
 
     /// Connects to the agent at `address`, which must be the program at
@@ -137,16 +228,38 @@ impl Agent {
         Agent::connect_within(address, expected, user_id, ANSWER_WAIT)
     }
 
+    /// `connect`, except that while an agent this program started
+    /// (`Agent::start`) is on its way, nothing at `address` yet means not
+    /// yet: it waits for the agent to listen, `STARTING_FOR` at most. It can
+    /// wait that long, so it's never called while holding the accounts: the
+    /// bridge calls it only from the second half of `gathered_then` (ffi.rs).
+    pub fn connect_once_started(address: &Path, expected: &Path, user_id: &str) -> Result<Agent> {
+        Agent::open(address, expected, user_id, ANSWER_WAIT, reach)
+    }
+
     fn connect_within(
         address: &Path,
         expected: &Path,
         user_id: &str,
         wait: Duration,
     ) -> Result<Agent> {
+        Agent::open(address, expected, user_id, wait, |address| {
+            passbundle_ipc::connect(address).map_err(|_| Error::NoAgent)
+        })
+    }
+
+    /// Reaches the agent at `address` with `reach`, and sets up the channel.
+    fn open(
+        address: &Path,
+        expected: &Path,
+        user_id: &str,
+        wait: Duration,
+        reach: fn(&Path) -> Result<ClientStream>,
+    ) -> Result<Agent> {
         if user_id.is_empty() {
             return Err(Error::Refused("the agent needs a user id"));
         }
-        let mut stream = passbundle_ipc::connect(address).map_err(|_| Error::NoAgent)?;
+        let mut stream = reach(address)?;
         if !passbundle_ipc::reached(&stream, expected) {
             return Err(Error::Refused(
                 "the program there isn't PassBundle's desktop agent",

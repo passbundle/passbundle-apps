@@ -1,15 +1,16 @@
 //! The core against a real desktop agent, built with its stand-in for Windows
 //! Hello (agent: `cargo build --features test-authenticator`), over a real
 //! socket: turning unlock on, unlocking, another account, cancelling, turning
-//! it off, a program pretending to be the agent, and the agent hanging up on
-//! a program that isn't installed with it. Set PB_TEST_AGENT to that build's
-//! `passbundle-agent`; without it, these tests say so and pass.
+//! it off, a program pretending to be the agent, the agent hanging up on a
+//! program that isn't installed with it, and an agent still starting. Set
+//! PB_TEST_AGENT to that build's `passbundle-agent`; without it, these tests
+//! say so and pass.
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
-use passbundle_core::agent::{Agent, Status};
+use passbundle_core::agent::{Agent, StartedAgent, Status};
 use passbundle_core::crypto::SymmetricKey;
 use passbundle_core::Error;
 
@@ -21,6 +22,67 @@ struct TestAgent {
     address: PathBuf,
 }
 
+/// The agent's test build, from PB_TEST_AGENT.
+fn test_build() -> Option<PathBuf> {
+    let program = std::env::var_os("PB_TEST_AGENT").map(PathBuf::from);
+    if program.is_none() {
+        eprintln!("PB_TEST_AGENT isn't set; skipping the agent tests.");
+    }
+    program
+}
+
+/// A new home folder for an agent of its own, and that agent's address.
+fn private_home() -> (PathBuf, PathBuf) {
+    // Short: Unix socket paths are limited to about 100 bytes, and macOS's temporary folder is long.
+    let base = if cfg!(unix) {
+        PathBuf::from("/tmp")
+    } else {
+        std::env::temp_dir()
+    };
+    let home = base.join(format!("pb-core-agent-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&home).unwrap();
+    let address = passbundle_ipc::address_for(
+        home.as_os_str(),
+        passbundle_core::brand::NAME,
+        passbundle_core::brand::DOMAIN,
+    );
+    (home, address)
+}
+
+/// The agent at `program`, serving from `home` with the stand-in's answers,
+/// and answering this test program, as it answers the app, if `us`.
+fn serving(program: &Path, home: &Path, us: bool) -> Command {
+    let mut command = Command::new(program);
+    command
+        .arg("--serve")
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .env("LOCALAPPDATA", home)
+        .env("PASSBUNDLE_AGENT_TEST_HOME", home)
+        .env("PASSBUNDLE_AGENT_TEST_AUTHENTICATOR", home);
+    if us {
+        command.env(
+            "PASSBUNDLE_AGENT_TEST_PEER",
+            std::env::current_exe().unwrap(),
+        );
+    }
+    command
+}
+
+/// An agent `Agent::start` started, stopped when the test ends, passed or
+/// not: one left running would keep the test's output open.
+struct Stops(StartedAgent);
+
+impl Drop for Stops {
+    fn drop(&mut self) {
+        self.0.stop();
+    }
+}
+
+/// How long a slow agent waits before it listens, and again before it takes
+/// the first connection (the agent's PASSBUNDLE_AGENT_TEST_SLOW_START).
+const SLOW_START: &str = "1000";
+
 impl TestAgent {
     /// One that answers this test program, as it answers the app.
     fn start() -> Option<TestAgent> {
@@ -30,38 +92,25 @@ impl TestAgent {
     /// One that answers this test program only if `us`: otherwise only what's
     /// installed with it, which this isn't.
     fn answering(us: bool) -> Option<TestAgent> {
-        let Some(program) = std::env::var_os("PB_TEST_AGENT").map(PathBuf::from) else {
-            eprintln!("PB_TEST_AGENT isn't set; skipping the agent tests.");
-            return None;
-        };
-        // Short: Unix socket paths are limited to about 100 bytes, and macOS's temporary folder is long.
-        let base = if cfg!(unix) {
-            PathBuf::from("/tmp")
-        } else {
-            std::env::temp_dir()
-        };
-        let home = base.join(format!("pb-core-agent-{}", uuid::Uuid::new_v4().simple()));
-        std::fs::create_dir_all(&home).unwrap();
-        let mut command = Command::new(&program);
-        command
-            .arg("--serve")
-            .env("HOME", &home)
-            .env("USERPROFILE", &home)
-            .env("LOCALAPPDATA", &home)
-            .env("PASSBUNDLE_AGENT_TEST_HOME", &home)
-            .env("PASSBUNDLE_AGENT_TEST_AUTHENTICATOR", &home);
-        if us {
-            command.env(
-                "PASSBUNDLE_AGENT_TEST_PEER",
-                std::env::current_exe().unwrap(),
-            );
+        Self::launch(us, false)
+    }
+
+    /// One that waits before it listens, and again before it takes the first
+    /// connection, as on a computer busy signing in: this test program's
+    /// check that it listens connects and hangs up in between, as the app's
+    /// does as it opens (`Agent::start_installed`).
+    fn starting_slowly() -> Option<TestAgent> {
+        Self::launch(true, true)
+    }
+
+    fn launch(us: bool, slowly: bool) -> Option<TestAgent> {
+        let program = test_build()?;
+        let (home, address) = private_home();
+        let mut command = serving(&program, &home, us);
+        if slowly {
+            command.env("PASSBUNDLE_AGENT_TEST_SLOW_START", SLOW_START);
         }
         let child = command.spawn().expect("the agent starts");
-        let address = passbundle_ipc::address_for(
-            home.as_os_str(),
-            passbundle_core::brand::NAME,
-            passbundle_core::brand::DOMAIN,
-        );
         let started = Instant::now();
         while passbundle_ipc::connect(&address).is_err() {
             assert!(
@@ -191,6 +240,75 @@ fn tells_the_agent_how_many_items_expire_and_zeros_clear_them() {
     assert_eq!(ben.reminders(Counts::default()).unwrap(), None);
     // Nobody was asked for Windows Hello or Touch ID.
     assert_eq!(agent.prompts(), "");
+}
+
+/// Checking that the agent runs, as the app does as it opens, connects and
+/// hangs up. On Windows, a check that came and went while the agent wasn't
+/// yet waiting for a connection made it stop listening, so it answered
+/// nobody after: not the app, and not the browser extension.
+#[test]
+fn checking_the_agent_runs_while_it_starts_doesnt_stop_it_answering() {
+    let Some(agent) = TestAgent::starting_slowly() else {
+        return;
+    };
+    let mut ana = agent.connect("ana-user-id");
+    assert_eq!(ana.status().unwrap(), Status::NotSetUp);
+    // And the one after.
+    let mut ben = agent.connect("ben-user-id");
+    assert_eq!(ben.status().unwrap(), Status::NotSetUp);
+}
+
+/// The app starts the agent as it opens, when it isn't running, and asks it
+/// about Windows Hello right away, before it listens: asked without holding
+/// the accounts (`connect_once_started`), that waits for the agent instead
+/// of finding none, which left the lock screen without Windows Hello.
+/// Anything else doesn't wait, and an agent that ends without listening
+/// isn't waited for.
+#[test]
+fn asking_the_agent_the_app_just_started_waits_for_it_to_listen() {
+    let Some(program) = test_build() else {
+        return;
+    };
+    let (home, address) = private_home();
+    let mut slow = serving(&program, &home, true);
+    slow.env("PASSBUNDLE_AGENT_TEST_SLOW_START", SLOW_START);
+    let started = Stops(
+        Agent::start(&address, slow)
+            .unwrap()
+            .expect("nothing listens there yet, so it starts one"),
+    );
+    // It isn't listening yet, and starting it again doesn't start another.
+    assert!(passbundle_ipc::connect(&address).is_err());
+    assert!(Agent::start(&address, serving(&program, &home, true))
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        Agent::connect(&address, &program, "ana-user-id").err(),
+        Some(Error::NoAgent)
+    );
+    let asked = Agent::connect_once_started(&address, &program, "ana-user-id")
+        .and_then(|mut ana| ana.status());
+    drop(started);
+    assert_eq!(asked, Ok(Status::NotSetUp));
+    let _ = std::fs::remove_dir_all(&home);
+
+    // One that ends without listening: the agent asked for something it doesn't do.
+    let (home, address) = private_home();
+    let mut ends = Command::new(&program);
+    ends.arg("--no-such-thing");
+    let since = Instant::now();
+    let _ends = Stops(Agent::start(&address, ends).unwrap().expect("starts one"));
+    assert_eq!(
+        Agent::connect_once_started(&address, &program, "ana-user-id").err(),
+        Some(Error::NoAgent)
+    );
+    // Not for the most a start is waited for (10 seconds).
+    assert!(
+        since.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        since.elapsed()
+    );
+    let _ = std::fs::remove_dir_all(&home);
 }
 
 #[test]

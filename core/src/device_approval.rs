@@ -3,28 +3,31 @@
 //! sign-in"): the web vault or the browser extension asks to sign in "with a
 //! device", and the person approves it here, while this app is unlocked.
 //!
-//! The protocol is upstream's, from its GPL clients: the requesting device
-//! makes an RSA-2048 key pair and an access code and sends the public key to
-//! the server; an approving device wraps the user key to that public key
-//! with RSA-OAEP (SHA-1) and sends the wrap; the requesting device opens it
-//! with its private key and signs in with the access code. Both devices show
-//! the same fingerprint phrase, made from the account's email and the
-//! request's public key, so the person can tell the request they're
-//! approving is the one on the other screen, not one the server, or anyone
-//! else, swapped in.
+//! The protocol is upstream's, from its GPL clients, with PassBundle's keys
+//! (DESIGN.md in the meta repo, "Quantum-safe requests"): the requesting
+//! device makes a hybrid key pair (MLKEM1024-P384) for the one request and an
+//! access code, and sends the public key to the server; an approving device
+//! wraps the user key to that public key with the hybrid wrap, purpose 4
+//! ("sign-in approval", hybrid.rs), bound to the request's id and the
+//! account's email, and sends the wrap; the requesting device opens it with
+//! its own key and signs in with the access code. Upstream's RSA keys and
+//! type 4 wraps are refused. Both devices show the same fingerprint phrase,
+//! made from the account's email and the request's public key, so the person
+//! can tell the request they're approving is the one on the other screen,
+//! not one the server, or anyone else, swapped in.
 //!
 //! The user key goes only to the public key whose phrase the person saw
 //! (`App::answer_sign_in_request` checks the phrase it's given against the
 //! request it kept), and never anywhere else.
 
-use base64::{engine::general_purpose::STANDARD, Engine};
 use hkdf::Hkdf;
-use rsa::{pkcs8::DecodePublicKey, traits::PublicKeyParts, BigUint, RsaPublicKey};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::crypto::{encrypt_for, EncString, SymmetricKey};
+use crate::crypto::SymmetricKey;
 use crate::error::{Error, Result};
+use crate::hybrid::{self, Purpose};
+use crate::kdf::normalize_email;
 
 /// How long a request lasts from when it's made, as the server and
 /// upstream's clients have it: 15 minutes.
@@ -65,14 +68,14 @@ pub struct SignInRequest {
     pub left: u64,
     /// The phrase both devices show.
     pub fingerprint: String,
-    /// The request's public key (SubjectPublicKeyInfo, DER), which the user
+    /// The request's public key (a hybrid key's 1,668 bytes), which the user
     /// key is wrapped to: kept, so an approval goes to the key whose phrase
     /// the person saw.
     public_key: Vec<u8>,
 }
 
 impl SignInRequest {
-    /// The public key it was made with (DER), as the server first sent it.
+    /// The public key it was made with, as the server first sent it.
     pub(crate) fn public_key(&self) -> &[u8] {
         &self.public_key
     }
@@ -90,10 +93,12 @@ impl SignInRequest {
 }
 
 /// The fingerprint phrase for an account's email and a request's public key
-/// (DER), as upstream's clients make it: SHA-256 of the key, expanded with
-/// HKDF-SHA256 under the email in lower case to 32 bytes, read as one
-/// big-endian number, then written in base 7,776 from its lowest digit up,
-/// one word of EFF's long list per digit, joined with hyphens.
+/// (all 1,668 bytes of the hybrid key), as upstream's clients make it:
+/// SHA-256 of the key, expanded with HKDF-SHA256 under the email in lower
+/// case to 32 bytes, read as one big-endian number, then written in base
+/// 7,776 from its lowest digit up, one word of EFF's long list per digit,
+/// joined with hyphens. A request's phrase keeps 5 words: its 15 minutes are
+/// too short to search for a key with the same one (DESIGN.md, Q8).
 pub fn fingerprint_phrase(email: &str, public_key: &[u8]) -> String {
     let key_hash = Sha256::digest(public_key);
     let hkdf = Hkdf::<Sha256>::from_prk(&key_hash).expect("a SHA-256 hash is a PRK");
@@ -117,28 +122,42 @@ pub fn fingerprint_phrase(email: &str, public_key: &[u8]) -> String {
     phrase.join("-")
 }
 
-/// The request's public key, if the user key may be wrapped to it: RSA-2048
-/// with the exponent 65537, what upstream's clients make. Anything else is
+/// A request's key that isn't a quantum-safe one: upstream's RSA keys, or
+/// anything else. Nothing is wrapped to it.
+const NOT_QUANTUM_SAFE: Error =
+    Error::Refused("the sign-in request's key isn't a quantum-safe one");
+
+/// The request's public key, as the server sends it (standard base64), if
+/// the user key may be wrapped to it: a hybrid key whose two halves are keys
+/// (hybrid::check_public_key). Anything else, an RSA key included, is
 /// refused, with nothing sent.
-fn checked_public_key(der: &[u8]) -> Result<RsaPublicKey> {
-    let key = RsaPublicKey::from_public_key_der(der)
-        .map_err(|_| Error::Refused("the sign-in request's key isn't an RSA public key"))?;
-    if key.size() != 256 {
-        return Err(Error::Refused("the sign-in request's key isn't RSA-2048"));
-    }
-    if *key.e() != BigUint::from(65_537u32) {
-        return Err(Error::Refused(
-            "the sign-in request's key has an unusual exponent",
-        ));
-    }
-    Ok(key)
+pub fn request_public_key(text: &str) -> Result<Vec<u8>> {
+    hybrid::public_key_from_base64(text).map_err(|_| NOT_QUANTUM_SAFE)
 }
 
-/// The user key, wrapped to the request's public key (DER) with RSA-OAEP
-/// and SHA-1, as a type 4 string: what the approving device sends.
-pub fn wrap_user_key(public_key: &[u8], user_key: &SymmetricKey) -> Result<EncString> {
-    checked_public_key(public_key)?;
-    encrypt_for(public_key, &user_key.to_bytes())
+/// The context an approval is bound to (DESIGN.md, "Formats", purpose 4):
+/// the request's id, and the account's email in lower case.
+pub(crate) fn context(request_id: &str, email: &str) -> [String; 2] {
+    [request_id.to_owned(), normalize_email(email)]
+}
+
+/// The user key, wrapped to the request's public key with the hybrid wrap,
+/// purpose 4, for that request and the account's email: what the approving
+/// device sends (`pq1.`).
+pub fn wrap_user_key(
+    public_key: &[u8],
+    request_id: &str,
+    email: &str,
+    user_key: &SymmetricKey,
+) -> Result<String> {
+    hybrid::check_public_key(public_key).map_err(|_| NOT_QUANTUM_SAFE)?;
+    let [id, email] = context(request_id, email);
+    hybrid::wrap_key(
+        public_key,
+        Purpose::SignInApproval,
+        &[id.as_str(), email.as_str()],
+        user_key,
+    )
 }
 
 /// A date the server writes (RFC 3339 in UTC, `2026-10-26T12:00:00.123456Z`),
@@ -237,14 +256,13 @@ fn device_words(kind: &str) -> String {
 /// One request from the server's answer, for this account's email, at
 /// `server_now` (the server's clock): None for one the server marks
 /// answered, one that's expired, or one whose key can't be wrapped to (it
-/// isn't what upstream's clients make).
+/// isn't a quantum-safe one).
 pub fn parse_request(value: &Value, email: &str, server_now: u64) -> Option<SignInRequest> {
     if value["requestApproved"].as_bool().is_some() || !value["responseDate"].is_null() {
         return None;
     }
     let id = value["id"].as_str().filter(|id| !id.is_empty())?.to_owned();
-    let public_key = STANDARD.decode(value["publicKey"].as_str()?).ok()?;
-    checked_public_key(&public_key).ok()?;
+    let public_key = request_public_key(value["publicKey"].as_str()?).ok()?;
     let created = parse_date(value["creationDate"].as_str()?)?;
     let age = server_now.saturating_sub(created);
     let left = LIFETIME_SECONDS.checked_sub(age).filter(|left| *left > 0)?;
@@ -292,52 +310,109 @@ pub fn parse_pending(body: &Value, email: &str, server_now: u64) -> Vec<SignInRe
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::crypto::PrivateKey;
+    use crate::hybrid::HybridKey;
     use serde_json::json;
 
-    fn b64(v: &Value) -> Vec<u8> {
-        STANDARD.decode(v.as_str().unwrap()).unwrap()
+    fn unhex(v: &Value) -> Vec<u8> {
+        let s = v.as_str().expect("a hex string");
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).expect("hex"))
+            .collect()
     }
 
-    /// docs/vectors/device-approval-v1.json in the meta repo, which plain
-    /// Node made and upstream's own code checks (the phrase in the clients'
-    /// unit tests, the wrap with the SDK's PureCrypto).
+    fn key_from(v: &Value) -> HybridKey {
+        HybridKey::from_seed(&unhex(&v["seed"]).try_into().unwrap()).unwrap()
+    }
+
+    fn public(v: &Value, name: &str) -> Vec<u8> {
+        request_public_key(v[name]["publicKey"].as_str().unwrap()).unwrap()
+    }
+
+    /// docs/vectors/device-approval-v2.json in the meta repo, which plain
+    /// Node made and Go's own HPKE checks (the phrase also in the clients'
+    /// unit tests, by upstream's own code).
     #[test]
     fn makes_the_vectors_fingerprint_phrases() {
         let v = vectors();
         for f in v["fingerprints"].as_array().unwrap() {
-            let phrase = fingerprint_phrase(f["email"].as_str().unwrap(), &b64(&f["publicKey"]));
+            let key = public(&v, f["key"].as_str().unwrap());
+            let phrase = fingerprint_phrase(f["email"].as_str().unwrap(), &key);
             assert_eq!(phrase, f["phrase"].as_str().unwrap(), "{}", f["why"]);
         }
     }
 
     #[test]
-    fn the_vectors_wrap_and_ours_open_to_the_user_key() {
+    fn the_requests_keys_are_their_seeds() {
         let v = vectors();
-        let private = PrivateKey::from_pkcs8_der(&b64(&v["request"]["privateKey"])).unwrap();
-        let user_key = SymmetricKey::from_bytes(&b64(&v["approval"]["userKey"])).unwrap();
-        let theirs = EncString::parse(v["approval"]["key"].as_str().unwrap()).unwrap();
-        assert_eq!(&*private.decrypt(&theirs).unwrap(), &*user_key.to_bytes());
-
-        // Ours: type 4, a new seed each time, and it opens the same way.
-        let public = b64(&v["request"]["publicKey"]);
-        let ours = wrap_user_key(&public, &user_key).unwrap();
-        assert!(ours.to_string().starts_with("4."));
-        assert_ne!(ours, wrap_user_key(&public, &user_key).unwrap());
-        assert_eq!(&*private.decrypt(&ours).unwrap(), &*user_key.to_bytes());
+        for name in ["request", "otherRequest"] {
+            assert_eq!(
+                key_from(&v[name]).public_key(),
+                &public(&v, name)[..],
+                "{name}"
+            );
+        }
     }
 
     #[test]
-    fn refuses_keys_upstream_doesnt_make() {
+    fn the_vectors_approval_and_ours_open_to_the_user_key_only_for_their_request() {
+        let v = vectors();
+        let request = key_from(&v["request"]);
+        let user_key = SymmetricKey::from_bytes(&unhex(&v["approval"]["userKey"])).unwrap();
+        let id = v["approval"]["requestId"].as_str().unwrap();
+        let email = v["approval"]["email"].as_str().unwrap();
+        assert_eq!(
+            v["approval"]["context"],
+            json!([id, email]),
+            "the context is the request's id and the email in lower case"
+        );
+        let opens = |wrap: &str, id: &str, email: &str| {
+            request.open_key(wrap, Purpose::SignInApproval, &[id, email])
+        };
+        let theirs = v["approval"]["key"].as_str().unwrap();
+        assert_eq!(opens(theirs, id, email).unwrap(), user_key);
+
+        // Ours: purpose 4, a new encapsulation each time, and it opens the
+        // same way; the email it's given in any case is bound in lower case.
+        let public = public(&v, "request");
+        let ours = wrap_user_key(&public, id, "Dana@Example.TEST", &user_key).unwrap();
+        assert!(ours.starts_with("pq1."));
+        assert_ne!(ours, wrap_user_key(&public, id, email, &user_key).unwrap());
+        assert_eq!(opens(&ours, id, email).unwrap(), user_key);
+        // Not for another request, another account, or another key.
+        let other_id = v["otherRequest"]["id"].as_str().unwrap();
+        assert!(opens(&ours, other_id, email).is_err());
+        assert!(opens(&ours, id, "lee@example.test").is_err());
+        assert!(key_from(&v["otherRequest"])
+            .open_key(&ours, Purpose::SignInApproval, &[id, email])
+            .is_err());
+        // Nor as anything but a sign-in approval.
+        assert!(request
+            .open_key(&ours, Purpose::OrganizationKey, &[id, email])
+            .is_err());
+    }
+
+    #[test]
+    fn refuses_keys_that_arent_quantum_safe_and_lists_no_request_with_one() {
         let v = vectors();
         let user_key = SymmetricKey::generate();
-        for r in v["refusedPublicKeys"].as_array().unwrap() {
+        let refused = v["refusedPublicKeys"].as_array().unwrap();
+        assert!(refused.len() >= 13);
+        for r in refused {
             let text = r["publicKey"].as_str().unwrap();
-            let wrapped = STANDARD
-                .decode(text)
-                .map_err(|_| Error::Refused("not base64"))
-                .and_then(|der| wrap_user_key(&der, &user_key));
-            assert!(wrapped.is_err(), "{}", r["why"]);
+            assert_eq!(
+                request_public_key(text),
+                Err(NOT_QUANTUM_SAFE),
+                "{}",
+                r["why"]
+            );
+            // Nor is the user key wrapped to its bytes, whatever they are.
+            if let Ok(bytes) =
+                base64::Engine::decode(&base64::engine::general_purpose::STANDARD, text)
+            {
+                let wrapped = wrap_user_key(&bytes, "id", "dana@example.test", &user_key);
+                assert_eq!(wrapped, Err(NOT_QUANTUM_SAFE), "{}", r["why"]);
+            }
             let mut request = request_at(&v, "2026-10-26T12:00:00Z");
             request["publicKey"] = json!(text);
             assert_eq!(
@@ -347,6 +422,8 @@ mod tests {
                 r["why"]
             );
         }
+        // The RSA key requests carried before is the first of them.
+        assert!(refused[0]["why"].as_str().unwrap().contains("RSA-2048"));
     }
 
     #[test]
@@ -385,7 +462,7 @@ mod tests {
     }
 
     fn vectors() -> Value {
-        serde_json::from_str(include_str!("../tests/vectors/device-approval-v1.json")).unwrap()
+        serde_json::from_str(include_str!("../tests/vectors/device-approval-v2.json")).unwrap()
     }
 
     fn request_at(v: &Value, created: &str) -> Value {
@@ -480,11 +557,12 @@ mod tests {
         let mut approved = request_at(&v, made);
         approved["requestApproved"] = json!(true);
         approved["responseDate"] = json!(made);
-        let mut small_key = request_at(&v, made);
-        small_key["publicKey"] = v["refusedPublicKeys"][0]["publicKey"].clone();
+        // An RSA key, as upstream's clients (and earlier builds of ours) make.
+        let mut rsa_key = request_at(&v, made);
+        rsa_key["publicKey"] = v["refusedPublicKeys"][0]["publicKey"].clone();
         let mut no_id = request_at(&v, made);
         no_id["id"] = json!("");
-        let body = json!({ "data": [approved, small_key, no_id] });
+        let body = json!({ "data": [approved, rsa_key, no_id] });
         assert!(parse_pending(&body, "dana@example.test", now).is_empty());
     }
 }

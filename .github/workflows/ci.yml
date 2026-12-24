@@ -102,7 +102,7 @@ jobs:
           cargo test --locked --features ffi,test-hooks --test local_walk
           cargo build --locked --features test-hooks
           ../tools/check-recorder.sh with target/debug/libpassbundle_core.rlib
-      - name: The bridge never holds the accounts while it waits on the desktop agent
+      - name: The bridge never holds the accounts while it waits on the desktop agent, one that's still starting included
         run: |
           export PB_TEST_AGENT="$GITHUB_WORKSPACE/agent/target/debug/passbundle-agent$( [ "$RUNNER_OS" = Windows ] && echo .exe)"
           cargo test --locked --features ffi,test-hooks --test agent_bridge
@@ -384,6 +384,27 @@ jobs:
           for name in attachments-send-v1.json core-v1.json desktop-update-v1.json device-approval-v1.json device-signin-v1.json fill-rules-v1.json local-vault-v1.json mac-local-v1.json pin-unlock-v1.json recovery-at-unlock-v1.json security-key-pin-v1.json vault-export-v1.json; do
             cmp "core/tests/vectors/$name" "meta/docs/vectors/$name"
           done
+          # Sign-in approvals, version 2 (piece 4 of "Quantum-safe
+          # encryption"): compared once the meta repo's branch has them, so
+          # this and the meta repo's change can merge in either order.
+          for name in device-approval-v2.json device-signin-v2.json; do
+            if [ -e "meta/docs/vectors/$name" ]; then
+              cmp "core/tests/vectors/$name" "meta/docs/vectors/$name"
+            else
+              echo "No $name on the meta repo's branch yet."
+            fi
+          done
+          # Account recovery, version 2 (piece 2 of "Quantum-safe
+          # encryption"): compared once the meta repo's branch has them, so
+          # this and the meta repo's change can merge in either order.
+          # Version 1 stays above until a change after both removes it.
+          for name in recovery-at-unlock-v2.json; do
+            if [ -e "meta/docs/vectors/$name" ]; then
+              cmp "core/tests/vectors/$name" "meta/docs/vectors/$name"
+            else
+              echo "No $name on the meta repo's branch yet."
+            fi
+          done
           cmp release-signature/tests/vectors/signed-releases-v2.json meta/docs/vectors/signed-releases-v2.json
 
   android:
@@ -408,10 +429,24 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The server's branch of the same name, for a change that spans the
+      # two (a request key the server takes only once its side lands), as
+      # the core against a real server has it; else its keykeeper.
+      - name: The server's branch
+        id: server
+        env:
+          BRANCH: ${{ github.head_ref }}
+        run: |
+          ref=keykeeper
+          if [ -n "$BRANCH" ] && git ls-remote --exit-code --heads https://github.com/passbundle/passbundle-server.git "refs/heads/$BRANCH" > /dev/null; then
+            ref=$BRANCH
+          fi
+          echo "Testing against the server's $ref."
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: passbundle/passbundle-server
-          ref: keykeeper
+          ref: ${{ steps.server.outputs.ref }}
           path: server
           persist-credentials: false
       - name: Start the emulator, which boots while the rest builds
@@ -561,10 +596,24 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The server's branch of the same name, for a change that spans the
+      # two (a request key the server takes only once its side lands), as
+      # the core against a real server has it; else its keykeeper.
+      - name: The server's branch
+        id: server
+        env:
+          BRANCH: ${{ github.head_ref }}
+        run: |
+          ref=keykeeper
+          if [ -n "$BRANCH" ] && git ls-remote --exit-code --heads https://github.com/passbundle/passbundle-server.git "refs/heads/$BRANCH" > /dev/null; then
+            ref=$BRANCH
+          fi
+          echo "Testing against the server's $ref."
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: passbundle/passbundle-server
-          ref: keykeeper
+          ref: ${{ steps.server.outputs.ref }}
           path: server
           persist-credentials: false
       - name: Install the pinned Rust toolchains, with iOS's targets
