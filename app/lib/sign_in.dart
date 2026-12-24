@@ -15,7 +15,10 @@
 // vault's words, and on PassBundle's server links to the website's contact
 // page. "Use single sign-on" signs in with the organization's single sign-on
 // instead (sso.dart), as does a password sign-in an organization requires it
-// for; the master password unlocks after it.
+// for; the master password unlocks after it. Making an account takes an
+// optional invite or referral code, behind a link until it's asked for: the
+// server says what it gives, or why not, under its field, and the account
+// can always be made without it.
 import 'package:flutter/material.dart';
 
 import 'accounts.dart';
@@ -41,6 +44,17 @@ const _ownServer =
 const _notThatAddress = 'New accounts aren\'t open for that address.';
 const _notThatAddressOwnServer =
     'New accounts aren\'t open for that address. Ask the person who runs this server.';
+
+// The invite or referral code, and what's said of it under its field (the
+// meta repo's DESIGN.md, "Perks, referral codes and the price lock", "Words
+// on each screen"). A refusal is the server's own sentence.
+const _haveACode = 'Have an invite or referral code?';
+const _codeLabel = 'Invite or referral code';
+const _givesPremium = 'This code gives you Premium, free for life.';
+const _givesFamilies = 'This code gives you Families, free for life.';
+const _locksPrice = 'This code locks your price for life.';
+const _referred = 'We\'ll note who referred you.';
+const _codeNotUsed = 'Your account is ready, but the code couldn\'t be used: ';
 
 /// Tests only: where to sign in, in place of the core's answer
 /// ([Core.servers]), so a stand-in on this computer can be PassBundle's own
@@ -251,6 +265,7 @@ class _SignInScreenState extends State<SignInScreen> {
   @override
   void dispose() {
     serverFocus.dispose();
+    codeFocus.dispose();
     super.dispose();
   }
 
@@ -331,6 +346,96 @@ class _SignInScreenState extends State<SignInScreen> {
   /// own field: `email` (with what the server said about the account),
   /// `password`, `confirm` (the master password again), and `hint`.
   Map<String, String> formErrors = const {};
+
+  /// The invite or referral code's field, folded behind its link until the
+  /// person opens it.
+  bool codeOpen = false;
+  final code = TextEditingController();
+
+  /// Leaving the code's field checks the code; not as the form is sent,
+  /// which turns the field off, nor as the screen goes.
+  late final FocusNode codeFocus = FocusNode()
+    ..addListener(() {
+      if (!codeFocus.hasFocus && mounted && !working) checkCode();
+    });
+
+  /// What the server last said of a code, with the server and code it was
+  /// asked about: said under the field while both are still what's typed.
+  ({String server, String code, Answer answer})? codeHeard;
+
+  /// The check out now, for the server and code it asks about.
+  ({String server, String code})? codeAsking;
+
+  /// Asks the server what the code typed gives (`Core.checkCode`), once for
+  /// each code and server: as the person leaves its field, or presses Enter
+  /// in it. Asked again only after an answer that wasn't one (offline, say).
+  Future<void> checkCode() async {
+    final typed = code.text.trim();
+    final server = signInTo;
+    if (!codeOpen || typed.isEmpty || server.isEmpty) return;
+    final asking = (server: server, code: typed);
+    final heard = codeHeard;
+    if (codeAsking == asking ||
+        (heard != null &&
+            heard.server == server &&
+            heard.code == typed &&
+            heard.answer.ok)) {
+      return;
+    }
+    codeAsking = asking;
+    final answer = await Core.checkCode(server, typed);
+    if (codeAsking == asking) codeAsking = null;
+    if (!mounted || typed != code.text.trim() || server != signInTo) return;
+    setState(() => codeHeard = (server: server, code: typed, answer: answer));
+  }
+
+  /// What the server said of the code typed now, on the server shown: what
+  /// it gives, or why it won't take it, each for under the field.
+  ({String? gives, String? refused}) get codeSaid {
+    final heard = codeHeard;
+    if (heard == null ||
+        heard.server != signInTo ||
+        heard.code != code.text.trim()) {
+      return (gives: null, refused: null);
+    }
+    final answer = heard.answer;
+    if (!answer.ok) {
+      // A server that can't be reached is said when the account is made.
+      return (
+        gives: null,
+        refused: answer.aboutTheServer ? null : answer.error,
+      );
+    }
+    final message = answer.body['message'];
+    return switch ((answer.body['kind'], answer.body['perk'])) {
+      ('perk', 'premium') => (gives: _givesPremium, refused: null),
+      ('perk', 'families') => (gives: _givesFamilies, refused: null),
+      ('perk', 'priceLock') => (gives: _locksPrice, refused: null),
+      ('referral', _) => (gives: _referred, refused: null),
+      ('refused', _) => (
+        gives: null,
+        refused: message is String ? message : null,
+      ),
+      // A server without codes says nothing of them.
+      _ => (gives: null, refused: null),
+    };
+  }
+
+  /// The code to send with the new account: what's in its field, unless
+  /// this server already refused it, and then the account is made without
+  /// it.
+  String get codeToSend {
+    final typed = code.text.trim();
+    final heard = codeHeard;
+    if (!codeOpen || typed.isEmpty) return '';
+    final refused =
+        heard != null &&
+        heard.server == signInTo &&
+        heard.code == typed &&
+        heard.answer.ok &&
+        heard.answer.body['kind'] == 'refused';
+    return refused ? '' : typed;
+  }
 
   /// The second step, once the server asks for one: what it offers (two_step.dart).
   Map<String, dynamic>? twoStep;
@@ -509,6 +614,7 @@ class _SignInScreenState extends State<SignInScreen> {
     }
     password.clear();
     confirm.clear();
+    final sending = codeToSend;
     setState(() {
       working = true;
       error = null;
@@ -523,6 +629,7 @@ class _SignInScreenState extends State<SignInScreen> {
         name.text.trim(),
         typed,
         hint.text.trim(),
+        code: sending,
       ),
     );
     if (!mounted || aboutTheServer(answer)) return;
@@ -556,6 +663,30 @@ class _SignInScreenState extends State<SignInScreen> {
         };
       });
       return;
+    }
+    // The account is made. A code the server took at the check, then
+    // couldn't use (used up while the form was open, say), is said first.
+    final used = answer.body['codeUsed'];
+    if (used is Map && used['applied'] == false) {
+      final why = used['message'];
+      await showDialog<void>(
+        context: context,
+        builder: (context) => AlertDialog(
+          key: const ValueKey('code-not-used'),
+          content: Text(
+            why is String && why.isNotEmpty
+                ? '$_codeNotUsed$why'
+                : 'Your account is ready, but the code couldn\'t be used.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('OK'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted) return;
     }
     signedIn(answer);
   }
@@ -965,6 +1096,8 @@ class _SignInScreenState extends State<SignInScreen> {
         ),
       ),
       const SizedBox(height: 12),
+      // An invite or referral code, once its link below is picked.
+      if (codeOpen) ...[_codeField(), const SizedBox(height: 12)],
       Text(
         'Your master password opens your vault, and only you know it: PassBundle can\'t see it or reset it if you forget it.',
         style: TextStyle(color: context.colors.muted, fontSize: 13),
@@ -989,6 +1122,13 @@ class _SignInScreenState extends State<SignInScreen> {
               }),
         child: const Text('I have an account: sign in'),
       ),
+      // An invite or referral code: optional, so a quiet link that opens its
+      // field in the form above, as a server of one's own is.
+      if (!codeOpen)
+        _quiet(
+          _haveACode,
+          working ? null : () => setState(() => codeOpen = true),
+        ),
       if (managed == null)
         _quiet(
           selfHosted ? 'Use PassBundle\'s server' : 'Self-hosted?',
@@ -999,6 +1139,32 @@ class _SignInScreenState extends State<SignInScreen> {
         _quiet(back, working ? null : widget.onCancel),
     ],
   );
+
+  /// The invite or referral code's field, with what the server said of the
+  /// code under it.
+  Widget _codeField() {
+    final said = codeSaid;
+    return TextField(
+      key: const ValueKey('sign-up-code'),
+      controller: code,
+      focusNode: codeFocus,
+      enabled: !working,
+      autofocus: true,
+      autocorrect: false,
+      enableSuggestions: false,
+      textCapitalization: TextCapitalization.characters,
+      // What was said was about what was typed before.
+      onChanged: (_) => setState(() {}),
+      onSubmitted: (_) => checkCode(),
+      decoration: InputDecoration(
+        labelText: _codeLabel,
+        helperText: said.gives,
+        helperMaxLines: 2,
+        errorText: said.refused,
+        errorMaxLines: 3,
+      ),
+    );
+  }
 
   /// A server that takes no new accounts ([why] "closed"), or none for the
   /// email just tried ("address"): the web vault's sentence for it. On

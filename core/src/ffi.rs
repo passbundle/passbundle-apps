@@ -1571,8 +1571,12 @@ pub unsafe extern "C" fn pb_sign_in(
 }
 
 /// Makes an account on the server, then signs in to it (docs/core.md,
-/// "Making an account"): the same answer as `pb_sign_in`. `name` and `hint`
-/// may be empty.
+/// "Making an account"): the same answer as `pb_sign_in`, with `codeUsed`:
+/// what the server said became of the invite or referral code sent with it
+/// (DESIGN.md in the meta repo, "Perks, referral codes and the price lock"),
+/// `{applied: true, kind}` or `{applied: false, message}`, or null where it
+/// said nothing (no code was typed). `name`, `hint`, and `code` may be
+/// empty; an empty code isn't sent.
 ///
 /// # Safety
 /// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
@@ -1583,9 +1587,11 @@ pub unsafe extern "C" fn pb_sign_up(
     name: *const c_char,
     password: *const c_char,
     hint: *const c_char,
+    code: *const c_char,
 ) -> *mut c_char {
     let (server, email, name) = (text(server), text(email), text(name));
     let (password, hint) = (Zeroizing::new(text(password)), Zeroizing::new(text(hint)));
+    let typed_code = text(code);
     let given = |t: &str| Some(t.to_owned()).filter(|t| !t.trim().is_empty());
     let (name, hint) = (given(&name), given(&hint).map(Zeroizing::new));
     // The slow part (the master key, an RSA key pair) away from the app, so
@@ -1610,6 +1616,7 @@ pub unsafe extern "C" fn pb_sign_up(
                         hint.as_deref().map(|h| h.as_str()),
                     )
                 })
+                .map(|account| account.with_code(&typed_code))
             })
             .join()
     });
@@ -1619,8 +1626,13 @@ pub unsafe extern "C" fn pb_sign_up(
         Err(_) => return out(json!({ "ok": false, "error": STOPPED })),
     };
     with_accounts_waiting(|accounts| {
-        let result = accounts.register(&server, &account, &password);
-        signed_in(accounts, result)
+        let (result, used) = match accounts.register(&server, &account, &password) {
+            Ok((step, used)) => (Ok(step), used),
+            Err(e) => (Err(e), None),
+        };
+        let mut answer = signed_in(accounts, result);
+        answer["codeUsed"] = used.map_or(Value::Null, |used| used.to_value());
+        answer
     })
 }
 
@@ -2149,6 +2161,34 @@ pub unsafe extern "C" fn pb_check_server(server: *const c_char) -> *mut c_char {
             })
             .join()
             .unwrap_or_else(|_| json!({ "ok": false, "error": STOPPED }))
+    }))
+}
+
+/// What a server says of an invite or referral code at sign-up, before the
+/// account is made (`Server::check_code`; DESIGN.md in the meta repo,
+/// "Perks, referral codes and the price lock"), without signing in: `{ok,
+/// kind}`, `kind` "perk" (with `perk`, "premium", "families", or
+/// "priceLock", and `code`), "referral" (with `code`), "refused" (with the
+/// server's `message`), or null from a server without codes; or the words to
+/// show, about the server's address with `field`. Nothing is kept.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_check_code(server: *const c_char, code: *const c_char) -> *mut c_char {
+    let (server, code) = (text(server), text(code));
+    out(waiting(|| {
+        match crate::server::Server::new(&server, crate::server::Device::this_one(""))
+            .and_then(|s| s.check_code(&code))
+        {
+            Ok(Some(checked)) => {
+                let mut answer = checked.to_value();
+                answer["ok"] = json!(true);
+                answer
+            }
+            Ok(None) => json!({ "ok": true, "kind": null }),
+            Err(e) => failed(e),
+        }
     }))
 }
 
@@ -6283,6 +6323,49 @@ pub unsafe extern "C" fn pb_generator_policy(account: *const c_char) -> *mut c_c
 pub unsafe extern "C" fn pb_plans(account: *const c_char) -> *mut c_char {
     let account = text(account);
     with_app(&account, |app| json!(app.plans()))
+}
+
+/// The referral code of a plan the person manages (`App::referral_code_call`;
+/// DESIGN.md in the meta repo, "Referral codes"), for Settings' Plan group
+/// (app/lib/plan.dart): the account's own with an empty `organization`, or
+/// that organization's (its id). `{ok, code, sharePercent}`, `code` null
+/// where there's none to show (a plan that isn't paying yet, or one that
+/// isn't theirs); or the words to show. The server is asked without holding
+/// the app, on a thread of the core's own, so the screens' reads go on
+/// meanwhile.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_referral_code(
+    account: *const c_char,
+    organization: *const c_char,
+) -> *mut c_char {
+    let (account, organization) = (text(account), text(organization));
+    out(std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                let mut call = None;
+                let asked = app_value(&account, |app| match app.referral_code_call() {
+                    Ok(c) => {
+                        call = Some(c);
+                        json!({ "ok": true })
+                    }
+                    Err(e) => failed(e),
+                });
+                let Some(call) = call else { return asked };
+                let whose = Some(organization.as_str()).filter(|id| !id.is_empty());
+                match call.fetch(whose) {
+                    Ok(found) => {
+                        let found = found.unwrap_or_default();
+                        json!({ "ok": true, "code": found.code, "sharePercent": found.share_percent })
+                    }
+                    Err(e) => failed(e),
+                }
+            })
+            .join()
+            .unwrap_or_else(|_| json!({ "ok": false, "error": STOPPED }))
+    }))
 }
 
 /// Updates from PassBundle's releases on Windows and Linux (src/updates), for

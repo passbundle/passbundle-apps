@@ -1438,23 +1438,28 @@ impl Accounts {
     }
 
     /// Makes an account on the server, then signs in to it (`App::register`);
-    /// it's added as a new one.
+    /// it's added as a new one. With where signing in got to, what the
+    /// server said became of the code sent with it.
     pub fn register(
         &mut self,
         server: &str,
         account: &crate::signup::NewAccount,
         password: &str,
-    ) -> Result<Step> {
+    ) -> Result<(Step, Option<crate::signup::CodeUsed>)> {
         let id = self.route(server, &account.email)?;
         if !id.is_empty() {
             return Err(Error::AlreadyHere);
         }
         self.give_up_others(&id);
-        let made = self
+        let (made, code) = match self
             .app(&id)
             .expect("routed to one")
-            .register(server, account, password);
-        self.after(&id, made)
+            .register(server, account, password)
+        {
+            Ok((step, code)) => (Ok(step), code),
+            Err(e) => (Err(e), None),
+        };
+        self.after(&id, made).map(|step| (step, code))
     }
 
     /// Two-step login's second step, for the sign-in waiting for it.

@@ -270,6 +270,7 @@ fn every_call_on(on: &On, walked: &mut Walked) {
         // The same: an account isn't deleted, and nothing is sent.
         put("pb_delete_account", pb_delete_account(id, not_it.as_ptr()));
         put("pb_plans", pb_plans(id));
+        put("pb_referral_code", pb_referral_code(id, none.as_ptr()));
         put("pb_own_health_seen_by", pb_own_health_seen_by(id));
         let viewed = c("viewed");
         put(
@@ -459,9 +460,10 @@ fn every_call_on(on: &On, walked: &mut Walked) {
 
 /// The calls that aren't about a vault, and why: the walk doesn't make
 /// them.
-const NOT_ABOUT_A_VAULT: [(&str, &str); 64] = [
+const NOT_ABOUT_A_VAULT: [(&str, &str); 65] = [
     ("pb_sign_in", "signing in to an account"),
     ("pb_sign_up", "making an account"),
+    ("pb_check_code", "making an account: an invite or referral code"),
     ("pb_finish_sign_in", "signing in: two-step login"),
     ("pb_sign_in_with_device", "signing in with another device"),
     ("pb_device_sign_in_status", "signing in with another device"),
@@ -1550,6 +1552,7 @@ fn every_call_on_a_local_vault_sends_nothing_and_each_refusal_says_so() {
         ("pb_set_passkey_ask_again", ACCOUNT),
         ("pb_delete_account", ACCOUNT),
         ("pb_plans", ACCOUNT),
+        ("pb_referral_code", ACCOUNT),
         ("pb_own_health_seen_by", ACCOUNT),
         ("pb_activity", ACCOUNT),
         ("pb_activity_seen", ACCOUNT),
