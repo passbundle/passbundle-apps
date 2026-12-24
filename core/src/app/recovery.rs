@@ -89,8 +89,9 @@ fn tried(due: Due, outcome: Outcome) -> Tried {
     }
 }
 
-/// One organization: its public key from the server, taken only if it's
-/// the pinned one, then the user key wrapped to those same bytes and sent.
+/// One organization: its quantum-safe public key from the server, taken only
+/// if it's the pinned one, then the user key wrapped to those same bytes
+/// (purpose 2) and sent.
 fn enroll(
     server: &Server,
     session: &mut Session,
@@ -106,10 +107,11 @@ fn enroll(
     let Some(key) = recovery::pinned_key(&answer, pin) else {
         return Outcome::NotThePinnedKey;
     };
-    // The key checked is the key encrypted to.
-    let sent = recovery::wrap(&key, vault.user_key()).and_then(|wrapped| {
-        server.enroll_in_recovery(session, organization_id, &vault.user_id, &wrapped)
-    });
+    // The key checked is the key wrapped to, bound to this organization and
+    // this account.
+    let sent = recovery::wrap(&key, vault.user_key(), organization_id, &vault.user_id).and_then(
+        |wrapped| server.enroll_in_recovery(session, organization_id, &vault.user_id, &wrapped),
+    );
     match sent {
         Ok(()) => Outcome::Enrolled,
         Err(e) => Outcome::Failed(e.to_string()),

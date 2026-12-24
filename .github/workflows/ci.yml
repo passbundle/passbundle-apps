@@ -394,6 +394,17 @@ jobs:
               echo "No $name on the meta repo's branch yet."
             fi
           done
+          # Account recovery, version 2 (piece 2 of "Quantum-safe
+          # encryption"): compared once the meta repo's branch has them, so
+          # this and the meta repo's change can merge in either order.
+          # Version 1 stays above until a change after both removes it.
+          for name in recovery-at-unlock-v2.json; do
+            if [ -e "meta/docs/vectors/$name" ]; then
+              cmp "core/tests/vectors/$name" "meta/docs/vectors/$name"
+            else
+              echo "No $name on the meta repo's branch yet."
+            fi
+          done
           cmp release-signature/tests/vectors/signed-releases-v2.json meta/docs/vectors/signed-releases-v2.json
 
   android:
