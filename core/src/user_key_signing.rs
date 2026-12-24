@@ -202,13 +202,17 @@ pub struct NewValues<'a> {
     pub recovery_code_proof_hash: &'a str,
     /// The new recovery code's user key wrap, when sent.
     pub recovery_code_wrap: &'a str,
-    /// For a helper's request: the helper's half's new wrap.
+    /// Empty in every finish our apps send: a helper recovery's finish sends
+    /// no new halves, as the recovered device remembers no list to check a
+    /// helper key against (recovery_helpers.rs, `CheckedHelperKey`). The
+    /// four helper fields stay in what's signed, empty, as for a recovery
+    /// code; the vectors still sign some, for the format.
     pub helper_half_wrap: &'a str,
-    /// For a helper's request: the new server's half.
+    /// Empty, as `helper_half_wrap`.
     pub server_half: &'a str,
-    /// For a helper's request: the new approval key.
+    /// Empty, as `helper_half_wrap`.
     pub approval_key: &'a str,
-    /// For a helper's request: the new key wrap.
+    /// Empty, as `helper_half_wrap`.
     pub key_wrap: &'a str,
 }
 

@@ -51,6 +51,7 @@ pub mod pwned_passwords;
 pub mod qr;
 pub mod recovery;
 pub mod recovery_code;
+pub mod recovery_helpers;
 pub mod remember_check;
 pub mod restricted_types;
 pub mod secrets;

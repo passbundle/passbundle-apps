@@ -62,6 +62,16 @@ pub enum Purpose {
     /// The user key, for a trusted device. Context: the user id, the
     /// device's identifier.
     TrustedDevice = 6,
+    /// A recovery helper's half of an entry's recovery key, for that
+    /// helper's helping device. Context: the entry's id, the person's user
+    /// id, the helper's user id, the SHA-256 of the person's account public
+    /// key in lowercase hex.
+    RecoveryHelper = 7,
+    /// A helper's half handed to the request that asked for it. Context:
+    /// the request's id, the entry's id, the person's user id, the helper's
+    /// user id, the SHA-256 of the person's account public key in lowercase
+    /// hex.
+    RecoveryHandOff = 8,
 }
 
 impl Purpose {
@@ -74,6 +84,8 @@ impl Purpose {
             4 => Purpose::SignInApproval,
             5 => Purpose::AgentSession,
             6 => Purpose::TrustedDevice,
+            7 => Purpose::RecoveryHelper,
+            8 => Purpose::RecoveryHandOff,
             _ => return None,
         })
     }
@@ -87,6 +99,8 @@ impl Purpose {
             Purpose::SignInApproval => "sign-in approval",
             Purpose::AgentSession => "agent session",
             Purpose::TrustedDevice => "trusted device",
+            Purpose::RecoveryHelper => "recovery helper",
+            Purpose::RecoveryHandOff => "recovery hand-off",
         }
     }
 
@@ -250,31 +264,7 @@ impl HybridKey {
         purpose: Purpose,
         context: &[&str],
     ) -> std::result::Result<Zeroizing<[u8; 64]>, Refusal> {
-        let body = wrap.strip_prefix(PREFIX).ok_or(Refusal::Prefix)?;
-        let raw = STANDARD.decode(body).map_err(|_| Refusal::Base64)?;
-        // The format and the suite first, whatever the length, so a newer
-        // app's wrap is told apart from a damaged one.
-        if raw.len() < 7 {
-            return Err(Refusal::Length);
-        }
-        if raw[0] != FORMAT {
-            return Err(Refusal::Format);
-        }
-        if u16::from_be_bytes([raw[1], raw[2]]) != KEM_ID
-            || u16::from_be_bytes([raw[3], raw[4]]) != KDF_ID
-            || u16::from_be_bytes([raw[5], raw[6]]) != AEAD_ID
-        {
-            return Err(Refusal::Suite);
-        }
-        if raw.len() != WRAP_LEN {
-            return Err(Refusal::Length);
-        }
-        if raw[7] != purpose as u8 {
-            return Err(Refusal::Purpose);
-        }
-        if raw[8..HEADER_LEN] != Sha256::digest(&self.public_key)[..] {
-            return Err(Refusal::Recipient);
-        }
+        let raw = read_wrap(wrap, purpose, &Sha256::digest(&self.public_key).into())?;
         let shared = self
             .decapsulate(&raw[HEADER_LEN..HEADER_LEN + ENC_LEN])
             .map_err(|_| Refusal::Open)?;
@@ -318,6 +308,42 @@ impl HybridKey {
             &self.public_key[3 + ML_KEM_PUBLIC_LEN..],
         ))
     }
+}
+
+/// A wrap's bytes, once everything checked before decapsulating holds: the
+/// prefix, base64, format, suite, length, purpose, and that its header names
+/// the recipient whose public key has this SHA-256.
+fn read_wrap(
+    wrap: &str,
+    purpose: Purpose,
+    recipient_sha256: &[u8; 32],
+) -> std::result::Result<Vec<u8>, Refusal> {
+    let body = wrap.strip_prefix(PREFIX).ok_or(Refusal::Prefix)?;
+    let raw = STANDARD.decode(body).map_err(|_| Refusal::Base64)?;
+    // The format and the suite first, whatever the length, so a newer
+    // app's wrap is told apart from a damaged one.
+    if raw.len() < 7 {
+        return Err(Refusal::Length);
+    }
+    if raw[0] != FORMAT {
+        return Err(Refusal::Format);
+    }
+    if u16::from_be_bytes([raw[1], raw[2]]) != KEM_ID
+        || u16::from_be_bytes([raw[3], raw[4]]) != KDF_ID
+        || u16::from_be_bytes([raw[5], raw[6]]) != AEAD_ID
+    {
+        return Err(Refusal::Suite);
+    }
+    if raw.len() != WRAP_LEN {
+        return Err(Refusal::Length);
+    }
+    if raw[7] != purpose as u8 {
+        return Err(Refusal::Purpose);
+    }
+    if raw[8..HEADER_LEN] != recipient_sha256[..] {
+        return Err(Refusal::Recipient);
+    }
+    Ok(raw)
 }
 
 /// A 32-byte secret, copied where it's wiped when dropped.

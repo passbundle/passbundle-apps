@@ -84,6 +84,27 @@ pub fn wrap_key(
     wrap(recipient, purpose, context, &bytes)
 }
 
+/// Checks a wrap's form without opening it, as the server does before it
+/// keeps one: every check made before decapsulating, its header naming the
+/// recipient whose public key has the SHA-256 `recipient_sha256`.
+pub fn check_wrap_form(wrap: &str, purpose: Purpose, recipient_sha256: &[u8; 32]) -> Result<()> {
+    read_wrap(wrap, purpose, recipient_sha256)
+        .map(|_| ())
+        .map_err(Error::from)
+}
+
+/// `wrap` with fixed KEM randomness, for the vectors.
+#[cfg(test)]
+pub(crate) fn wrap_with_randomness(
+    recipient: &[u8],
+    purpose: Purpose,
+    context: &[&str],
+    key: &[u8; 64],
+    randomness: &[u8; 80],
+) -> Result<String> {
+    wrap_with(recipient, purpose, context, key, randomness)
+}
+
 /// Upstream's fingerprint phrase (`KeyService.getFingerprint`) over a hybrid
 /// public key's 1,668 bytes: SHA-256 of the key, HKDF-Expand-SHA256 under
 /// the material (the account's or organization's id) to 32 bytes, read as
