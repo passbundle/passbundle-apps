@@ -492,6 +492,12 @@ class Core {
   late final _testOwnHealthSeenBy = _lib.lookupFunction<_Str1, _Str1>(
     'pb_test_own_health_seen_by',
   );
+  late final _extensionInventorySeenBy = _lib.lookupFunction<_Str1, _Str1>(
+    'pb_extension_inventory_seen_by',
+  );
+  late final _testExtensionInventorySeenBy = _lib.lookupFunction<_Str1, _Str1>(
+    'pb_test_extension_inventory_seen_by',
+  );
   late final _reminders = _lib.lookupFunction<_Str2, _Str2>('pb_reminders');
   late final _reminderPlan = _lib.lookupFunction<_Str0, _Str0>(
     'pb_reminder_plan',
@@ -2349,6 +2355,38 @@ class Core {
     final names = _with([account], (p) => _answer(_ownHealthSeenBy(p[0])));
     return names is List ? names.cast<String>() : const [];
   }
+
+  /// The organizations whose owners and admins see the browser extensions
+  /// on this computer, by name, as the server last said this unlock, and
+  /// whether they see every profile here (a computer the install command
+  /// set up) or work profiles only (meta DESIGN.md, "Browser extension
+  /// management"). No names when none does, and always on a phone.
+  ({List<String> names, bool everyProfile}) extensionInventorySeenBy() {
+    if (isPhone) return (names: const <String>[], everyProfile: false);
+    final answer = _with(
+      [account],
+      (p) => _answer(_extensionInventorySeenBy(p[0])),
+    );
+    if (answer is! Map) return (names: const <String>[], everyProfile: false);
+    final names = answer['names'];
+    return (
+      names: names is List ? names.cast<String>() : const <String>[],
+      everyProfile: answer['everyProfile'] == true,
+    );
+  }
+
+  /// What [extensionInventorySeenBy] answers with instead of the server's,
+  /// for tests, with a core built with its test hooks; null for the core's
+  /// own.
+  @visibleForTesting
+  void testExtensionInventorySeenBy(
+    List<String>? names, {
+    bool everyProfile = true,
+  }) => _with([
+    jsonEncode(
+      names == null ? null : {'names': names, 'everyProfile': everyProfile},
+    ),
+  ], (p) => _answer(_testExtensionInventorySeenBy(p[0])));
 
   /// Names [ownHealthSeenBy] answers with instead of the server's, for
   /// tests, with a core built with its test hooks; null for the core's own.

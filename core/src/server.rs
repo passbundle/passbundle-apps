@@ -63,6 +63,16 @@ impl Device {
     }
 }
 
+/// What the server did with a report of the browser extensions on this
+/// computer (`report_extension_inventory`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExtensionsTaken {
+    /// Kept for the organizations that see it: false once none does.
+    pub kept: bool,
+    /// The server has a newer read from here (this count), kept instead.
+    pub newer: Option<i64>,
+}
+
 /// A signed-in session. The user key opens the vault; the tokens reach the server.
 pub struct Session {
     pub access_token: Zeroizing<String>,
@@ -1660,6 +1670,64 @@ impl Server {
         }
         let body = Self::checked(status, body)?;
         Ok(Some(body["kept"].as_bool() != Some(false)))
+    }
+
+    /// The organizations that see the browser extensions on this person's
+    /// computers, by id and name: those they've joined that have "Browser
+    /// extensions on computers" on (DESIGN.md in the meta repo, "Browser
+    /// extension management"). None when the server doesn't have it (an
+    /// older or other server).
+    pub fn extension_inventory_seen_by(
+        &self,
+        session: &mut Session,
+    ) -> Result<Option<Vec<(String, String)>>> {
+        let (status, body) = self.call_answered(
+            session,
+            "GET",
+            "/api/keykeeper/extension-inventory/seen-by",
+            None,
+        )?;
+        if matches!(status, 404 | 405) {
+            return Ok(None);
+        }
+        let body = Self::checked(status, body)?;
+        Ok(Some(
+            body["data"]
+                .as_array()
+                .map(|orgs| {
+                    orgs.iter()
+                        .filter_map(|o| {
+                            Some((o["id"].as_str()?.to_owned(), o["name"].as_str()?.to_owned()))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+        ))
+    }
+
+    /// Sends the report of the browser extensions on this computer
+    /// (extension_inventory.rs), for the organizations that see it. What the
+    /// server did with it, or None when the server doesn't take it (an older
+    /// or other server).
+    pub fn report_extension_inventory(
+        &self,
+        session: &mut Session,
+        report: &Value,
+    ) -> Result<Option<ExtensionsTaken>> {
+        let (status, body) = self.call_answered(
+            session,
+            "PUT",
+            "/api/keykeeper/extension-inventory",
+            Some(report.clone()),
+        )?;
+        if matches!(status, 404 | 405) {
+            return Ok(None);
+        }
+        let body = Self::checked(status, body)?;
+        Ok(Some(ExtensionsTaken {
+            kept: body["kept"].as_bool() != Some(false),
+            newer: body["newer"].as_i64(),
+        }))
     }
 
     /// Tells the account's organizations' event logs what the person did

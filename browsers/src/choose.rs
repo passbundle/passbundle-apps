@@ -113,6 +113,26 @@ pub fn choose(profiles: &[Profile], email: &str, domains: &[String]) -> Vec<Choi
     choices
 }
 
+/// Whether a profile is a work profile, for the inventory of browser
+/// extensions (DESIGN.md, "Browser extension management", "Which
+/// profiles"): signed in with the person's PassBundle email, or with an
+/// email at one of `domains` (rules 1 and 2 above), or managed by one of them
+/// (Chrome's managing domain). The browser's default profile isn't work by
+/// being the default.
+pub fn is_work(profile: &Profile, email: &str, domains: &[String]) -> bool {
+    let email = email.trim().to_lowercase();
+    let domains: Vec<String> = domains
+        .iter()
+        .map(|d| d.trim().trim_start_matches('@').to_lowercase())
+        .filter(|d| !d.is_empty())
+        .collect();
+    let at_work = |d: &str| domains.iter().any(|w| w == d);
+    let signed_in = profile.email.as_deref().is_some_and(|e| {
+        (!email.is_empty() && e == email) || e.rsplit_once('@').is_some_and(|(_, d)| at_work(d))
+    });
+    signed_in || profile.managed_by.as_deref().is_some_and(at_work)
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -260,5 +280,52 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn a_work_profile_is_signed_in_with_the_persons_email_or_an_organizations_domain() {
+        let mut managed = profile(
+            Browser::Chrome,
+            "Managed",
+            Some("someone@gmail.test"),
+            false,
+        );
+        managed.managed_by = Some("acme.test".into());
+        let domains = vec!["@Acme.test".to_owned()];
+        for (p, work) in [
+            (
+                profile(Browser::Chrome, "Work", Some("ana@acme.test"), false),
+                true,
+            ),
+            (
+                profile(Browser::Edge, "Mine", Some("ana.personal@mail.test"), false),
+                true,
+            ),
+            (
+                profile(Browser::Firefox, "Colleague", Some("bo@acme.test"), false),
+                true,
+            ),
+            (managed, true),
+            (
+                profile(Browser::Chrome, "Home", Some("ana.home@mail.test"), false),
+                false,
+            ),
+            (
+                profile(Browser::Chrome, "Sub", Some("ana@mail.acme.test"), false),
+                false,
+            ),
+            // The default profile, signed in to nothing: not work by being the default.
+            (profile(Browser::Chrome, "Default", None, true), false),
+        ] {
+            assert_eq!(
+                is_work(&p, " Ana.Personal@Mail.test ", &domains),
+                work,
+                "{}",
+                p.name
+            );
+        }
+        // No domains, no email: nothing is work.
+        let work = profile(Browser::Chrome, "Work", Some("ana@acme.test"), false);
+        assert!(!is_work(&work, "", &[]));
     }
 }

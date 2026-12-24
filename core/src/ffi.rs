@@ -207,6 +207,8 @@ fn on_accounts<T>(
     call: impl FnOnce(&mut Accounts) -> T,
 ) -> T {
     let accounts = guard.get_or_insert_with(|| {
+        #[cfg(not(phone))]
+        watch_extensions_here();
         let dir = Store::default_dir();
         Accounts::open(&dir, secrets(&dir))
     });
@@ -910,6 +912,8 @@ pub unsafe extern "C" fn pb_open(dir: *const c_char, memory_secrets: bool) -> *m
     } else {
         Arc::new(OsSecretStore::new(std::path::Path::new(&dir)))
     };
+    #[cfg(not(phone))]
+    watch_extensions_here();
     *APP.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) =
         Some(Accounts::open(std::path::Path::new(&dir), secrets));
     with_accounts(|accounts| opened(accounts))
@@ -4221,6 +4225,63 @@ pub unsafe extern "C" fn pb_own_health_seen_by(account: *const c_char) -> *mut c
     })
 }
 
+/// The organizations whose owners and admins see the browser extensions on
+/// this computer (never what's done in the browser), by name, as the
+/// server's `seen-by` last said this unlock (App::extension_inventory_seen_by),
+/// and whether they see every profile here (a computer the install command
+/// set up) or work profiles only: `{"names": ["Harbor Dental"],
+/// "everyProfile": true}`, with no names when none does, and always on a
+/// phone. For the line Settings shows the person (meta DESIGN.md, "Browser
+/// extension management", "Telling people"). Test builds (the test-hooks
+/// feature) answer what `pb_test_extension_inventory_seen_by` gave instead,
+/// when it gave something.
+///
+/// # Safety
+/// `account` is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_extension_inventory_seen_by(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_app(&account, |app| {
+        #[cfg(feature = "test-hooks")]
+        if let Some(given) = TEST_EXTENSIONS_SEEN_BY
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+        {
+            return given;
+        }
+        #[cfg(not(phone))]
+        let (names, every_profile) = app.extension_inventory_seen_by();
+        #[cfg(phone)]
+        let (names, every_profile): (&[String], bool) = {
+            let _ = app;
+            (&[], false)
+        };
+        json!({ "names": names, "everyProfile": every_profile })
+    })
+}
+
+/// What `pb_extension_inventory_seen_by` answers with instead of the core's
+/// own, for tests (the test-hooks feature): `{"names": [...],
+/// "everyProfile": true}`, replacing any given before, or `null` for the
+/// core's own again.
+#[cfg(feature = "test-hooks")]
+static TEST_EXTENSIONS_SEEN_BY: std::sync::Mutex<Option<Value>> = std::sync::Mutex::new(None);
+
+/// # Safety
+/// `given` is null or a NUL-terminated UTF-8 string, valid for the call.
+#[cfg(feature = "test-hooks")]
+#[no_mangle]
+pub unsafe extern "C" fn pb_test_extension_inventory_seen_by(given: *const c_char) -> *mut c_char {
+    *TEST_EXTENSIONS_SEEN_BY
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+        serde_json::from_str::<Value>(&text(given))
+            .ok()
+            .filter(Value::is_object);
+    out(json!({ "ok": true }))
+}
+
 /// Names `pb_own_health_seen_by` answers with instead of the server's, for
 /// tests (the test-hooks feature): a list, replacing any given before, or
 /// `null` for the core's own again.
@@ -6361,6 +6422,22 @@ pub extern "C" fn pb_update_started() -> *mut c_char {
 
 // Importing from the browsers on this computer (browser_import.rs; meta
 // repo DESIGN.md, "Automatic import"). Computers only.
+
+/// Every account's app looks at this person's browsers for the inventory of
+/// their extensions (extension_inventory.rs): every profile on a computer
+/// the install command set up, work profiles elsewhere. Builds with test
+/// hooks look only at the made-up browsers a test points them at, and the
+/// core's own tests at none (`browsers_here`).
+#[cfg(not(phone))]
+fn watch_extensions_here() {
+    crate::extension_inventory::watch_everywhere(Arc::new(|| {
+        browsers_here().map(|(home, _)| crate::extension_inventory::Here {
+            home,
+            every_profile: crate::managed::computer_is_managed(),
+            computer: None,
+        })
+    }));
+}
 
 /// Where this person's browsers are, and the OS's keys for them. Builds with
 /// test hooks never look at the real ones: only at the made-up browsers a

@@ -271,6 +271,10 @@ fn every_call_on(on: &On, walked: &mut Walked) {
         put("pb_delete_account", pb_delete_account(id, not_it.as_ptr()));
         put("pb_plans", pb_plans(id));
         put("pb_own_health_seen_by", pb_own_health_seen_by(id));
+        put(
+            "pb_extension_inventory_seen_by",
+            pb_extension_inventory_seen_by(id),
+        );
         let viewed = c("viewed");
         put(
             "pb_activity",
@@ -459,7 +463,7 @@ fn every_call_on(on: &On, walked: &mut Walked) {
 
 /// The calls that aren't about a vault, and why: the walk doesn't make
 /// them.
-const NOT_ABOUT_A_VAULT: [(&str, &str); 64] = [
+const NOT_ABOUT_A_VAULT: [(&str, &str); 65] = [
     ("pb_sign_in", "signing in to an account"),
     ("pb_sign_up", "making an account"),
     ("pb_finish_sign_in", "signing in: two-step login"),
@@ -552,6 +556,7 @@ const NOT_ABOUT_A_VAULT: [(&str, &str); 64] = [
     ("pb_test_expiration", "a test hook"),
     ("pb_test_fields", "a test hook"),
     ("pb_test_own_health_seen_by", "a test hook"),
+    ("pb_test_extension_inventory_seen_by", "a test hook"),
     ("pb_test_browsers", "a test hook"),
     ("pb_test_browsers_read", "a test hook"),
     ("pb_test_managed", "a test hook"),
@@ -1551,6 +1556,7 @@ fn every_call_on_a_local_vault_sends_nothing_and_each_refusal_says_so() {
         ("pb_delete_account", ACCOUNT),
         ("pb_plans", ACCOUNT),
         ("pb_own_health_seen_by", ACCOUNT),
+        ("pb_extension_inventory_seen_by", ACCOUNT),
         ("pb_activity", ACCOUNT),
         ("pb_activity_seen", ACCOUNT),
         ("pb_create_collection", ACCOUNT),

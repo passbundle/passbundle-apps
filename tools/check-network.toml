@@ -171,6 +171,10 @@ why = "Tests of deleting an account offline: a port on this computer, loopback o
 uses = ["tiny_http"]
 why = "Tests: a stand-in for the server, on this computer."
 
+["core/tests/extension_inventory.rs"]
+uses = ["tiny_http"]
+why = "Tests: a stand-in for the server, on this computer."
+
 ["core/tests/network.rs"]
 uses = ["std::net::SocketAddr", "std::net::TcpListener", "tiny_http"]
 why = "Tests of the recorder: stand-ins, and a port that must not be reached, on this computer."
