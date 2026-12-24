@@ -74,6 +74,11 @@ pub const WRONG_NUMBER_LABEL: &str = "passbundle helper wrong number v1";
 pub const DIGITS: usize = 6;
 /// The most rounds a comparison has.
 pub const ROUNDS: u8 = 3;
+/// The most rounds a typer counts for one helper key of an entry, and for
+/// the entry across all its keys, between matches; and for a request.
+pub const ROUNDS_PER_KEY: u8 = 3;
+pub const ROUNDS_PER_ENTRY: u8 = 6;
+pub const ROUNDS_PER_REQUEST: u8 = 3;
 
 /// What the asking device says when the user key it opened doesn't open the
 /// account's key pair with the hash its number bound.
@@ -1342,6 +1347,10 @@ pub enum OrderRefusal {
     NotAKey,
     /// What the order keeps can't make the number.
     Unreadable,
+    /// The rounds this key, entry, or request may take are used up.
+    TooManyTries,
+    /// An approval is one comparison: there's no second for a request.
+    OneComparison,
 }
 
 impl OrderRefusal {
@@ -1363,6 +1372,8 @@ impl OrderRefusal {
             OrderRefusal::Done => "done",
             OrderRefusal::NotAKey => "not a key",
             OrderRefusal::Unreadable => "unreadable",
+            OrderRefusal::TooManyTries => "too many tries",
+            OrderRefusal::OneComparison => "one comparison",
         }
     }
 
@@ -1412,12 +1423,60 @@ struct TyperRound {
 /// for the current round, after its nonce, matching the kept commitment;
 /// one typed number a round. A reveal that doesn't match, a changed input,
 /// or a wrong number ends everything.
+///
+/// Its rounds are counted from the moment each nonce is made to be sent,
+/// whatever then happens: three a helper key and six an entry until a match
+/// when confirming (across new comparisons too, `again`), three a request
+/// when approving. At either limit no new commitment is taken. Only
+/// `KeptOrder::nonce` gives a nonce out, once its count is on disk.
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TyperOrder {
     protocol: Protocol,
     id: String,
     rounds: Vec<TyperRound>,
     ended: bool,
+    #[serde(default)]
+    tries: Tries,
+}
+
+/// The rounds a typer has counted since its last match: each one from the
+/// moment its nonce is made to be sent, written down with it, whether the
+/// round then matches, mismatches, runs out, or fails, since a server in
+/// the middle sees both numbers once the shower reveals and can drop every
+/// round that won't match before anyone types. Only a match clears it:
+/// nothing the server sends (a new key, a new list, an invitation), nor a
+/// restart, nor a new comparison does.
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+struct Tries {
+    total: u8,
+    keys: Vec<KeyTries>,
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct KeyTries {
+    #[serde(with = "b64_32")]
+    key_sha256: [u8; 32],
+    rounds: u8,
+}
+
+impl Tries {
+    fn for_key(&self, key_sha256: &[u8; 32]) -> u8 {
+        self.keys
+            .iter()
+            .find(|k| k.key_sha256 == *key_sha256)
+            .map_or(0, |k| k.rounds)
+    }
+
+    fn count(&mut self, key_sha256: [u8; 32]) {
+        self.total = self.total.saturating_add(1);
+        match self.keys.iter_mut().find(|k| k.key_sha256 == key_sha256) {
+            Some(k) => k.rounds = k.rounds.saturating_add(1),
+            None => self.keys.push(KeyTries {
+                key_sha256,
+                rounds: 1,
+            }),
+        }
+    }
 }
 
 impl TyperOrder {
@@ -1429,6 +1488,7 @@ impl TyperOrder {
             id: id.to_owned(),
             rounds: Vec::new(),
             ended: false,
+            tries: Tries::default(),
         }
     }
 
@@ -1438,6 +1498,38 @@ impl TyperOrder {
 
     pub fn id(&self) -> &str {
         &self.id
+    }
+
+    /// How many rounds it has counted since its last match.
+    pub fn tries_counted(&self) -> u8 {
+        self.tries.total
+    }
+
+    /// A new comparison for the same entry, when the person checks the
+    /// helper again: its rounds start over, the rounds it counted don't.
+    /// An approval is one comparison a request.
+    pub fn again(&mut self) -> Step<()> {
+        if self.protocol == Protocol::Approval {
+            return Err(OrderRefusal::OneComparison);
+        }
+        self.rounds.clear();
+        self.ended = false;
+        Ok(())
+    }
+
+    /// Whether a round with this key may still be counted: three a key and
+    /// six an entry when confirming, three a request when approving.
+    fn may_count(&self, key_sha256: &[u8; 32]) -> bool {
+        match self.protocol {
+            Protocol::Confirm => {
+                self.tries.total < ROUNDS_PER_ENTRY
+                    && self.tries.for_key(key_sha256) < ROUNDS_PER_KEY
+            }
+            // Three a request already: its rounds are numbered 1 to 3, one
+            // comparison a request (`again`), and its record stays while
+            // it counts (`may_forget`).
+            Protocol::Approval => true,
+        }
     }
 
     /// Whether it ended with the warning.
@@ -1492,6 +1584,9 @@ impl TyperOrder {
         if hybrid::check_public_key(key).is_err() {
             return Err(OrderRefusal::NotAKey);
         }
+        if !self.may_count(&key_sha256(key)) {
+            return Err(OrderRefusal::TooManyTries);
+        }
         self.rounds.push(TyperRound {
             round,
             key: key.to_vec(),
@@ -1523,14 +1618,22 @@ impl TyperOrder {
     }
 
     /// The typer's nonce for the round, made once its inputs are frozen and
-    /// kept: asked again, the same one.
-    pub fn nonce(&mut self, round: u8) -> Step<[u8; 32]> {
+    /// kept, and counted as it's made: asked again, the same one. Only
+    /// `KeptOrder::nonce` gives it out, once the count is on disk.
+    fn nonce(&mut self, round: u8) -> Step<[u8; 32]> {
         self.open()?;
         let current = self.current(round)?;
         if current.inputs.is_none() {
             return Err(OrderRefusal::NoInputs);
         }
-        Ok(*current.nonce.get_or_insert_with(new_nonce))
+        if let Some(nonce) = current.nonce {
+            return Ok(nonce);
+        }
+        let nonce = new_nonce();
+        current.nonce = Some(nonce);
+        let key = key_sha256(&current.key);
+        self.tries.count(key);
+        Ok(nonce)
     }
 
     /// Takes the shower's revealed nonce: only for the current round, only
@@ -1565,6 +1668,8 @@ impl TyperOrder {
         if !matches {
             return Err(self.end(OrderRefusal::Mismatch));
         }
+        // A match clears the count.
+        self.tries = Tries::default();
         Ok(())
     }
 
@@ -1941,6 +2046,10 @@ pub trait Order: Clone + PartialEq + Serialize + serde::de::DeserializeOwned {
     const ROLE: &'static str;
     fn protocol(&self) -> Protocol;
     fn id(&self) -> &str;
+    /// Whether its record may be deleted.
+    fn may_forget(&self) -> bool {
+        true
+    }
 }
 
 impl Order for TyperOrder {
@@ -1950,6 +2059,10 @@ impl Order for TyperOrder {
     }
     fn id(&self) -> &str {
         &self.id
+    }
+    /// Not while it counts rounds: deleting it would clear them.
+    fn may_forget(&self) -> bool {
+        self.tries.total == 0
     }
 }
 
@@ -2040,8 +2153,14 @@ impl<T: Order> KeptOrder<T> {
 
     /// Deletes the record, once the request or confirmation is over for
     /// good (finished, ended, or canceled): a comparison still going whose
-    /// record is gone could take a round again.
+    /// record is gone could take a round again. A typer's isn't deleted
+    /// while it counts rounds since its last match.
     pub fn forget(self) -> Result<()> {
+        if !self.order.may_forget() {
+            return Err(Error::Refused(
+                "This comparison's rounds are kept until one matches, so its record stays.",
+            ));
+        }
         self.store.remove_existing(&self.name)
     }
 
@@ -2056,6 +2175,14 @@ impl<T: Order> KeptOrder<T> {
             self.order = next;
         }
         Ok(answer)
+    }
+}
+
+impl KeptOrder<TyperOrder> {
+    /// The typer's nonce for the round, to send: counted against the
+    /// comparison's tries and written to disk before it's given.
+    pub fn nonce(&mut self, round: u8) -> Result<Step<[u8; 32]>> {
+        self.step(|o| o.nonce(round))
     }
 }
 

@@ -1686,3 +1686,219 @@ fn a_record_with_another_label_or_one_field_changed_is_refused() {
     assert!(!changed(&|e| e.kind = HelperKind::Family));
     assert!(!changed(&|e| e.key_sha256 = [0u8; 32]));
 }
+
+/// Six different valid keys, as a server that swaps the helper key each
+/// round would offer them.
+fn six_keys(v: &Value) -> Vec<Vec<u8>> {
+    [
+        "cleo helper",
+        "eve",
+        "cleo new helper",
+        "dev helper",
+        "ana helper",
+        "carl account",
+    ]
+    .iter()
+    .map(|n| public(v, n))
+    .collect()
+}
+
+/// Takes a round with this key and sends its nonce, as the person's device
+/// does before anyone types; the stand-in then drops it.
+fn send_a_round(kept: &mut KeptOrder<TyperOrder>, round: u8, key: &[u8]) -> Step<()> {
+    kept.step(|o| o.commit(round, key, &[round; 32])).unwrap()?;
+    kept.step(|o| o.freeze(round, b"inputs")).unwrap()?;
+    kept.nonce(round).unwrap().map(|_| ())
+}
+
+#[test]
+fn a_stand_in_that_aborts_and_swaps_keys_is_stopped_at_six() {
+    let v = vectors();
+    let e = entry(&v, "Cleo, named by Ben");
+    let keys = six_keys(&v);
+    let dir = scratch("six");
+    let fresh = TyperOrder::new(Protocol::Confirm, s(&e["id"]));
+    let mut kept = KeptOrder::open(Store::new(&dir), fresh).unwrap();
+    // Two comparisons of three rounds, a new key each round, every one
+    // dropped once the shower revealed: six rounds counted.
+    let mut sent = 0;
+    for (i, key) in keys.iter().enumerate() {
+        let round = (i % 3) as u8 + 1;
+        if round == 1 && i > 0 {
+            kept.step(|o| o.again()).unwrap().unwrap();
+        }
+        send_a_round(&mut kept, round, key).unwrap();
+        sent += 1;
+    }
+    assert_eq!(sent, 6);
+    assert_eq!(kept.order().tries_counted(), 6);
+    // A seventh: no new commitment is taken, for any key, old or new.
+    kept.step(|o| o.again()).unwrap().unwrap();
+    for key in keys.iter().chain([public(&v, "request")].iter()) {
+        assert_eq!(
+            kept.step(|o| o.commit(1, key, &[1; 32])).unwrap(),
+            Err(OrderRefusal::TooManyTries)
+        );
+    }
+    // Three a key: one key three times is stopped there, another key isn't.
+    let other = entry(&v, "Dev, named by Ben");
+    let mut kept = KeptOrder::open(
+        Store::new(&dir),
+        TyperOrder::new(Protocol::Confirm, s(&other["id"])),
+    )
+    .unwrap();
+    for round in 1..=3 {
+        send_a_round(&mut kept, round, &keys[0]).unwrap();
+    }
+    kept.step(|o| o.again()).unwrap().unwrap();
+    assert_eq!(
+        kept.step(|o| o.commit(1, &keys[0], &[1; 32])).unwrap(),
+        Err(OrderRefusal::TooManyTries)
+    );
+    send_a_round(&mut kept, 1, &keys[1]).unwrap();
+    // A round taken but whose nonce never left counts nothing.
+    let third = entry(&v, "Ana, an owner of Ben's family");
+    let mut kept = KeptOrder::open(
+        Store::new(&dir),
+        TyperOrder::new(Protocol::Confirm, s(&third["id"])),
+    )
+    .unwrap();
+    kept.step(|o| o.commit(1, &keys[0], &[1; 32]))
+        .unwrap()
+        .unwrap();
+    assert_eq!(kept.order().tries_counted(), 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_count_survives_a_restart_between_saving_and_sending() {
+    let v = vectors();
+    let e = entry(&v, "Cleo, named by Ben");
+    let keys = six_keys(&v);
+    let dir = scratch("survives");
+    let fresh = TyperOrder::new(Protocol::Confirm, s(&e["id"]));
+    for (i, key) in keys.iter().enumerate() {
+        // Each round's nonce is saved, then PassBundle stops before sending it.
+        let mut kept = KeptOrder::open(Store::new(&dir), fresh.clone()).unwrap();
+        let round = (i % 3) as u8 + 1;
+        if round == 1 && i > 0 {
+            kept.step(|o| o.again()).unwrap().unwrap();
+        }
+        send_a_round(&mut kept, round, key).unwrap();
+        drop(kept);
+        let back = KeptOrder::open(Store::new(&dir), fresh.clone()).unwrap();
+        assert_eq!(back.order().tries_counted() as usize, i + 1);
+    }
+    let mut kept = KeptOrder::open(Store::new(&dir), fresh.clone()).unwrap();
+    kept.step(|o| o.again()).unwrap().unwrap();
+    assert_eq!(
+        kept.step(|o| o.commit(1, &keys[0], &[1; 32])).unwrap(),
+        Err(OrderRefusal::TooManyTries)
+    );
+    // Nor can the record be deleted to start over while it counts rounds.
+    assert!(kept.forget().is_err());
+    let kept = KeptOrder::open(Store::new(&dir), fresh.clone()).unwrap();
+    assert_eq!(kept.order().tries_counted(), 6);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_match_clears_the_entrys_count_and_nothing_else_does() {
+    let v = vectors();
+    let e = entry(&v, "Cleo, named by Ben");
+    let entry_id = s(&e["id"]);
+    let keys = six_keys(&v);
+    let helper_key = hybrid_key(&v, "cleo helper");
+    let inputs = NumberInputs::Confirm {
+        person_id: s(&e["personId"]).to_owned(),
+        person_email: s(&e["personEmail"]).to_owned(),
+        helper_id: s(&e["helperId"]).to_owned(),
+        helper_email: s(&e["helperEmail"]).to_owned(),
+        person_key_sha256: h32(&e["personKeySha256"]),
+    }
+    .encode();
+    let dir = scratch("clears");
+    let fresh = TyperOrder::new(Protocol::Confirm, entry_id);
+    let mut kept = KeptOrder::open(Store::new(&dir), fresh.clone()).unwrap();
+    // Five dropped rounds, with another key each, across two comparisons
+    // and a restart: all still counted.
+    for (i, key) in keys[1..].iter().enumerate() {
+        let round = (i % 3) as u8 + 1;
+        if round == 1 && i > 0 {
+            kept.step(|o| o.again()).unwrap().unwrap();
+        }
+        send_a_round(&mut kept, round, key).unwrap();
+    }
+    let mut kept = KeptOrder::open(Store::new(&dir), fresh.clone()).unwrap();
+    assert_eq!(kept.order().tries_counted(), 5);
+    // The sixth round matches: the count is cleared.
+    let mut shower = ShowerOrder::new(
+        Protocol::Confirm,
+        entry_id,
+        key_sha256(helper_key.public_key()),
+    );
+    let c = shower.commit(1).unwrap();
+    kept.step(|o| o.again()).unwrap().unwrap();
+    assert_eq!(
+        kept.order().tries_counted(),
+        5,
+        "a new comparison clears nothing"
+    );
+    kept.step(|o| o.commit(1, helper_key.public_key(), &c))
+        .unwrap()
+        .unwrap();
+    kept.step(|o| o.freeze(1, &inputs)).unwrap().unwrap();
+    let n = kept.nonce(1).unwrap().unwrap();
+    assert_eq!(kept.order().tries_counted(), 6);
+    shower.typer_nonce(1, &n).unwrap();
+    shower.freeze(1, &inputs).unwrap();
+    kept.step(|o| o.reveal(1, &shower.reveal(1).unwrap()))
+        .unwrap()
+        .unwrap();
+    let digits = shower.number(1).unwrap().digits();
+    kept.step(|o| o.type_number(1, &digits)).unwrap().unwrap();
+    assert_eq!(kept.order().tries_counted(), 0);
+    // Checking the helper again later (a replaced key) starts from none.
+    kept.step(|o| o.again()).unwrap().unwrap();
+    for round in 1..=3 {
+        send_a_round(&mut kept, round, &keys[round as usize]).unwrap();
+    }
+    assert_eq!(kept.order().tries_counted(), 3);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_approval_counts_three_rounds_a_request_on_the_helpers_device() {
+    let v = vectors();
+    let request_id = s(&v["approvals"][0]["requestId"]);
+    let key = public(&v, "request");
+    let dir = scratch("approval-tries");
+    let mut kept = KeptOrder::open(
+        Store::new(&dir),
+        TyperOrder::new(Protocol::Approval, request_id),
+    )
+    .unwrap();
+    for round in 1..=3 {
+        send_a_round(&mut kept, round, &key).unwrap();
+    }
+    assert_eq!(kept.order().tries_counted(), ROUNDS_PER_REQUEST);
+    // No second comparison for a request, nor a fourth round.
+    assert_eq!(
+        kept.step(|o| o.again()).unwrap(),
+        Err(OrderRefusal::OneComparison)
+    );
+    assert_eq!(
+        kept.step(|o| o.commit(4, &key, &[4; 32])).unwrap(),
+        Err(OrderRefusal::AboveThree)
+    );
+    assert!(kept.forget().is_err());
+    // Another helper's device taking it over at round 3 counts its own.
+    let mut other = KeptOrder::open(
+        Store::new(scratch("approval-other")),
+        TyperOrder::new(Protocol::Approval, request_id),
+    )
+    .unwrap();
+    send_a_round(&mut other, 3, &key).unwrap();
+    assert_eq!(other.order().tries_counted(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
