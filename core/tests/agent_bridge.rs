@@ -27,12 +27,24 @@
 use std::ffi::{c_char, CStr, CString};
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use passbundle_core::agent::{Agent, StartedAgent};
 use passbundle_core::ffi::*;
 use passbundle_core::store::{Settings, Store};
 use serde_json::Value;
+
+/// The bridge is the whole program's: one set of accounts (`pb_open`), one
+/// agent (`pb_use_agent_home`), one lock. Each test here holds this while it
+/// uses it, so they take turns: at once, each opened the other's accounts
+/// and asked the other's agent, and one's work under the lock (a local
+/// vault's key, derived as it opens) held up the other's `pb_accounts`.
+static BRIDGE: Mutex<()> = Mutex::new(());
+
+fn bridge() -> MutexGuard<'static, ()> {
+    BRIDGE.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// What a call answered, as JSON, freed with `pb_free`.
 fn answer(ptr: *mut c_char) -> Value {
@@ -56,6 +68,7 @@ impl Drop for Stops {
 
 #[test]
 fn waiting_for_an_agent_thats_starting_doesnt_hold_up_the_rest_of_the_app() {
+    let _bridge = bridge();
     let Some(program) = std::env::var_os("PB_TEST_AGENT").map(PathBuf::from) else {
         eprintln!("PB_TEST_AGENT isn't set; skipping the agent tests.");
         return;
@@ -360,6 +373,7 @@ mod removals {
 
     #[test]
     fn signing_out_and_a_local_vaults_changes_tell_the_agent_without_holding_the_accounts() {
+        let _bridge = super::bridge();
         let Some(program) = std::env::var_os("PB_TEST_AGENT").map(PathBuf::from) else {
             eprintln!("PB_TEST_AGENT isn't set; skipping the agent tests.");
             return;
