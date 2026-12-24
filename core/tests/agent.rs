@@ -313,6 +313,9 @@ fn the_app_turns_it_on_unlocks_with_it_and_signing_out_turns_it_off() {
     );
 
     app.sign_out();
+    // The agent is told after, as the bridge tells it once it lets go of
+    // the accounts (ffi.rs, `on_accounts`).
+    app.run_agent_removals();
     assert_eq!(
         Agent::connect(
             &agent.address,
@@ -503,6 +506,13 @@ fn each_account_has_its_own_and_signing_out_of_one_leaves_the_other() {
             .status()
             .unwrap()
     };
+    // Signing out never asks the agent itself: what holds the accounts
+    // tells it after letting go (ffi.rs, `on_accounts`).
+    assert_eq!(
+        status(v["sync"]["profile"]["id"].as_str().unwrap()),
+        Status::SetUp
+    );
+    accounts.run_agent_removals();
     assert_eq!(
         status(v["sync"]["profile"]["id"].as_str().unwrap()),
         Status::NotSetUp
@@ -617,6 +627,9 @@ fn a_local_vault_keeps_its_own_key_under_its_id_here_beside_an_account_with_its_
     );
     std::fs::write(dir.join("local").join(id).join("vault"), &file).unwrap();
     accounts.local_open(id, &password).unwrap();
+    // The agent is told after, as the bridge tells it once it lets go of
+    // the accounts (ffi.rs, `on_accounts`): here, nothing.
+    accounts.run_agent_removals();
     assert_eq!(accounts.local_biometric_status(id).unwrap(), Status::SetUp);
 
     // A new master password set elsewhere (the vectors' save 5): the old key
@@ -631,6 +644,7 @@ fn a_local_vault_keeps_its_own_key_under_its_id_here_beside_an_account_with_its_
     assert_eq!(accounts.local_biometric_status(id).unwrap(), Status::SetUp);
     let password = b64(&v["newPassword"]["passwordBytes"]);
     accounts.local_open(id, &password).unwrap();
+    accounts.run_agent_removals();
     assert_eq!(
         accounts.local_biometric_status(id).unwrap(),
         Status::NotSetUp
@@ -647,6 +661,7 @@ fn a_local_vault_keeps_its_own_key_under_its_id_here_beside_an_account_with_its_
     accounts
         .local_new_password(id, &password, new.as_bytes())
         .unwrap();
+    accounts.run_agent_removals();
     assert_eq!(
         accounts.local_biometric_status(id).unwrap(),
         Status::NotSetUp
@@ -660,6 +675,7 @@ fn a_local_vault_keeps_its_own_key_under_its_id_here_beside_an_account_with_its_
     assert!(accounts.local_biometric_enroll(id).unwrap());
     accounts.restore_open(&backup, &password).unwrap();
     assert_eq!(accounts.restore(id).unwrap(), id);
+    accounts.run_agent_removals();
     assert_eq!(
         accounts.local_biometric_status(id).unwrap(),
         Status::NotSetUp
@@ -670,6 +686,8 @@ fn a_local_vault_keeps_its_own_key_under_its_id_here_beside_an_account_with_its_
     agent.answers(&[true]);
     assert!(accounts.local_biometric_enroll(id).unwrap());
     accounts.delete_local(id, &password).unwrap();
+    assert_eq!(agent.connect(id).status().unwrap(), Status::SetUp);
+    accounts.run_agent_removals();
     assert_eq!(agent.connect(id).status().unwrap(), Status::NotSetUp);
     assert_eq!(agent.connect(vault_id).status().unwrap(), Status::SetUp);
     let _ = std::fs::remove_dir_all(&dir);

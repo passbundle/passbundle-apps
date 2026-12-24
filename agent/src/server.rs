@@ -272,12 +272,9 @@ mod tests {
 
     #[test]
     fn only_a_connections_first_frame_names_the_caller() {
-        use base64::{engine::general_purpose::STANDARD, Engine};
-        use rsa::{
-            pkcs8::{DecodePrivateKey, EncodePublicKey},
-            Oaep, RsaPrivateKey,
-        };
         use serde_json::json;
+
+        use crate::hybrid::{HybridKey, Purpose};
         let asked = Arc::new(Asked(std::sync::Mutex::new(Vec::new())));
         let address = serving("hello", this_one(), Box::new(Arc::clone(&asked)));
         let mut client = ipc::connect(&address).unwrap();
@@ -287,30 +284,28 @@ mod tests {
         // The host's hello, then one from whoever started it.
         send(json!({ HELLO: { "browser": "Firefox" } }));
         send(json!({ HELLO: { "browser": "the PassBundle app" } }));
-        let vectors: serde_json::Value =
-            serde_json::from_str(include_str!("../tests/vectors/native-messaging.json")).unwrap();
-        let der = STANDARD
-            .decode(vectors["rsa"]["privateKeyPkcs8"].as_str().unwrap())
-            .unwrap();
-        let key = RsaPrivateKey::from_pkcs8_der(&der).unwrap();
-        let public = key.to_public_key().to_public_key_der().unwrap();
+        let key = HybridKey::generate();
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_millis() as i64;
         send(json!({ "appId": "a", "message": {
             "command": "setupEncryption",
-            "publicKey": STANDARD.encode(public.as_bytes()),
+            "publicKey": key.public_key_base64(),
+            "userId": "u",
             "timestamp": now,
         } }));
         drop(send);
         let reply: serde_json::Value =
             serde_json::from_slice(&read_frame(&mut client).unwrap().unwrap()).unwrap();
-        let wrapped = STANDARD
-            .decode(reply["sharedSecret"].as_str().unwrap())
+        let shared = key
+            .open(
+                reply["sharedSecret"].as_str().unwrap(),
+                Purpose::AgentSession,
+                &["u"],
+            )
             .unwrap();
-        let shared = key.decrypt(Oaep::new::<sha1::Sha1>(), &wrapped).unwrap();
-        let session = crate::channel::SessionKey::from_test_bytes(&shared);
+        let session = crate::channel::SessionKey::from_test_bytes(&shared[..]);
         let message = json!({
             "command": "authenticateWithBiometrics", "messageId": 1, "userId": "u", "timestamp": now,
         });

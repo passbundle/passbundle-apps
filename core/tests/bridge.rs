@@ -5,12 +5,13 @@
 //! no other build.
 
 /// What catches a panic: the helpers in ffi.rs that do, and the std's own.
-const CATCHES: [&str; 14] = [
+const CATCHES: [&str; 15] = [
     "accounts_value(",
     "app_value(",
     "attachment_then(",
     "catch_unwind(",
     "caught(",
+    "gathered_then(",
     "hand_over(",
     "on_updates(",
     "security_key_sign_in(",
