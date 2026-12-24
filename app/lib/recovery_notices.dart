@@ -50,6 +50,7 @@ import 'getting_back_in.dart'
         waitingLead;
 import 'sign_in_history.dart' show openSignInHistory;
 import 'sign_in_requests.dart' show LocationCredit;
+import 'unlocked_reset.dart' show mayResetHere, resetFromSettings, resetTitle;
 import 'theme.dart';
 import 'vault.dart' show showMessage;
 import 'widgets.dart';
@@ -947,31 +948,65 @@ Future<bool> answerNotMe(
     return false;
   }
   final signedOut = answer.body['signedOut'] as String? ?? device;
-  final words = answer.body['newPasswordSet'] == true
-      ? '$signedOut was signed out. Your master password was changed there, '
-            'so get back in your own way: from a device that still unlocks, '
-            'or with your recovery code if you made a new one since. Once '
-            "you're back in, change your encryption key in the web vault."
+  // That device set a new master password the person never knew: nothing
+  // asks for it (the server marks nothing, RW2-1), and where this device
+  // unlocks with a PIN or biometrics, they set their own here, without it.
+  final newPasswordSet = answer.body['newPasswordSet'] == true;
+  final resetHere =
+      newPasswordSet &&
+      account.id == Core.account &&
+      await mayResetHere(account.id);
+  if (!context.mounted) return true;
+  final words = newPasswordSet
+      ? notMeSetYourOwn(signedOut)
       : answer.body['mustChangePassword'] == true
       ? '$signedOut was signed out. Every device will ask for a new master '
             'password at its next unlock.'
       : '$signedOut was signed out.';
-  await showDialog<void>(
+  final reset = await showDialog<bool>(
     context: context,
     builder: (context) => AlertDialog(
       key: const ValueKey('not-me-done'),
       title: const Text("This wasn't me"),
       content: SizedBox(width: 420, child: Text(words)),
       actions: [
-        FilledButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Close'),
-        ),
+        if (resetHere) ...[
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Close'),
+          ),
+          FilledButton(
+            key: const ValueKey('not-me-reset-here'),
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text(resetTitle),
+          ),
+        ] else
+          FilledButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Close'),
+          ),
       ],
     ),
   );
+  if (reset == true && context.mounted) {
+    await resetFromSettings(
+      context,
+      account: account.id,
+      email: account.email,
+      server: account.server,
+    );
+  }
   return true;
 }
+
+/// "This wasn't me" done, where that device set a new master password the
+/// person never knew (the web build's words): set their own from a device
+/// that still unlocks, which never asks for it, then change the key.
+String notMeSetYourOwn(String device) =>
+    "$device was signed out. It set a new master password, which you don't "
+    'know. Set your own from PassBundle on a phone or computer of yours that '
+    "still unlocks: it won't ask for the one that device set. Then change "
+    'your encryption key in the web vault.';
 
 /// The server's sentence for a recovery the sessions ended after, with the
 /// sign-in history a button away.

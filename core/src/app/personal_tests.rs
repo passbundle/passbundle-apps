@@ -56,6 +56,8 @@ struct StandIn {
     location_source: Value,
     /// The waiting list's open requests and what ended lately.
     waiting: (Value, Value),
+    /// "This wasn't me"'s answer about `request-1`.
+    not_me: Value,
 }
 impl StandIn {
     fn new() -> Self {
@@ -68,6 +70,7 @@ impl StandIn {
             expired: false,
             remembered: false,
             checkups: 0,
+            not_me: json!({"signedOut":"Phone","mustChangePassword":true,"newPasswordSet":false}),
             // A confirmed contact for View, and one for Takeover that only
             // accepted: neither can take the account over.
             trusted: Some(json!({"data":[{"type":0,"status":2},{"type":1,"status":1}]})),
@@ -132,9 +135,7 @@ impl StandIn {
             "/api/keykeeper/recovery/requests/request-1/cancel" => {
                 json!({"id":"request-1","canceled":true,"kind":"code","device":null,"afterRelease":true})
             }
-            "/api/keykeeper/recovered/request-1/not-me" => {
-                json!({"signedOut":"Phone","mustChangePassword":true,"newPasswordSet":false})
-            }
+            "/api/keykeeper/recovered/request-1/not-me" => self.not_me.clone(),
             "/api/keykeeper/sign-ins" => {
                 json!({"signedIn":[],"data":[],"locationSource":self.location_source,"keptDays":90})
             }
@@ -1027,5 +1028,28 @@ fn beside_the_app_the_waiting_list_is_read_without_keeping_anything() {
         let list = app.recovery_waiting().unwrap();
         assert_eq!(list["data"].as_array().unwrap().len(), 2);
         assert!(app.store.read("recovery-notices.json").is_none());
+    });
+}
+
+/// "This wasn't me" about a recovery that set a new master password (every
+/// kind but a lost second step's): the person never knew that one, so nothing
+/// here asks them for a new master password then, as the server says now
+/// (passbundle-server, RW2-1), and even where an older server says otherwise.
+/// About a lost second step's, the master password is the person's own, and
+/// the next unlock asks for a new one.
+#[test]
+fn this_wasnt_me_asks_for_no_master_password_the_person_never_knew() {
+    sample(|app, _, state| {
+        let marked = |app: &mut App| app.recovery_flags().unwrap()["mustChangePassword"].clone();
+        for (must_change, new_set) in [(false, true), (true, true)] {
+            state.lock().unwrap().not_me = json!({"signedOut":"Phone","mustChangePassword":must_change,"newPasswordSet":new_set});
+            let answer = app.recovered_not_me("request-1").unwrap();
+            assert_eq!(answer["newPasswordSet"], true);
+            assert_eq!(marked(app), false, "{must_change} {new_set}");
+        }
+        state.lock().unwrap().not_me =
+            json!({"signedOut":"Phone","mustChangePassword":true,"newPasswordSet":false});
+        app.recovered_not_me("request-1").unwrap();
+        assert_eq!(marked(app), true);
     });
 }

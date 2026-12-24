@@ -346,9 +346,14 @@ List<String> _browser() {
 Future<(_Server, String)> _signedIn(
   WidgetTester t, {
   void Function(_Server)? setup,
+  bool seals = false,
 }) async {
   final s = await _serve(t);
   setup?.call(s);
+  if (seals) {
+    Core().useDeviceSeal(true);
+    addTearDown(() => Core().useDeviceSeal(false));
+  }
   final dir = openEmpty();
   t.view.devicePixelRatio = 1;
   t.view.physicalSize = _computer;
@@ -918,31 +923,72 @@ void main() {
     },
   );
 
+  // The server's answer once a recovery set a new master password: the
+  // person never knew it, so nothing asks for a new one (RW2-1), and the
+  // answer says to set their own from a device that still unlocks, without
+  // the one that device set.
+  const newPasswordSet = {
+    'signedOut': _firefox,
+    'mustChangePassword': false,
+    'newPasswordSet': true,
+  };
+  const setYourOwn =
+      "$_firefox was signed out. It set a new master password, which you don't know. Set your own from PassBundle on a phone or computer of yours that still unlocks: it won't ask for the one that device set. Then change your encryption key in the web vault.";
+
   testWidgets(
-    'This wasn\'t me after a recovery that set a new master password says to get back in your own way',
+    'This wasn\'t me after a recovery that set a new master password says to set your own from a device that still unlocks, and asks for no master password',
     (t) async {
       final (s, _) = await _signedIn(
         t,
         setup: (s) {
           s.recovered = recovered();
-          s.notMe = {
-            'signedOut': _firefox,
-            'mustChangePassword': true,
-            'newPasswordSet': true,
-          };
+          s.notMe = newPasswordSet;
         },
       );
       await pumpUntil(t, find.text(recoveredWords));
       await _tap(t, notMe);
       await _tap(t, find.byKey(const ValueKey('not-me-confirm')));
       await pumpUntil(t, find.byKey(const ValueKey('not-me-done')));
-      expect(
-        find.text(
-          "$_firefox was signed out. Your master password was changed there, so get back in your own way: from a device that still unlocks, or with your recovery code if you made a new one since. Once you're back in, change your encryption key in the web vault.",
-        ),
-        findsOneWidget,
-      );
+      expect(find.text(setYourOwn), findsOneWidget);
+      // No PIN or biometrics here: nothing to set it with on this device.
+      expect(find.text('Set a new master password'), findsNothing);
       expect(s.sent, ['POST /api/keykeeper/recovered/$_id/not-me']);
+      expect(
+        Core().recoveryFlagsNow(Core.account)['mustChangePassword'],
+        false,
+      );
+      await _tap(t, find.text('Close'));
+      expect(find.byType(MustChangePasswordScreen), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'where this device unlocks with a PIN, that answer sets a new master password here, without the one that device set',
+    (t) async {
+      await _signedIn(
+        t,
+        seals: true,
+        setup: (s) {
+          s.recovered = recovered();
+          s.notMe = newPasswordSet;
+        },
+      );
+      final set = await t.runAsync(() => Core.setPin(samplePassword, '2580'));
+      expect(set?.ok, isTrue, reason: set?.error);
+      await pumpUntil(t, find.text(recoveredWords));
+      await _tap(t, notMe);
+      await _tap(t, find.byKey(const ValueKey('not-me-confirm')));
+      await pumpUntil(t, find.byKey(const ValueKey('not-me-done')));
+      expect(find.text(setYourOwn), findsOneWidget);
+      await _tap(t, find.text('Set a new master password'));
+      // The reset from this device: its own unlock first, never the master
+      // password.
+      await pumpUntil(t, find.byKey(const ValueKey('reset-unlock')));
+      expect(find.text('First, unlock with your PIN.'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('account-current-password')),
+        findsNothing,
+      );
     },
   );
 

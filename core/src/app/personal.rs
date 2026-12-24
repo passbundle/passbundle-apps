@@ -609,6 +609,14 @@ impl App {
         Ok(v)
     }
 
+    /// "This wasn't me" for a recovery another device finished: `{signedOut,
+    /// mustChangePassword, newPasswordSet}`. Where it says the next unlock
+    /// asks for a new master password, the kept sync is marked so at once,
+    /// but never where that recovery set a new one (`newPasswordSet`, every
+    /// kind but a lost second step's): the person never knew it, so nothing
+    /// may ask them for it (passbundle-server, RW2-1), even where an older
+    /// server says otherwise. They set their own from a device that still
+    /// unlocks.
     pub fn recovered_not_me(&mut self, id: &str) -> Result<Value> {
         let v = self.request(Request::NotMe(id))?;
         let valid = fields(
@@ -616,7 +624,7 @@ impl App {
             &["signedOut"],
             &["mustChangePassword", "newPasswordSet"],
         );
-        if valid && v["mustChangePassword"] == true {
+        if valid && v["mustChangePassword"] == true && v["newPasswordSet"] != true {
             let mut sync = self.kept_profile()?;
             sync["profile"]["keykeeperMustChangePassword"] = true.into();
             self.store.save_sync(&sync.to_string())?;

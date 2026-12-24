@@ -311,6 +311,24 @@ class _ResetUnlockDialogState extends State<_ResetUnlockDialog> {
   );
 }
 
+/// What can make the unlock a reset from this device takes, for [account]:
+/// its PIN, and its biometrics' name where they're set up.
+Future<(bool, String?)> _resetUnlocks(String account) async {
+  final pinOn = (await Core.pinStatus(account))['status'] == 'on';
+  final biometrics = await Core.biometricStatus(account);
+  final method = biometrics['status'] == 'setUp'
+      ? biometrics['method'] as String?
+      : null;
+  return (pinOn, method);
+}
+
+/// Whether [account] can set a new master password on this device: a PIN
+/// or biometrics is set up for it, to make the unlock the reset takes.
+Future<bool> mayResetHere(String account) async {
+  final (pinOn, method) = await _resetUnlocks(account);
+  return pinOn || method != null;
+}
+
 /// Settings' "I don't remember it", for the account [account] ([email] on
 /// [server]), whose vault is open: the unlock made for the reset, with its
 /// PIN or biometrics where they're set up, then [UnlockedResetScreen] as a
@@ -322,11 +340,7 @@ Future<void> resetFromSettings(
   required String server,
 }) async {
   final navigator = Navigator.of(context);
-  final pinOn = (await Core.pinStatus(account))['status'] == 'on';
-  final biometrics = await Core.biometricStatus(account);
-  final method = biometrics['status'] == 'setUp'
-      ? biometrics['method'] as String?
-      : null;
+  final (pinOn, method) = await _resetUnlocks(account);
   if (!navigator.mounted || (!pinOn && method == null)) return;
   final unlocked = await unlockForReset(
     navigator.context,
