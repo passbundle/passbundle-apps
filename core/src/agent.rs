@@ -157,6 +157,12 @@ impl Target {
     pub fn connect(&self) -> Result<Agent> {
         Agent::connect(&self.address, &self.program, &self.user_id)
     }
+
+    /// `connect`, waiting for an agent this program just started to listen
+    /// (`Agent::connect_once_started`). Never while holding the accounts.
+    pub fn connect_once_started(&self) -> Result<Agent> {
+        Agent::connect_once_started(&self.address, &self.program, &self.user_id)
+    }
 }
 
 /// Turns biometric unlock off in the agent for each of `removals`, one
