@@ -347,6 +347,7 @@ pub enum Next {
 const PUSH_PATH: &str = "/api/keykeeper/push/unified-push";
 
 /// What a refresh grant made outside the core gave (`Server::refreshed`).
+#[derive(Clone)]
 pub struct Refreshed {
     pub(crate) access_token: Zeroizing<String>,
     pub(crate) refresh_token: Option<Zeroizing<String>>,
@@ -709,6 +710,130 @@ pub struct Server {
     /// shared by every copy of this: calls are made with one while the app
     /// is held by nobody (app.rs, `settle_session`).
     ended: Arc<Mutex<Option<Zeroizing<String>>>>,
+    /// For requests nobody waits for (`for_extras`): how long each may take
+    /// in all, and whether one of them didn't get through, after which no
+    /// more are sent with this copy. None for the usual limits.
+    extras: Option<Extras>,
+    /// One refresh of the session at a time, for every copy of this.
+    refreshing: Arc<OneRefresh>,
+}
+
+/// How long a refresh waits for one already on its way, unless the caller
+/// gives it its own limit.
+pub const REFRESH_WAIT: Duration = Duration::from_secs(30);
+
+/// One refresh of an account's session at a time, whoever asks (a sync, the
+/// sign-in requests on a timer, push): a refresh asked for while another is
+/// on its way waits for it, with a limit, and takes what it got if it used
+/// the same refresh token, so the same token is never sent twice at once
+/// (a server that replaces the refresh token on each refresh would refuse
+/// the second, which reads as the session's end). The mark is let go however
+/// the refresh ends, a panic included.
+#[derive(Default)]
+pub(crate) struct OneRefresh {
+    state: Mutex<RefreshState>,
+    over: std::sync::Condvar,
+}
+
+#[derive(Default)]
+struct RefreshState {
+    /// A refresh is on its way.
+    on: bool,
+    /// How many callers wait for it.
+    waiting: usize,
+    /// The refresh that just ended, for those that waited for it only: the
+    /// refresh token it used, and what it got. Nothing of it is kept once
+    /// they have it.
+    last: Option<(Zeroizing<String>, Result<Refreshed>)>,
+}
+
+/// Lets go of the mark as a refresh ends, however it ends.
+struct RefreshOver<'a>(&'a OneRefresh);
+
+impl Drop for RefreshOver<'_> {
+    fn drop(&mut self) {
+        self.0
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .on = false;
+        self.0.over.notify_all();
+    }
+}
+
+impl OneRefresh {
+    /// `refresh` with `token`, unless a refresh is on its way: then waits up
+    /// to `wait` for it to end, and answers what it got if it used `token`
+    /// too (else refreshes after it). Still on its way after `wait`: `late`.
+    pub(crate) fn run(
+        &self,
+        token: &str,
+        wait: Duration,
+        late: impl FnOnce() -> Error,
+        refresh: impl FnOnce() -> Result<Refreshed>,
+    ) -> Result<Refreshed> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if state.on {
+            state.waiting += 1;
+            state = self
+                .over
+                .wait_timeout_while(state, wait, |state| state.on)
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0;
+            state.waiting -= 1;
+            let still_on = state.on;
+            let got = state
+                .last
+                .as_ref()
+                .filter(|(used, _)| !still_on && used.as_str() == token)
+                .map(|(_, got)| got.clone());
+            if state.waiting == 0 {
+                state.last = None;
+            }
+            if still_on {
+                return Err(late());
+            }
+            if let Some(got) = got {
+                return got;
+            }
+        }
+        state.on = true;
+        state.last = None;
+        drop(state);
+        let over = RefreshOver(self);
+        let got = refresh();
+        {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if state.waiting > 0 {
+                state.last = Some((Zeroizing::new(token.to_owned()), got.clone()));
+            }
+        }
+        drop(over);
+        got
+    }
+}
+
+/// How long a request nobody waits for may take in all: what a sync asks
+/// besides the vault itself (the generator's settings, the two-step lines,
+/// organizations' numbers and events, leftovers to delete).
+pub const EXTRAS_LIMIT: Duration = Duration::from_secs(10);
+
+/// How long the refresh that starts a sync nobody asked for (as the vault
+/// opens, after an unlock) may take in all.
+pub const OPENING_REFRESH_LIMIT: Duration = Duration::from_secs(10);
+
+#[derive(Clone)]
+struct Extras {
+    within: Duration,
+    /// One request didn't get through (no answer in time, no connection):
+    /// shared by this copy's clones, never by the account's own server.
+    missed: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Whether the token endpoint's answer to a refresh is the server's own
@@ -1515,7 +1640,59 @@ impl Server {
             agent,
             device,
             ended: Arc::default(),
+            extras: None,
+            refreshing: Arc::default(),
         })
+    }
+
+    /// A copy of this for requests nobody waits for: each may take
+    /// `EXTRAS_LIMIT` in all, and once one of them doesn't get through, the
+    /// rest aren't sent (they answer as offline). Each sync makes its own.
+    pub(crate) fn for_extras(&self) -> Server {
+        Server {
+            extras: Some(Extras {
+                within: EXTRAS_LIMIT,
+                missed: Arc::default(),
+            }),
+            ..self.clone()
+        }
+    }
+
+    /// Whether a request of this copy for extras didn't get through.
+    pub(crate) fn extras_missed(&self) -> bool {
+        self.extras
+            .as_ref()
+            .is_some_and(|e| e.missed.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
+    /// Before a request: offline at once, without sending it, where an
+    /// earlier one for extras didn't get through.
+    fn extras_go(&self) -> Result<()> {
+        if self.extras_missed() {
+            return Err(Error::Network {
+                host: crate::error::host_of(&self.base),
+                why: crate::error::Unreached::TimedOut,
+            });
+        }
+        Ok(())
+    }
+
+    /// A request with this copy's limit for extras, if it's one for them.
+    fn limited<B>(&self, request: net::RequestBuilder<B>) -> net::RequestBuilder<B> {
+        match &self.extras {
+            Some(extras) => request.config().timeout_global(Some(extras.within)).build(),
+            None => request,
+        }
+    }
+
+    /// A request that didn't get through, noted for extras (`extras_go`).
+    fn unreached(&self, e: &net::Error) -> Error {
+        if let Some(extras) = &self.extras {
+            extras
+                .missed
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        Error::unreached(&self.base, e)
     }
 
     /// The refresh token the server said is over since this was last asked.
@@ -1537,7 +1714,7 @@ impl Server {
         &self,
         response: std::result::Result<http::Response<net::Body>, net::Error>,
     ) -> Result<(u16, Value)> {
-        let response = response.map_err(|e| Error::unreached(&self.base, &e))?;
+        let response = response.map_err(|e| self.unreached(&e))?;
         if response.status().is_redirection() {
             return Err(Error::Redirected(crate::error::host_of(&self.base)));
         }
@@ -1552,7 +1729,7 @@ impl Server {
         &self,
         response: std::result::Result<http::Response<net::Body>, net::Error>,
     ) -> Result<(u16, Value)> {
-        let response = response.map_err(|e| Error::unreached(&self.base, &e))?;
+        let response = response.map_err(|e| self.unreached(&e))?;
         if response.status().is_redirection() {
             let location = response
                 .headers()
@@ -1638,13 +1815,16 @@ impl Server {
     }
 
     fn config_answer(&self) -> Result<(u16, Value)> {
+        self.extras_go()?;
         self.answer_first(
-            self.agent
-                .get(self.url("/api/config"))
-                .config()
-                .timeout_global(Some(Duration::from_secs(15)))
-                .build()
-                .call(),
+            self.limited(
+                self.agent
+                    .get(self.url("/api/config"))
+                    .config()
+                    .timeout_global(Some(Duration::from_secs(15)))
+                    .build(),
+            )
+            .call(),
         )
     }
 
@@ -2235,34 +2415,36 @@ impl Server {
 
     /// A new access token from the refresh token.
     pub fn refresh(&self, session: &mut Session) -> Result<()> {
-        let token = self.refresh_grant(&session.refresh_token)?;
-        session.access_token = Zeroizing::new(token.access_token);
-        if let Some(refresh) = token.refresh_token {
-            session.refresh_token = Zeroizing::new(refresh);
+        self.refresh_within(session, None)
+    }
+
+    /// `refresh`, given up after `within` where it's set.
+    fn refresh_within(&self, session: &mut Session, within: Option<Duration>) -> Result<()> {
+        let refreshed = self.refreshed(&session.refresh_token, within)?;
+        session.access_token = refreshed.access_token;
+        if let Some(refresh) = refreshed.refresh_token {
+            session.refresh_token = refresh;
         }
-        session.expires_at = now() + token.expires_in;
+        session.expires_at = refreshed.expires_at;
         Ok(())
     }
 
-    /// A new access token for a refresh token (upstream's refresh grant). The
-    /// server refusing the token itself is a session that's over
+    /// A new access token for a refresh token (upstream's refresh grant),
+    /// given up after `within` where it's set (the usual limits otherwise).
+    /// The server refusing the token itself is a session that's over
     /// (`SignedOut`, and `take_ended`); anything else is an error of its own
-    /// (`refused_grant`).
-    fn refresh_grant(&self, refresh_token: &str) -> Result<TokenResponse> {
-        self.refresh_grant_within(refresh_token, None)
-    }
-
-    /// `refresh_grant`, given up after `within` where it's set (the usual
-    /// limits otherwise).
+    /// (`refused_grant`). Made only through `OneRefresh` (`refreshed`).
     fn refresh_grant_within(
         &self,
         refresh_token: &str,
         within: Option<Duration>,
     ) -> Result<TokenResponse> {
+        self.extras_go()?;
         let mut request = self.agent.post(self.url("/identity/connect/token"));
         if let Some(within) = within {
             request = request.config().timeout_global(Some(within)).build();
         }
+        let request = self.limited(request);
         let (status, body) = self.answer(request.send_form([
             ("grant_type", "refresh_token"),
             ("client_id", self.device.client_id()),
@@ -2286,12 +2468,22 @@ impl Server {
     /// the new access token, when it ends, and the refresh token the server
     /// gave back with it, if any. Given up after `within` where it's set.
     pub fn refreshed(&self, refresh_token: &str, within: Option<Duration>) -> Result<Refreshed> {
-        let token = self.refresh_grant_within(refresh_token, within)?;
-        Ok(Refreshed {
-            access_token: Zeroizing::new(token.access_token),
-            refresh_token: token.refresh_token.map(Zeroizing::new),
-            expires_at: now() + token.expires_in,
-        })
+        self.refreshing.run(
+            refresh_token,
+            within.unwrap_or(REFRESH_WAIT),
+            || Error::Network {
+                host: crate::error::host_of(&self.base),
+                why: crate::error::Unreached::TimedOut,
+            },
+            || {
+                let token = self.refresh_grant_within(refresh_token, within)?;
+                Ok(Refreshed {
+                    access_token: Zeroizing::new(token.access_token),
+                    refresh_token: token.refresh_token.map(Zeroizing::new),
+                    expires_at: now() + token.expires_in,
+                })
+            },
+        )
     }
 
     /// What's waiting (`GET /api/keykeeper/recovery/waiting`), given up
@@ -2318,11 +2510,8 @@ impl Server {
         &self,
         refresh_token: &str,
     ) -> Result<(Zeroizing<String>, Option<Zeroizing<String>>)> {
-        let token = self.refresh_grant(refresh_token)?;
-        Ok((
-            Zeroizing::new(token.access_token),
-            token.refresh_token.map(Zeroizing::new),
-        ))
+        let refreshed = self.refreshed(refresh_token, None)?;
+        Ok((refreshed.access_token, refreshed.refresh_token))
     }
 
     /// The server's push to phones for this device (push.rs; DESIGN.md in
@@ -2464,45 +2653,39 @@ impl Server {
         path: &str,
         body: Option<&str>,
     ) -> Result<(u16, Value)> {
+        self.extras_go()?;
         let auth = Zeroizing::new(format!("Bearer {access}"));
         let url = self.url(path);
         let response = match (method, body) {
             ("GET", _) => self
-                .agent
-                .get(&url)
+                .limited(self.agent.get(&url))
                 .header("Authorization", auth.as_str())
                 .call(),
             ("POST", None) => self
-                .agent
-                .post(&url)
+                .limited(self.agent.post(&url))
                 .header("Authorization", auth.as_str())
                 .send_empty(),
             ("POST", Some(b)) => self
-                .agent
-                .post(&url)
+                .limited(self.agent.post(&url))
                 .header("Authorization", auth.as_str())
                 .header("Content-Type", "application/json")
                 .send(b),
             ("PUT", Some(b)) => self
-                .agent
-                .put(&url)
+                .limited(self.agent.put(&url))
                 .header("Authorization", auth.as_str())
                 .header("Content-Type", "application/json")
                 .send(b),
             ("PUT", None) => self
-                .agent
-                .put(&url)
+                .limited(self.agent.put(&url))
                 .header("Authorization", auth.as_str())
                 .send_empty(),
             ("DELETE", None) => self
-                .agent
-                .delete(&url)
+                .limited(self.agent.delete(&url))
                 .header("Authorization", auth.as_str())
                 .call(),
             // Upstream's delete for several items says which in its body.
             ("DELETE", Some(b)) => self
-                .agent
-                .delete(&url)
+                .limited(self.agent.delete(&url))
                 .header("Authorization", auth.as_str())
                 .force_send_body()
                 .header("Content-Type", "application/json")
@@ -2576,8 +2759,9 @@ impl Server {
             .header("Authorization", &format!("Bearer {access_token}"))
             .config()
             .timeout_global(Some(Duration::from_secs(15)))
-            .build()
-            .send_json(body);
+            .build();
+        self.extras_go()?;
+        let response = self.limited(response).send_json(body);
         let (status, body) = self.answer(response)?;
         Self::checked(status, body).map(|_| ())
     }
@@ -2697,6 +2881,21 @@ impl Server {
 
     /// The whole vault, as the server sends it, and its text to keep (still encrypted).
     pub fn sync(&self, session: &mut Session) -> Result<(Sync, String)> {
+        self.sync_refreshing_within(session, None)
+    }
+
+    /// `sync`, its session refreshed first where it needs it with that
+    /// refresh given up after `within` (the usual limits without it). A
+    /// refresh that doesn't get through is never the session's end: only the
+    /// server's refusal of the token is (`refused_grant`).
+    pub fn sync_refreshing_within(
+        &self,
+        session: &mut Session,
+        within: Option<Duration>,
+    ) -> Result<(Sync, String)> {
+        if session.expires_at <= now() + 60 {
+            self.refresh_within(session, within)?;
+        }
         let body = self.call(session, "GET", "/api/sync?excludeDomains=true", None)?;
         let text = body.to_string();
         Ok((Sync::from_json(&text)?, text))
@@ -3601,6 +3800,96 @@ impl Server {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn a_token(access: &str) -> Result<Refreshed> {
+        Ok(Refreshed {
+            access_token: Zeroizing::new(access.into()),
+            refresh_token: None,
+            expires_at: 1,
+        })
+    }
+
+    fn late() -> Error {
+        Error::Network {
+            host: "vault.example.test".into(),
+            why: crate::error::Unreached::TimedOut,
+        }
+    }
+
+    #[test]
+    fn a_refresh_asked_for_while_one_is_on_its_way_waits_and_takes_what_it_got() {
+        let one = Arc::new(OneRefresh::default());
+        let (started, first) = std::sync::mpsc::channel();
+        let made = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (first_one, first_made) = (one.clone(), made.clone());
+        let ahead = std::thread::spawn(move || {
+            first_one.run("refresh-1", REFRESH_WAIT, late, || {
+                first_made.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                started.send(()).unwrap();
+                std::thread::sleep(Duration::from_millis(300));
+                a_token("access-1")
+            })
+        });
+        first.recv().unwrap();
+        let second = one.run("refresh-1", REFRESH_WAIT, late, || {
+            made.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            a_token("access-2")
+        });
+        assert_eq!(*second.unwrap().access_token, "access-1");
+        assert_eq!(*ahead.join().unwrap().unwrap().access_token, "access-1");
+        assert_eq!(made.load(std::sync::atomic::Ordering::SeqCst), 1);
+        // Nothing of it is kept once the one that waited has it.
+        assert!(one.state.lock().unwrap().last.is_none());
+        one.run("refresh-1", REFRESH_WAIT, late, || a_token("access-3"))
+            .unwrap();
+        assert!(one.state.lock().unwrap().last.is_none());
+    }
+
+    #[test]
+    fn a_refresh_waits_for_one_on_its_way_only_as_long_as_its_limit() {
+        let one = Arc::new(OneRefresh::default());
+        let (started, first) = std::sync::mpsc::channel();
+        let first_one = one.clone();
+        let ahead = std::thread::spawn(move || {
+            first_one.run("refresh-1", REFRESH_WAIT, late, || {
+                started.send(()).unwrap();
+                std::thread::sleep(Duration::from_secs(3));
+                a_token("access-1")
+            })
+        });
+        first.recv().unwrap();
+        let asked = Instant::now();
+        let waited = one.run("refresh-1", Duration::from_millis(200), late, || {
+            panic!("not while the other is on its way")
+        });
+        assert!(waited.is_err_and(|e| e.offline()));
+        assert!(
+            asked.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            asked.elapsed()
+        );
+        ahead.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn a_refresh_that_fails_or_panics_always_lets_the_next_one_go() {
+        let one = OneRefresh::default();
+        let failed = one.run("refresh-1", REFRESH_WAIT, late, || Err(late()));
+        assert!(failed.is_err());
+        let asked = Instant::now();
+        let next = one.run("refresh-1", REFRESH_WAIT, late, || a_token("access-2"));
+        assert_eq!(*next.unwrap().access_token, "access-2");
+        assert!(asked.elapsed() < Duration::from_secs(1));
+
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            one.run("refresh-1", REFRESH_WAIT, late, || panic!("in the middle"))
+        }));
+        assert!(panicked.is_err());
+        let asked = Instant::now();
+        let after = one.run("refresh-1", REFRESH_WAIT, late, || a_token("access-3"));
+        assert_eq!(*after.unwrap().access_token, "access-3");
+        assert!(asked.elapsed() < Duration::from_secs(1));
+    }
 
     #[test]
     fn the_servers_refusals_of_a_send_are_said_in_plain_words() {

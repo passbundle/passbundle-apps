@@ -164,52 +164,94 @@ class SettingsList extends StatefulWidget {
 
 class _SettingsListState extends State<SettingsList> {
   final core = Core();
-  late Map<String, dynamic> preferences = core.preferences();
-  late final Map<String, dynamic> policy = core.lockPolicy();
+  late Map<String, dynamic> preferences;
+  late Map<String, dynamic> policy;
 
   /// On a phone, the organizations whose admins see how many of the
   /// person's own passwords are weak, reused, or exposed (own_health.dart).
-  late final List<String> seenBy = isPhone && !widget.local
-      ? core.ownHealthSeenBy()
-      : const [];
+  late List<String> seenBy;
 
   /// The account's organizations that see what the person does with their
   /// items here, by name ([activityLine]).
-  late final List<String> activitySeenBy = widget.local
-      ? const []
-      : core.activitySeenBy();
+  late List<String> activitySeenBy;
   Map<String, dynamic>? status;
 
   /// Unlocking with a PIN, as the core says (Core.pinStatus).
   Map<String, dynamic>? pin;
 
   /// Whether PassBundle's windows may be in screenshots (macOS and Windows).
-  late bool screenshots = keepsOutOfScreenshots && core.screenshotsAllowed();
+  late bool screenshots;
 
   /// Browsers trusted for Android's autofill (none elsewhere).
   List<Map<String, String>> browsers = const [];
 
   /// A local vault's: when it was last backed up (`pb_local_backup_status`),
   /// read again once one is saved.
-  late Map<String, dynamic> backupStatus = widget.local
-      ? core.localBackupStatus(Core.account)
-      : const {};
+  late Map<String, dynamic> backupStatus;
 
   /// A local vault's website icon setting (`pb_local_icons`): its own, the
   /// device's, and whether they're on for it.
-  late Map<String, dynamic> localIcons = widget.local
-      ? core.localIcons(Core.account)
-      : const {};
+  late Map<String, dynamic> localIcons;
 
   /// The device's website icon setting, for the local vaults that use it.
-  late bool localIconsDevice = core.localIconsDevice();
+  late bool localIconsDevice;
 
   /// Restoring a backup, where the app has local vaults: whether this
   /// device allows it now, and why not (`pb_local_allowed`), asked first.
   VoidCallback? get onRestore => widget.onRestore ?? widget.menu?.onRestore;
-  late final Map<String, dynamic>? restoreAllowed = onRestore == null
-      ? null
-      : core.localVaultsAllowed();
+  late Map<String, dynamic>? restoreAllowed;
+
+  /// Whether what's above is read ([read]): "Syncing..." in its place until
+  /// then, while a slower call (a sync) has the core.
+  bool ready = false;
+  late final reader = WhenFree(() {
+    if (!mounted || !read()) return !mounted;
+    setState(() {});
+    return true;
+  });
+
+  /// Reads the settings, if the core is free: false while it's busy.
+  bool read() {
+    final read = core.ifFree(
+      () => (
+        preferences: core.preferences(),
+        policy: core.lockPolicy(),
+        seenBy: isPhone && !widget.local
+            ? core.ownHealthSeenBy()
+            : const <String>[],
+        activitySeenBy: widget.local
+            ? const <String>[]
+            : core.activitySeenBy(),
+        screenshots: keepsOutOfScreenshots && core.screenshotsAllowed(),
+        backupStatus: widget.local
+            ? core.localBackupStatus(Core.account)
+            : const <String, dynamic>{},
+        localIcons: widget.local
+            ? core.localIcons(Core.account)
+            : const <String, dynamic>{},
+        localIconsDevice: core.localIconsDevice(),
+        restoreAllowed: onRestore == null ? null : core.localVaultsAllowed(),
+      ),
+    );
+    if (read == null) return false;
+    preferences = read.preferences;
+    policy = read.policy;
+    seenBy = read.seenBy;
+    activitySeenBy = read.activitySeenBy;
+    screenshots = read.screenshots;
+    backupStatus = read.backupStatus;
+    localIcons = read.localIcons;
+    localIconsDevice = read.localIconsDevice;
+    restoreAllowed = read.restoreAllowed;
+    ready = true;
+    return true;
+  }
+
+  @override
+  void dispose() {
+    reader.stop();
+    super.dispose();
+  }
 
   /// The account has a master password (`Core.recoveryFlags`): its own
   /// "Change master password" shows, beside Getting back in.
@@ -220,7 +262,12 @@ class _SettingsListState extends State<SettingsList> {
 
   void choose(Map<String, dynamic> changes) {
     final next = {...preferences, ...changes};
-    final answer = core.setPreferences(next);
+    final answer = core.ifFree(() => core.setPreferences(next));
+    if (answer == null) {
+      // Nothing waits for a slower call (a sync): the person tries again.
+      setState(() => note = 'Syncing... Try again in a moment.');
+      return;
+    }
     setState(() {
       if (answer.ok) {
         preferences = next;
@@ -234,6 +281,7 @@ class _SettingsListState extends State<SettingsList> {
   @override
   void initState() {
     super.initState();
+    if (!read()) reader.start();
     if (!widget.local && widget.email != null) {
       Core.recoveryFlags(Core.account).then((flags) {
         if (mounted && flags.body['masterPassword'] == true) {
@@ -649,6 +697,13 @@ class _SettingsListState extends State<SettingsList> {
 
   @override
   Widget build(BuildContext context) {
+    if (!ready) {
+      // Back and Lock work meanwhile; it fills in once the core is free.
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 48),
+        child: Center(key: Key('settings-syncing'), child: Text('Syncing...')),
+      );
+    }
     final scheme = Theme.of(context).colorScheme;
     final sleepNote = [
       if (!isPhone) 'Or when its screen locks',

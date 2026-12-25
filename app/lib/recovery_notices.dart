@@ -199,11 +199,18 @@ const _endedKinds = {
 };
 
 /// The accounts signed in here that aren't local vaults, the one shown
-/// first: each with its state.
-List<(NoticeAccount, String)> _accounts() {
+/// first: each with its state. Null while the core is busy: asked on a
+/// timer, this turn is skipped rather than waited for.
+List<(NoticeAccount, String)>? _accounts() {
+  final all = Core().accountsNow();
+  return all == null ? null : _accountsOf(all);
+}
+
+/// [_accounts], from the core's list of them.
+List<(NoticeAccount, String)> _accountsOf(Map<String, dynamic> all) {
   final shown = Core.account;
   final listed = [
-    for (final a in (Core().accounts()['accounts'] as List? ?? const []))
+    for (final a in (all['accounts'] as List? ?? const []))
       if ((a as Map)['local'] != true && a['id'] is String) a,
   ];
   final emails = [for (final a in listed) a['email']];
@@ -332,7 +339,14 @@ class RecoveryNotices extends ChangeNotifier {
     final session = _session;
     bool stale() => !_running || session != _session;
     try {
-      final all = _accounts();
+      var all = _accounts();
+      // The unlock's own ask, beside the unlock's sync: asked again after
+      // each frame until the core is free, rather than skipped.
+      while (all == null && evenIfBusy && !stale()) {
+        await WidgetsBinding.instance.endOfFrame;
+        all = _accounts();
+      }
+      if (all == null || stale()) return;
       several = all.length > 1 || Core.locals.isNotEmpty;
       final unlocked = [
         for (final (a, state) in all)

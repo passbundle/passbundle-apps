@@ -356,6 +356,11 @@ pub struct App {
     /// an organization's policy asks more of it. Forgotten when the vault
     /// locks; that it does is kept (`master_password_policy::WEAK`).
     policy_line: Option<String>,
+    /// The account's server limited for the requests nobody waits for
+    /// (`Server::for_extras`), for the sync under way and the lines after it
+    /// (`with_extras`): once one of them doesn't get through, the rest
+    /// aren't sent. Each sync starts with a new one.
+    extras: Option<Server>,
     /// The check as the disk last had it, or as it's been changed since:
     /// what the disk wouldn't take is kept here and written again
     /// (`check_unsaved`), and a file that couldn't be read leaves this.
@@ -527,6 +532,7 @@ impl App {
             entering_with: None,
             measured: None,
             policy_line: None,
+            extras: None,
             check_taken_over: None,
             master_password_check: None,
             check_unsaved: false,
@@ -1735,6 +1741,18 @@ impl App {
     /// (`settle_session`). Any other failure changes nothing here.
     /// Never beside the app (`beside`).
     pub fn sync(&mut self) -> Result<()> {
+        self.sync_refreshing_within(None)
+    }
+
+    /// The sync the vault starts as it opens after an unlock, which nobody
+    /// asked for: its refresh of the session is given up after
+    /// `OPENING_REFRESH_LIMIT`. One that doesn't get through leaves the
+    /// session and its refresh token as they are, for the next sync.
+    pub fn sync_opening(&mut self) -> Result<()> {
+        self.sync_refreshing_within(Some(crate::server::OPENING_REFRESH_LIMIT))
+    }
+
+    fn sync_refreshing_within(&mut self, within: Option<std::time::Duration>) -> Result<()> {
         if self.beside {
             return Err(Error::Refused(
                 "PassBundle's app brings this account up to date",
@@ -1745,18 +1763,22 @@ impl App {
         let _ = self.store.finish_ended_session();
         // The account the vault kept here is (its id on the server).
         let kept = self.user_id().ok();
+        // This sync's requests nobody waits for get a limit of their own.
+        self.new_extras();
         // What this app started on the server and didn't finish is deleted
         // there first, so the vault that comes doesn't list it (files.rs,
         // send_files.rs).
-        self.delete_unfinished();
-        self.delete_unfinished_sends();
+        self.with_extras(|app| {
+            app.delete_unfinished();
+            app.delete_unfinished_sends();
+        });
         let (Some(server), Some(settings)) = (&self.server, &self.settings) else {
             return Err(Error::SignedOut);
         };
         let Some(session) = self.session.as_mut() else {
             return Err(Error::SignedOut);
         };
-        let (sync, text) = match server.sync(session) {
+        let (sync, text) = match server.sync_refreshing_within(session, within) {
             Ok(synced) => synced,
             Err(e) => {
                 self.settle_session();
@@ -1787,14 +1809,43 @@ impl App {
         self.look_for_imported(&sync);
         self.forget_deleted();
         self.forget_deleted_sends();
-        // A server without them, or one that's gone for a moment, leaves the
-        // generator's settings as they are here.
-        let _ = self.sync_settings();
-        self.report_own_health();
-        // What waits for the organizations' event logs goes too, and never
-        // fails a sync: what isn't taken waits (app/activity.rs).
-        let _ = self.send_activity();
+        self.with_extras(|app| {
+            // A server without them, or one that's gone for a moment, leaves
+            // the generator's settings as they are here.
+            let _ = app.sync_settings();
+            app.report_own_health();
+            // What waits for the organizations' event logs goes too, and
+            // never fails a sync: what isn't taken waits (app/activity.rs).
+            let _ = app.send_activity();
+        });
         Ok(())
+    }
+
+    /// The next requests nobody waits for get a limit of their own, as at the
+    /// start of a sync (`with_extras`).
+    pub fn new_extras(&mut self) {
+        self.extras = None;
+    }
+
+    /// Runs `call` with the account's server limited for requests nobody
+    /// waits for (`Server::for_extras`): what a sync asks besides the vault,
+    /// and the lines asked after it. Within one sync, once one of them
+    /// doesn't get through, the rest aren't sent.
+    pub fn with_extras<T>(&mut self, call: impl FnOnce(&mut App) -> T) -> T {
+        let Some(full) = self.server.clone() else {
+            return call(self);
+        };
+        let limited = self.extras.get_or_insert_with(|| full.for_extras()).clone();
+        self.server = Some(limited);
+        let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| call(self)));
+        // The account's own server again, whatever the call did with the copy.
+        if self.server.is_some() {
+            self.server = Some(full);
+        }
+        match done {
+            Ok(value) => value,
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
     }
 
     /// Tells the server how many of the person's own logins have weak or
@@ -2220,8 +2271,33 @@ impl App {
     /// The app was used just now (the screens say, at most about once a second).
     /// Its screens are in front, so a wait for a pick (`offered`) is over.
     pub fn used(&mut self) {
-        self.autolock.used(Instant::now(), SystemTime::now());
+        self.used_at(Instant::now(), SystemTime::now());
+    }
+
+    /// `used`, at a given time: one that came while the app was busy, told
+    /// as soon as it isn't.
+    pub fn used_at(&mut self, now: Instant, wall: SystemTime) {
+        self.autolock.used(now, wall);
         self.pick_by = None;
+    }
+
+    /// What deciding whether this vault's time is up takes, while it's open
+    /// (`LockWatch`), for while the app is busy.
+    pub fn watch(&self) -> Option<crate::autolock::LockWatch> {
+        self.vault.as_ref()?;
+        Some(crate::autolock::LockWatch::new(
+            self.autolock.clone(),
+            self.held(),
+            self.pick_by,
+        ))
+    }
+
+    /// Its time was up while the app was busy (`LockWatch::due`): it locks,
+    /// or signs out where the policy says so, as `tick` does, if it's open.
+    pub fn time_up_now(&mut self) {
+        if self.vault.is_some() {
+            self.time_up();
+        }
     }
 
     /// Autofill or a passkey unlocked the vault while the app's screens
@@ -2573,6 +2649,19 @@ impl App {
     /// autofill's fill and list among them, goes on meanwhile.
     pub fn push_prep(&self) -> Result<PushPrep> {
         let settings = self.settings.as_ref().ok_or(Error::SignedOut)?;
+        Ok(PushPrep {
+            token: self.token_prep(true)?,
+            email: settings.email.clone(),
+            its_me: self.recovery_its_me(),
+        })
+    }
+
+    /// What reaching the server takes, without asking it (`TokenPrep`): the
+    /// open session's access token while it's good for a minute more, else
+    /// its refresh token; with `locked_too`, while locked, the refresh token
+    /// the OS's secret store keeps beside the vault, where it keeps them.
+    pub fn token_prep(&self, locked_too: bool) -> Result<TokenPrep> {
+        let settings = self.settings.as_ref().ok_or(Error::SignedOut)?;
         let server = self.server.as_ref().ok_or(Error::SignedOut)?.clone();
         let token = match &self.session {
             Some(session) if session.expires_at > crate::server::now() + 60 => {
@@ -2583,7 +2672,7 @@ impl App {
                 grant: self.grant,
             },
             None => {
-                if !self.secrets.keeps_refresh_tokens() || !self.store.has_sync() {
+                if !locked_too || !self.secrets.keeps_refresh_tokens() || !self.store.has_sync() {
                     return Err(Error::SignedOut);
                 }
                 let refresh = self
@@ -2593,20 +2682,38 @@ impl App {
                 PrepToken::Kept { refresh }
             }
         };
-        Ok(PushPrep {
-            server,
-            email: settings.email.clone(),
-            its_me: self.recovery_its_me(),
-            token,
+        Ok(TokenPrep { server, token })
+    }
+
+    /// What `PushPrep::call` refreshed, handed back to the account
+    /// (`token_refreshed`).
+    pub fn push_refreshed(&mut self, prep: &PushPrep, refreshed: &Refreshed) {
+        self.token_refreshed(&prep.token, refreshed);
+    }
+
+    /// What asking for sign-in requests needs, without asking the server
+    /// here: `SignInRequestsPrep::call` refreshes the session apart from
+    /// the app's other calls, if it needs it. Only while unlocked.
+    pub fn sign_in_requests_prep(&self) -> Result<SignInRequestsPrep> {
+        let email = self.vault.as_ref().ok_or(Error::SignedOut)?.email.clone();
+        Ok(SignInRequestsPrep {
+            token: self.token_prep(false)?,
+            email,
         })
     }
 
-    /// What `PushPrep::call` refreshed, handed back under the lock: the
+    /// What `SignInRequestsPrep::call` refreshed, handed back to the
+    /// account (`token_refreshed`).
+    pub fn sign_in_requests_refreshed(&mut self, prep: &SignInRequestsPrep, refreshed: &Refreshed) {
+        self.token_refreshed(&prep.token, refreshed);
+    }
+
+    /// What `TokenPrep::access` refreshed, handed back to the account: the
     /// open session takes the new access token (and a refresh token the
     /// server renewed) only if it's still the same session of the same open
     /// vault (no lock since, the refresh token the one that was used);
     /// locked, a renewed refresh token is kept as `push_call` keeps it.
-    pub fn push_refreshed(&mut self, prep: &PushPrep, refreshed: &Refreshed) {
+    pub fn token_refreshed(&mut self, prep: &TokenPrep, refreshed: &Refreshed) {
         match &prep.token {
             PrepToken::Ready(_) => {}
             PrepToken::Session { refresh, grant } => {
@@ -3944,10 +4051,44 @@ pub const ALREADY_HAS_PASSKEY: &str =
 /// What asking the server about an account needs, taken from the app under
 /// the core's lock (`App::push_prep`) and used without it.
 pub struct PushPrep {
-    server: Server,
+    token: TokenPrep,
     email: String,
     its_me: Vec<String>,
+}
+
+/// What reaching an account's server takes, made ready in the core without
+/// asking the server (`App::token_prep`): the server, and the access token
+/// to ask with or the refresh token to get one with. A session that needs
+/// refreshing is refreshed apart from the app's other calls
+/// (`TokenPrep::access`), and what that gave is handed back to the account
+/// (`App::token_refreshed`), only to the same session.
+pub struct TokenPrep {
+    server: Server,
     token: PrepToken,
+}
+
+impl TokenPrep {
+    /// The server it's for.
+    pub(crate) fn server(&self) -> &Server {
+        &self.server
+    }
+
+    /// The access token to ask with, refreshing the session first where it
+    /// needs it, apart from the app's other calls, and one refresh of the session at
+    /// a time (`Server::refreshed`). What a refresh gave comes with it, for
+    /// `App::token_refreshed`.
+    pub fn access(
+        &self,
+        within: Option<std::time::Duration>,
+    ) -> Result<(Zeroizing<String>, Option<Refreshed>)> {
+        match &self.token {
+            PrepToken::Ready(access) => Ok((access.clone(), None)),
+            PrepToken::Session { refresh, .. } | PrepToken::Kept { refresh } => {
+                let refreshed = self.server.refreshed(refresh, within)?;
+                Ok((refreshed.access_token.clone(), Some(refreshed)))
+            }
+        }
+    }
 }
 
 /// The access token to ask with, or the refresh token to get one with.
@@ -3975,16 +4116,39 @@ impl PushPrep {
         &self,
         within: Option<std::time::Duration>,
     ) -> Result<(crate::push::PushCall, Option<Refreshed>)> {
-        let (access, refreshed) = match &self.token {
-            PrepToken::Ready(access) => (access.clone(), None),
-            PrepToken::Session { refresh, .. } | PrepToken::Kept { refresh } => {
-                let refreshed = self.server.refreshed(refresh, within)?;
-                (refreshed.access_token.clone(), Some(refreshed))
-            }
-        };
-        let call = crate::push::PushCall::new(self.server.clone(), access, self.email.clone())
-            .with_its_me(self.its_me.clone());
+        let (access, refreshed) = self.token.access(within)?;
+        let call =
+            crate::push::PushCall::new(self.token.server.clone(), access, self.email.clone())
+                .with_its_me(self.its_me.clone());
         Ok((call, refreshed))
+    }
+}
+
+/// What asking the server for sign-in requests needs, made ready in the core
+/// (`App::sign_in_requests_prep`); the session is refreshed, if it needs it,
+/// apart from the app's other calls (`call`).
+pub struct SignInRequestsPrep {
+    token: TokenPrep,
+    email: String,
+}
+
+impl SignInRequestsPrep {
+    /// The call, the session refreshed first where it needs it, apart from
+    /// the app's other calls; what a refresh gave comes with it, for
+    /// `App::sign_in_requests_refreshed`.
+    pub fn call(&self) -> Result<(SignInRequestsCall, Option<Refreshed>)> {
+        let (access, refreshed) = self.token.access(None)?;
+        // As `Session::from_approval` reads it, from the token it asks with.
+        let approves = crate::server::signed_in_with(&access).as_deref() != Some("authrequest");
+        Ok((
+            SignInRequestsCall {
+                server: self.token.server.clone(),
+                access_token: access,
+                email: self.email.clone(),
+                approves,
+            },
+            refreshed,
+        ))
     }
 }
 

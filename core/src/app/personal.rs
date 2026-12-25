@@ -83,7 +83,7 @@ pub(crate) enum SigningCall {
     Nothing,
     Same,
     Register {
-        server: super::Server,
+        server: Box<super::Server>,
         access: Zeroizing<String>,
         pending: Arc<Mutex<Option<Registration>>>,
     },
@@ -276,7 +276,7 @@ impl App {
         let pending = Arc::new(Mutex::new(Some(Registration { key, hash, id })));
         self.personal.registering = Some(Arc::downgrade(&pending));
         Ok(SigningCall::Register {
-            server: server.clone(),
+            server: Box::new(server.clone()),
             access: session.access_token.clone(),
             pending,
         })

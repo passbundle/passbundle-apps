@@ -23,10 +23,12 @@ Future<String?> openGenerator(BuildContext context, Core core) async {
     context: context,
     builder: (_) => GeneratorDialog(core: core),
   );
-  if (made != null) core.rememberGenerated(made);
+  // Not waited for: the core may be busy with a slower call (a sync).
+  if (made != null) unawaited(Core.rememberGeneratedInBackground(made));
   // The choices it made with go to the person's other devices too. Not
-  // waited for: offline, they go at the next sync.
-  unawaited(Core.syncSettings());
+  // waited for: offline, they go at the next sync. The screens don't read
+  // meanwhile, as during a sync.
+  unawaited(whileBusy(Core.syncSettings));
   return made;
 }
 
@@ -314,10 +316,42 @@ class _GeneratorPageState extends State<GeneratorPage> {
   /// What the panel shows: what Copy copies.
   String? made;
 
+  /// What Copy was pressed for while the core was busy with a slower call
+  /// (a sync): the button says so, and it's copied once the core is free,
+  /// unless the person has left, or locked, by then.
+  String? copying;
+  late final copier = WhenFree(
+    () async => copying == null || await copyNow(copying!),
+    failed: copyFailed,
+  );
+
+  /// A copy that couldn't be made: Copy is free again, and it says so.
+  void copyFailed() {
+    if (!mounted) return;
+    const words = 'Couldn\'t copy.';
+    setState(() {
+      copying = null;
+      if (!widget.title) said = words;
+    });
+    if (widget.title) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text(words)));
+    }
+  }
+
+  /// The account it's for, as it opened: nothing's copied once another is
+  /// shown.
+  final account = Core.account;
+
+  /// How many times this copy was tried ([Core.copyIfFree]'s `settled`).
+  var copyTries = 0;
+
   @override
   void dispose() {
+    copier.stop();
     // Its choices go to the person's other devices, as the editor's do.
-    unawaited(Core.syncSettings());
+    unawaited(whileBusy(Core.syncSettings));
     super.dispose();
   }
 
@@ -326,17 +360,44 @@ class _GeneratorPageState extends State<GeneratorPage> {
 
   Future<void> copy() async {
     final shown = made;
-    if (shown == null) return;
-    final answer = await widget.core.copyGenerated(shown);
-    if (!mounted) return;
+    if (shown == null || copying != null) return;
+    copyTries = 0;
+    try {
+      if (await copyNow(shown) || !mounted) return;
+    } catch (_) {
+      copyFailed();
+      return;
+    }
+    setState(() => copying = shown);
+    copier.start();
+  }
+
+  /// Whether what Copy was pressed for no longer applies: the page is
+  /// closed or on its way out, or another account is shown.
+  bool get left =>
+      !mounted ||
+      ModalRoute.of(context)?.isActive == false ||
+      Core.account != account;
+
+  /// Copies ([copy]), if the core is free: false while it's busy.
+  Future<bool> copyNow(String shown) async {
+    if (left) return true;
+    final answer = await widget.core.copyGeneratedIfFree(
+      shown,
+      settled: ++copyTries > 3,
+    );
+    if (answer == null) return false;
+    if (!mounted || left) return true;
+    setState(() => copying = null);
     final words = answer.ok
         ? 'Copied the ${passphrase ? 'passphrase' : 'password'}. It clears in 30 seconds.'
         : answer.error ?? 'Couldn\'t copy.';
     if (!widget.title) {
       setState(() => said = words);
-      return;
+      return true;
     }
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(words)));
+    return true;
   }
 
   @override
@@ -358,7 +419,13 @@ class _GeneratorPageState extends State<GeneratorPage> {
       const SizedBox(height: 16),
       FilledButton.icon(
         onPressed: made != null ? copy : null,
-        icon: const Icon(Icons.copy_rounded, size: 18),
+        icon: copying != null
+            ? const SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            : const Icon(Icons.copy_rounded, size: 18),
         label: Text(passphrase ? 'Copy passphrase' : 'Copy password'),
       ),
       if (said case final said?)
@@ -409,22 +476,57 @@ class GeneratorPanel extends StatefulWidget {
 }
 
 class _GeneratorPanelState extends State<GeneratorPanel> {
-  late Map<String, dynamic> options = widget.core.generatorOptions();
+  Map<String, dynamic> options = const {};
 
   /// What the organizations require, which the choices can't go below.
-  late final Map<String, dynamic> policy = widget.core.generatorPolicy();
-  late final separator = TextEditingController(
-    text: options['separator'] as String? ?? '-',
-  );
+  Map<String, dynamic> policy = const {};
+  final separator = TextEditingController();
   String? made;
   String? error;
+
+  /// Whether the choices are read: "Syncing..." until then, while a slower
+  /// call (a sync) has the core.
+  bool ready = false;
+  late final reader = WhenFree(() {
+    if (!mounted || !read()) return !mounted;
+    setState(() {});
+    return true;
+  });
+
+  /// A choice changed while the core was busy: it makes one once it's free.
+  late final maker = WhenFree(() {
+    if (!mounted) return true;
+    final done = makeNow();
+    if (done) setState(() {});
+    return done;
+  });
 
   bool get passphrase => options['kind'] == 'passphrase';
 
   @override
   void initState() {
     super.initState();
-    make();
+    if (!read()) reader.start();
+  }
+
+  /// Reads the choices and the policy, and makes one, if the core is free:
+  /// false while it's busy.
+  bool read() {
+    final read = widget.core.ifFree(() {
+      final options = widget.core.generatorOptions();
+      return (
+        options: options,
+        policy: widget.core.generatorPolicy(),
+        made: widget.core.generate(options),
+      );
+    });
+    if (read == null) return false;
+    options = read.options;
+    policy = read.policy;
+    separator.text = options['separator'] as String? ?? '-';
+    took(read.made);
+    ready = true;
+    return true;
   }
 
   /// Tells whoever shows the panel, after this frame (not while building).
@@ -434,12 +536,33 @@ class _GeneratorPanelState extends State<GeneratorPanel> {
 
   @override
   void dispose() {
+    reader.stop();
+    maker.stop();
     separator.dispose();
     super.dispose();
   }
 
+  /// Makes one with the choices as they are now: at once, or once the core
+  /// is free, with nothing to copy or use meanwhile (what it showed doesn't
+  /// follow the choices now).
   void make() {
-    final answer = widget.core.generate(options);
+    if (makeNow()) return;
+    made = null;
+    error = null;
+    tell();
+    maker.start();
+  }
+
+  /// [make], if the core is free: false while it's busy.
+  bool makeNow() {
+    final answer = widget.core.ifFree(() => widget.core.generate(options));
+    if (answer == null) return false;
+    took(answer);
+    return true;
+  }
+
+  /// What the core made.
+  void took(Answer answer) {
     made = answer.ok ? answer.body['password'] as String? : null;
     error = answer.error;
     // The choices it used, held to the policy.
@@ -471,6 +594,12 @@ class _GeneratorPanelState extends State<GeneratorPanel> {
 
   @override
   Widget build(BuildContext context) {
+    if (!ready) {
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 32),
+        child: Center(key: Key('generator-syncing'), child: Text('Syncing...')),
+      );
+    }
     final scheme = Theme.of(context).colorScheme;
     final shortest = least('minLength', 4).clamp(4, 64);
     final length = (options['length'] as num? ?? 20).toInt().clamp(
@@ -526,7 +655,7 @@ class _GeneratorPanelState extends State<GeneratorPanel> {
                 // Not selectable: the system's own Copy would keep it on the
                 // clipboard for good; Copy copies it, for 30 seconds.
                 child: GeneratedText(
-                  made ?? '',
+                  made ?? (maker.waiting ? 'Syncing...' : ''),
                   textKey: const Key('generated'),
                 ),
               ),

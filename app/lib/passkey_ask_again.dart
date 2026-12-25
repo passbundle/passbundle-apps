@@ -14,6 +14,7 @@ import 'core.dart';
 import 'secret_copy.dart';
 import 'theme.dart';
 import 'vault.dart' show showMessage;
+import 'widgets.dart' show WhenFree;
 
 /// What the person's own setting is, in a few words.
 String askAgainWords(Map<String, dynamic> setting) =>
@@ -43,7 +44,34 @@ class PasskeyAskAgainSettings extends StatefulWidget {
 }
 
 class _PasskeyAskAgainSettingsState extends State<PasskeyAskAgainSettings> {
-  late Answer setting = Core().passkeyAskAgain();
+  /// The setting as the core last said it. Read without waiting while the
+  /// core is busy with a slower call (a sync): the row shows once it's read.
+  Answer setting = Answer({'ok': false});
+  late final reader = WhenFree(() {
+    if (!mounted) return true;
+    final now = read();
+    if (now == null) return false;
+    setState(() => setting = now);
+    return true;
+  });
+
+  Answer? read() => Core().ifFree(() => Core().passkeyAskAgain());
+
+  @override
+  void initState() {
+    super.initState();
+    if (read() case final now?) {
+      setting = now;
+    } else {
+      reader.start();
+    }
+  }
+
+  @override
+  void dispose() {
+    reader.stop();
+    super.dispose();
+  }
 
   Future<void> change() async {
     final saved = await showDialog<String>(
@@ -51,8 +79,12 @@ class _PasskeyAskAgainSettingsState extends State<PasskeyAskAgainSettings> {
       builder: (_) => PasskeyAskAgainDialog(current: setting.body),
     );
     if (saved == null || !mounted) return;
-    setState(() => setting = Core().passkeyAskAgain());
     showMessage(context, askAgainSaved[saved] ?? 'Saved.');
+    if (read() case final now?) {
+      setState(() => setting = now);
+    } else {
+      reader.start();
+    }
   }
 
   @override

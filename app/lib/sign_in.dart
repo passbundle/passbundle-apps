@@ -1632,7 +1632,13 @@ class _UnlockScreenState extends State<UnlockScreen> {
   /// asks for the master password this time while a PIN or biometrics is
   /// on ([checking]), until "Not now".
   bool rememberDue = false;
-  bool get checking => rememberDue && (pinOn || method != null);
+  bool get checking => rememberKnown && rememberDue && (pinOn || method != null);
+
+  /// Whether the core has said if the check is due: not while it's busy
+  /// with a slower call (a sync) as the screen opens. Until it has, the
+  /// screen asks for the master password, without saying the check is due,
+  /// and then offers the PIN or biometrics by itself if it isn't.
+  bool rememberKnown = true;
 
   @override
   void initState() {
@@ -1640,7 +1646,18 @@ class _UnlockScreenState extends State<UnlockScreen> {
     if (_measuring) {
       WidgetsBinding.instance.addPostFrameCallback((_) => unlock());
     } else {
-      rememberDue = Core().rememberCheck(Core.account)['due'] == true;
+      // While the core is busy with a slower call, the master password is
+      // asked for until the check says otherwise.
+      final account = Core.account;
+      final check = Core().rememberCheckIfFree(account);
+      rememberKnown = check != null;
+      rememberDue = check?['due'] == true;
+      if (check == null) {
+        Core.rememberCheckLater(account).then((answer) {
+          if (!mounted || account != Core.account) return;
+          rememberChecked(answer.body['due'] == true);
+        });
+      }
       Core.biometricStatus().then((status) {
         if (!mounted) return;
         final setUp = status['status'] == 'setUp';
@@ -1659,7 +1676,8 @@ class _UnlockScreenState extends State<UnlockScreen> {
         // The PIN's field, unless the person is already typing their
         // master password (or unlocking), or the check asks for it: then
         // only the way to it.
-        final switching = !working && password.text.isEmpty && !rememberDue;
+        final switching =
+            !working && password.text.isEmpty && rememberKnown && !rememberDue;
         setState(() {
           pinOn = true;
           if (switching) usingPin = true;
@@ -1670,6 +1688,22 @@ class _UnlockScreenState extends State<UnlockScreen> {
         }
       });
     }
+  }
+
+  /// The check said, after the screen opened while the core was busy: if
+  /// it isn't due, the PIN's field or the biometric prompt comes by itself,
+  /// unless the person has started typing their master password, which
+  /// stays.
+  void rememberChecked(bool due) {
+    final switching = !due && !working && password.text.isEmpty;
+    setState(() {
+      rememberKnown = true;
+      rememberDue = due;
+      if (switching && pinOn) usingPin = true;
+    });
+    if (!switching) return;
+    if (pinOn && (!isPhone || method == null)) focusField();
+    if (method != null) promptIfAsked();
   }
 
   /// The field shown, once it's drawn: the PIN's or the master password's.
@@ -1718,6 +1752,7 @@ class _UnlockScreenState extends State<UnlockScreen> {
         method == null ||
         working ||
         prompting ||
+        !rememberKnown ||
         checking) {
       return;
     }
@@ -1867,7 +1902,7 @@ class _UnlockScreenState extends State<UnlockScreen> {
             style: TextStyle(color: context.colors.muted, fontSize: 14),
           ),
         ),
-      if (usingPin && !checking)
+      if (usingPin && !checking && rememberKnown)
         SecretCopy(
           child: TextField(
             key: const ValueKey('unlock-pin'),
@@ -1928,19 +1963,25 @@ class _UnlockScreenState extends State<UnlockScreen> {
             ),
           ),
         ),
-      if ((!usingPin || checking) && widget.onForgot != null)
+      if ((!usingPin || checking || !rememberKnown) && widget.onForgot != null)
         forgotLink(
           context,
           key: const ValueKey('forgot-master-password'),
           onPressed: working ? null : forgot,
         ),
       SizedBox(
-        height: (!usingPin || checking) && widget.onForgot != null ? 8 : 16,
+        height:
+            (!usingPin || checking || !rememberKnown) &&
+                widget.onForgot != null
+            ? 8
+            : 16,
       ),
       WorkingButton(
         label: 'Unlock',
         working: working,
-        onPressed: usingPin && !checking ? unlockWithPin : unlock,
+        onPressed: usingPin && !checking && rememberKnown
+            ? unlockWithPin
+            : unlock,
       ),
       if (checking) ...[
         TextButton(
@@ -1954,7 +1995,7 @@ class _UnlockScreenState extends State<UnlockScreen> {
             onPressed: working ? null : resetHere,
             child: const Text(dontRemember),
           ),
-      ] else if (pinOn)
+      ] else if (pinOn && rememberKnown)
         TextButton(
           key: const ValueKey('pin-or-password'),
           onPressed: working ? null : () => usePin(!usingPin),
@@ -1964,7 +2005,7 @@ class _UnlockScreenState extends State<UnlockScreen> {
                 : 'Use your PIN instead',
           ),
         ),
-      if (method != null && !checking) ...[
+      if (method != null && !checking && rememberKnown) ...[
         const SizedBox(height: 10),
         OutlinedButton.icon(
           // As tall as Unlock above it.

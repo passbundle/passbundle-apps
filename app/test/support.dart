@@ -394,6 +394,10 @@ class PhoneStandIn {
           prompted.add(Map<String, dynamic>.from(call.arguments as Map));
           return {'ok': true, 'confirmed': false};
         case 'copy':
+          // As Android's own code: nothing while the core is busy with a
+          // slower call, which it doesn't wait for (it says it couldn't).
+          if (Core().accountsNow() == null) return false;
+          if (copyFails) throw PlatformException(code: 'copy');
           copied.add(Map<String, dynamic>.from(call.arguments as Map));
           return true;
         case 'forgetCopied':
@@ -489,6 +493,9 @@ class PhoneStandIn {
 
   /// What was copied, as the phone's code was asked: `{account, id, what}`.
   final copied = <Map<String, dynamic>>[];
+
+  /// The phone's code fails to copy, once the core is free.
+  var copyFails = false;
 
   /// How many times a copied secret was told to leave the clipboard.
   int forgotCopied = 0;

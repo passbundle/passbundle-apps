@@ -277,8 +277,12 @@ class CoreSignInRequests implements SignInRequestSource {
   @override
   Future<Answer> list() async {
     final shown = Core.account;
+    // Asked on a timer: while the core is busy, this turn is skipped rather
+    // than waited for.
+    final all = Core().accountsNow();
+    if (all == null) return Answer({'ok': false, 'busy': true});
     final unlocked = [
-      for (final a in (Core().accounts()['accounts'] as List? ?? const []))
+      for (final a in (all['accounts'] as List? ?? const []))
         if ((a as Map)['state'] == 'unlocked')
           (a['id'] as String, a['email'] as String?),
     ]..sort((a, b) => (a.$1 == shown ? 0 : 1) - (b.$1 == shown ? 0 : 1));

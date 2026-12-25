@@ -42,6 +42,7 @@ import 'theme.dart';
 import 'unlocked_reset.dart';
 import 'updates.dart';
 import 'vault.dart';
+import 'widgets.dart' show whileBusy;
 import 'window_chrome.dart';
 
 final measuring = testSetting('PB_MEASURE') == '1';
@@ -120,6 +121,16 @@ class PassBundleApp extends StatefulWidget {
   @override
   State<PassBundleApp> createState() => _PassBundleAppState();
 }
+
+/// For tests: the next account that unlocks has its recovery flags read as
+/// if the core were busy then (`readFlagsLater`).
+@visibleForTesting
+var debugFlagsBusyOnce = false;
+
+/// For tests: how an account's recovery flags are read on an isolate of
+/// their own (`flagsOf`), which a test can make fail.
+@visibleForTesting
+Future<Answer> Function(String account) debugReadFlags = Core.recoveryFlags;
 
 class _PassBundleAppState extends State<PassBundleApp> {
   late ThemeMode mode =
@@ -274,6 +285,11 @@ class _PassBundleAppState extends State<PassBundleApp> {
   /// again at its next unlock; a vault already open isn't interrupted.
   final mustChange = <String, MustChange>{};
 
+  /// The accounts that unlocked while the core was busy: whether they need a
+  /// new master password is read on an isolate of its own, and their vault
+  /// waits for the answer ([readFlagsLater]).
+  final readingFlags = <String>{};
+
   /// Each account that unlocked since the last look, whatever unlocked it,
   /// is marked as the core says ([markIfMustChange]).
   void noteUnlocks() {
@@ -282,27 +298,83 @@ class _PassBundleAppState extends State<PassBundleApp> {
         if (a['state'] == 'unlocked' && a['local'] != true) a['id'] as String,
     };
     for (final id in now.difference(unlockedBefore)) {
-      markIfMustChange(id);
+      if (markIfMustChange(id) == null) readFlagsLater(id);
     }
     mustChange.removeWhere((id, _) => !now.contains(id));
+    readingFlags.removeWhere((id) => !now.contains(id));
     unlockedBefore = now;
   }
 
   /// Whether the account needs a new master password before its vault opens,
-  /// kept in [mustChange] when it does.
-  bool markIfMustChange(String id) {
-    final why = MustChange.of(core.recoveryFlagsNow(id));
+  /// kept in [mustChange] when it does; null while the core is busy, which
+  /// this doesn't wait for.
+  bool? markIfMustChange(String id) {
+    final busy = debugFlagsBusyOnce;
+    debugFlagsBusyOnce = false;
+    final flags = busy ? null : core.recoveryFlagsIfFree(id);
+    if (flags == null) return null;
+    return mark(id, flags);
+  }
+
+  /// Keeps what the flags say in [mustChange]: whether they ask for a new
+  /// master password.
+  bool mark(String id, Map<String, dynamic> flags) {
+    final why = MustChange.of(flags);
     if (why == null) return false;
     mustChange[id] = why;
     return true;
   }
 
+  /// The flags of an account that unlocked while the core was busy, read on
+  /// an isolate of its own; its vault waits until they're in.
+  void readFlagsLater(String id) {
+    readingFlags.add(id);
+    unawaited(
+      flagsOf(id, wanted: () => readingFlags.contains(id)).then((answer) {
+        if (answer == null || !mounted || !readingFlags.contains(id)) return;
+        setState(() {
+          readingFlags.remove(id);
+          mark(id, answer.body);
+        });
+      }),
+    );
+  }
+
+  /// An account's recovery flags, read on an isolate of its own, and asked
+  /// again each second while that fails, for as long as they're [wanted]:
+  /// its vault never opens without them. Null once they no longer are.
+  Future<Answer?> flagsOf(String id, {required bool Function() wanted}) async {
+    while (mounted && wanted()) {
+      try {
+        return await debugReadFlags(id);
+      } catch (_) {
+        await Future<void>.delayed(const Duration(seconds: 1));
+      }
+    }
+    return null;
+  }
+
   /// After the unlock's sync of the vault shown (vault.dart): the mark as
   /// the server has it now. True when it's set, and the vault gives way.
-  bool afterUnlockSync(String account) {
-    if (!mounted || account != Core.account || !markIfMustChange(account)) {
-      return false;
+  Future<bool> afterUnlockSync(String account) async {
+    if (!mounted || account != Core.account) return false;
+    var marked = markIfMustChange(account);
+    // The core busy a moment more (a check on a timer, say): asked again
+    // after each frame for a while, then on an isolate of its own.
+    for (var i = 0; marked == null && i < 30; i++) {
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted || account != Core.account) return false;
+      marked = markIfMustChange(account);
     }
+    if (marked == null) {
+      final answer = await flagsOf(
+        account,
+        wanted: () => account == Core.account,
+      );
+      if (answer == null || !mounted || account != Core.account) return false;
+      marked = mark(account, answer.body);
+    }
+    if (!marked) return false;
     setState(() {});
     return true;
   }
@@ -571,15 +643,97 @@ class _PassBundleAppState extends State<PassBundleApp> {
       others: several,
     );
     if (!sure) return;
-    // Its push endpoint goes from its server first, while its session works.
-    await forgetPush(Core.account);
+    coverForSignOut();
+    await forgetPushFirst();
     if (!mounted) return;
-    core.signOut();
+    await signOutShown();
+  }
+
+  /// Its push endpoint goes from its server first, while its session works;
+  /// signing out goes on whatever that does.
+  Future<void> forgetPushFirst() async {
+    try {
+      await forgetPush(Core.account);
+    } catch (_) {}
+  }
+
+  /// The account being signed out: "Signing out..." covers everything from
+  /// the tap until it's done, which can take as long as its server does.
+  String? signingOut;
+
+  /// Covers the account shown with "Signing out...", over anything opened
+  /// from it.
+  void coverForSignOut() {
+    pages[screen]?.navigator?.popUntil((route) => route.isFirst);
+    setState(() => signingOut = Core.account);
+  }
+
+  /// Signs out of the account shown, on an isolate of its own, then shows
+  /// what's next; if it couldn't, the account again, and why.
+  Future<void> signOutShown() async {
+    final id = Core.account;
+    if (signingOut != id) coverForSignOut();
+    Answer answer;
+    try {
+      answer = await whileBusy(() => Core.signOutInBackground(id));
+    } catch (_) {
+      answer = Answer({'ok': false});
+    }
+    if (!mounted) return;
+    signingOut = null;
     refresh();
+    if (answer.ok) return;
+    final said = answer.error ?? 'Couldn\'t sign out. Try again.';
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final context = shownContext;
+      if (!mounted || context == null) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(said)));
+    });
+  }
+
+  /// Locks the account shown, as its Lock button does.
+  void lockShown() {
+    final locked = core.lock();
+    // Locked by the person: the lock screen waits for them.
+    biometricAsksTaken = biometricAsks;
+    if (locked['pending'] == true) {
+      showLocked({Core.account});
+    } else {
+      refresh();
+    }
+  }
+
+  /// Accounts locked while the core was busy with a slower call: the core
+  /// locks each as soon as that call is done, before anything can read it,
+  /// and the screens show them locked from now on, without asking the core
+  /// until it isn't busy ([tick]).
+  final pendingLocks = <String>{};
+
+  /// Shows these accounts locked, from what the screens know
+  /// ([pendingLocks]).
+  void showLocked(Set<String> ids) {
+    setState(() {
+      pendingLocks.addAll(ids);
+      accounts = {
+        ...accounts,
+        'accounts': [
+          for (final a
+              in (accounts['accounts'] as List? ?? const []).cast<Map>())
+            ids.contains(a['id']) ? {...a, 'state': 'locked'} : a,
+        ],
+      };
+      if (ids.contains(Core.account)) state = {...state, 'state': 'locked'};
+      // Its next unlock is one, whatever unlocks it ([noteUnlocks]).
+      unlockedBefore = unlockedBefore.difference(ids);
+      mustChange.removeWhere((id, _) => ids.contains(id));
+      readingFlags.removeAll(ids);
+    });
+    watch();
   }
 
   void watch() {
-    final unlocked = anyUnlocked;
+    // Until the core isn't busy, it's asked about accounts locked meanwhile.
+    final unlocked = anyUnlocked || pendingLocks.isNotEmpty;
     if (unlocked) {
       ticker ??= Timer.periodic(const Duration(seconds: 2), (_) => tick());
     } else {
@@ -593,7 +747,21 @@ class _PassBundleAppState extends State<PassBundleApp> {
   /// shows as it is.
   void tick() {
     final ticked = core.tick();
-    if (ticked['busy'] == true) return;
+    if (ticked['busy'] == true) {
+      // Their time was up while the core was busy: they lock as soon as it
+      // isn't, and show locked now.
+      final now = {
+        for (final id in (ticked['lockedNow'] as List? ?? const []))
+          id as String,
+      };
+      if (now.isNotEmpty) showLocked(now);
+      return;
+    }
+    if (pendingLocks.isNotEmpty) {
+      pendingLocks.clear();
+      refresh();
+      return;
+    }
     if (ticked['locked'] == true || seen(ticked) != seen(accounts)) refresh();
   }
 
@@ -672,7 +840,22 @@ class _PassBundleAppState extends State<PassBundleApp> {
         isFirstStart(accounts);
     final Widget home;
     var vault = false;
-    if (makingVault) {
+    if (signingOut != null) {
+      // Nothing of the vault behind it while the sign-out is on its way.
+      home = const Scaffold(
+        body: Center(
+          key: Key('signing-out'),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              CircularProgressIndicator(),
+              SizedBox(height: 16),
+              Text('Signing out...'),
+            ],
+          ),
+        ),
+      );
+    } else if (makingVault) {
       home = MakeVaultScreen(
         taken: {for (final a in menu.accounts) a.tone},
         onMade: () {
@@ -788,10 +971,10 @@ class _PassBundleAppState extends State<PassBundleApp> {
           refresh(withPassword: ms != null);
         },
         onSignOut: () async {
-          await forgetPush(Core.account);
+          coverForSignOut();
+          await forgetPushFirst();
           if (!mounted) return;
-          core.signOut();
-          refresh();
+          await signOutShown();
         },
       );
     } else if (resettingFor == Core.account && state['state'] == 'unlocked') {
@@ -800,6 +983,35 @@ class _PassBundleAppState extends State<PassBundleApp> {
         email: email ?? '',
         server: server ?? '',
         onLeave: () => setState(() => resettingFor = null),
+      );
+    } else if (readingFlags.contains(Core.account) &&
+        state['state'] == 'unlocked') {
+      // Unlocked while the core was busy: the vault waits for whether it
+      // needs a new master password first. Lock and the account menu work
+      // meanwhile.
+      home = Scaffold(
+        appBar: AppBar(
+          automaticallyImplyLeading: false,
+          actions: [
+            AccountMenuButton(
+              menu: menu,
+              child: const Padding(
+                padding: EdgeInsets.all(12),
+                child: Icon(Icons.account_circle_outlined),
+              ),
+            ),
+            TextButton.icon(
+              onPressed: lockShown,
+              icon: const Icon(Icons.lock_outline_rounded, size: 18),
+              label: const Text('Lock'),
+            ),
+            const SizedBox(width: 8),
+          ],
+        ),
+        body: const Center(
+          key: Key('unlock-syncing'),
+          child: Text('Syncing...'),
+        ),
       );
     } else if (mustChange[Core.account] case final why?
         when state['state'] == 'unlocked') {
@@ -811,11 +1023,7 @@ class _PassBundleAppState extends State<PassBundleApp> {
         why: why,
         menu: menu,
         onCleared: () => mustChangeCleared(Core.account),
-        onLock: () {
-          core.lock();
-          biometricAsksTaken = biometricAsks;
-          refresh();
-        },
+        onLock: lockShown,
       );
     } else {
       vault = true;
@@ -829,17 +1037,12 @@ class _PassBundleAppState extends State<PassBundleApp> {
         menu: menu,
         mode: mode,
         onMode: (m) => setState(() => mode = m),
-        onLock: () {
-          core.lock();
-          // Locked by the person: the lock screen waits for them.
-          biometricAsksTaken = biometricAsks;
-          refresh();
-        },
+        onLock: lockShown,
         onSignInAgain: () => setState(() => signingInAgain = true),
         // What the unlock's sync says asks for a new master password.
         onUnlockSynced: afterUnlockSync,
         // What the gate holds stays out of All accounts too.
-        held: {...mustChange.keys},
+        held: {...mustChange.keys, ...readingFlags},
         // Measuring uses a sample vault with no server behind it, and a
         // local vault has none.
         syncOnOpen: !measuring && !local,

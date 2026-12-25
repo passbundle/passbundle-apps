@@ -36,7 +36,7 @@ use ureq::tls::TlsConfig;
 use ureq::typestate::{AgentScope, WithBody, WithoutBody};
 use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
 use ureq::unversioned::transport::NextTimeout;
-use ureq::{Agent, Proxy, ProxyProtocol, RequestBuilder};
+use ureq::{Agent, Proxy, ProxyProtocol};
 
 // What the rest of the core needs of the library: what's sent, what comes
 // back, errors, and the certificates to trust. None of them makes a client,
@@ -44,7 +44,7 @@ use ureq::{Agent, Proxy, ProxyProtocol, RequestBuilder};
 #[cfg(any(test, feature = "test-trust"))]
 pub(crate) use ureq::tls::Certificate;
 pub(crate) use ureq::tls::RootCerts;
-pub(crate) use ureq::{http, Body, Error, SendBody};
+pub(crate) use ureq::{http, Body, Error, RequestBuilder, SendBody};
 
 #[cfg(test)]
 pub(crate) mod pretend;
@@ -481,6 +481,10 @@ fn client_version(
     next.handle(request)
 }
 
+/// How long connecting to an account's server may take, within a
+/// request's own limit.
+pub(crate) const ACCOUNT_SERVER_CONNECT: Duration = Duration::from_secs(10);
+
 /// For an account's server (server.rs). Some of its calls set their own
 /// timeouts. No redirect is followed: one would take the request's other
 /// headers (an email, this device's id) wherever it points, and no call
@@ -492,6 +496,7 @@ pub(crate) fn account_server(https_only: bool, roots: RootCerts) -> Client {
             .https_only(https_only)
             .http_status_as_error(false)
             .max_redirects(0)
+            .timeout_connect(Some(ACCOUNT_SERVER_CONNECT))
             .timeout_global(Some(Duration::from_secs(30)))
             .user_agent(format!("PassBundle/{}", crate::version()))
             .tls_config(tls(roots))
@@ -594,6 +599,14 @@ pub(crate) fn pwned_passwords(loopback: bool) -> Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn connecting_to_an_account_server_has_a_limit_of_its_own() {
+        let client = account_server(true, RootCerts::PlatformVerifier);
+        let limits = client.agent.config().timeouts();
+        assert_eq!(limits.connect, Some(Duration::from_secs(10)));
+        assert_eq!(limits.global, Some(Duration::from_secs(30)));
+    }
 
     #[test]
     fn this_computer_is_every_loopback_address_and_name_and_nothing_else() {

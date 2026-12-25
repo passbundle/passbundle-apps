@@ -38,7 +38,6 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-#[cfg(test)]
 use std::time::{Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
@@ -2052,6 +2051,49 @@ impl Accounts {
         } else if let Some(app) = self.app_kept(id) {
             app.used();
         }
+    }
+
+    /// `used`, at the time it was: use that came while the app was busy.
+    pub fn used_at(&mut self, id: &str, now: Instant, wall: SystemTime) {
+        if let Some(vault) = self.local(id) {
+            vault.used_at(now, wall);
+        } else if let Some(app) = self.app_kept(id) {
+            app.used_at(now, wall);
+        }
+    }
+
+    /// Whether this account's, or local vault's, vault is open now.
+    pub fn is_unlocked(&self, id: &str) -> bool {
+        match self.local_ref(id) {
+            Some(vault) => vault.is_unlocked(),
+            None => self.get(id).is_some_and(|app| app.vault().is_some()),
+        }
+    }
+
+    /// What deciding each open account's time takes (`App::watch`), by its
+    /// id, for while the app is busy.
+    pub fn watches(&self) -> Vec<(String, crate::autolock::LockWatch)> {
+        let accounts = self
+            .list
+            .iter()
+            .filter_map(|app| app.watch().map(|watch| (app.id().to_owned(), watch)));
+        let locals = self.locals.iter().filter_map(|vault| {
+            vault
+                .watch()
+                .map(|watch| (vault.id().as_str().to_owned(), watch))
+        });
+        accounts.chain(locals).collect()
+    }
+
+    /// An account whose time was up while the app was busy: it locks, or
+    /// signs out where its policy says so (`App::time_up_now`).
+    pub fn time_up(&mut self, id: &str) {
+        if let Some(vault) = self.local(id) {
+            vault.time_up_now();
+        } else if let Some(app) = self.app_kept(id) {
+            app.time_up_now();
+        }
+        self.sweep();
     }
 
     /// The device's website icon setting for local vaults, which each one

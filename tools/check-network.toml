@@ -203,6 +203,10 @@ why = "Tests: a stand-in for the server, on this computer."
 uses = ["ureq"]
 why = "Tests against a real server on this computer: what another device, a Send's recipient, or the browser asks it, and the stand-in for Entra."
 
+["core/tests/slow_server.rs"]
+uses = ["std::net::TcpListener", "std::net::TcpStream"]
+why = "Tests of a slow connection: a stand-in for the server, on this computer, that can leave a request unanswered."
+
 ["core/tests/support/attachment.rs"]
 uses = ["ureq"]
 why = "Tests: uploads a file to the test's server as the other apps do."

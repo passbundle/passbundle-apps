@@ -59,6 +59,93 @@ static SLEEP_NOTICE: AtomicBool = AtomicBool::new(false);
 /// The same for the app leaving the screen (a phone's "Immediately").
 static LEFT_NOTICE: AtomicBool = AtomicBool::new(false);
 
+/// What was asked of an account while the app was busy with a slower call:
+/// applied, in order, as soon as that call is done and before anything else
+/// can read the account (`notices`).
+enum Asked {
+    /// The person used the app then (`pb_used`).
+    Used { id: String, wall: SystemTime },
+    /// The person locked it (`pb_lock`).
+    Lock(String),
+    /// Its time was up (`pb_tick`): it locks, or signs out where its policy
+    /// says so.
+    TimeUp(String),
+}
+
+/// What was asked, each with when.
+static ASKED: Mutex<Vec<(Instant, Asked)>> = Mutex::new(Vec::new());
+
+/// When each call now waiting for the accounts was asked for (`relock`).
+static WAITING: Mutex<Vec<Instant>> = Mutex::new(Vec::new());
+
+/// Each account the person locked, or whose time was up, while the app was
+/// busy, with when: a call asked for before then that opens it again (an
+/// unlock waiting its turn) has it locked again as that call ends
+/// (`relock`).
+static LOCKED_AT: Mutex<Vec<(String, Instant)>> = Mutex::new(Vec::new());
+
+/// One call waiting for the accounts, from when it was asked for until it
+/// has them, however it ends.
+struct Waiting(Instant);
+
+impl Waiting {
+    /// A call asked for now: when, taken with the list held, so a lock asked
+    /// for before it is never missed (`relock`).
+    fn now() -> Waiting {
+        let mut waiting = WAITING
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let asked = Instant::now();
+        waiting.push(asked);
+        Waiting(asked)
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        let mut waiting = WAITING
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(at) = waiting.iter().position(|asked| *asked == self.0) {
+            waiting.remove(at);
+        }
+    }
+}
+
+/// The accounts for a call asked for now, once nothing else has them, and
+/// when it was asked for.
+fn take_accounts() -> (MutexGuard<'static, Option<Accounts>>, Instant) {
+    let waiting = Waiting::now();
+    #[cfg(feature = "test-hooks")]
+    {
+        let ms = TEST_WAITS_FIRST.swap(0, Ordering::SeqCst);
+        if ms > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
+    }
+    let guard = APP.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    (guard, waiting.0)
+}
+
+/// Each open account's lock watch as the accounts last had it (`notices`):
+/// how `pb_tick` decides an account's time while the app is busy.
+static WATCHES: Mutex<Vec<(String, crate::autolock::LockWatch)>> = Mutex::new(Vec::new());
+
+fn ask(asked: Asked) {
+    ASKED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .push((Instant::now(), asked));
+}
+
+/// Stops watching an account's time: it's been asked to lock.
+fn unwatch(id: &str) {
+    WATCHES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .retain(|(watched, _)| watched != id);
+}
+
 fn text(ptr: *const c_char) -> String {
     if ptr.is_null() {
         return String::new();
@@ -130,10 +217,50 @@ fn with_accounts(call: impl FnOnce(&mut Accounts) -> Value) -> *mut c_char {
 
 fn accounts_value(call: impl FnOnce(&mut Accounts) -> Value) -> Value {
     catch_unwind(AssertUnwindSafe(|| {
-        let guard = APP.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        on_accounts(guard, call)
+        if let Some(was_busy) = IF_FREE.get() {
+            // `pb_if_free`: the accounts now, or nothing.
+            if was_busy {
+                return busy_answer();
+            }
+            let guard = match APP.try_lock() {
+                Ok(guard) => guard,
+                Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+                Err(TryLockError::WouldBlock) => {
+                    IF_FREE.set(Some(true));
+                    return busy_answer();
+                }
+            };
+            return on_accounts(guard, Instant::now(), call);
+        }
+        let (guard, asked) = take_accounts();
+        on_accounts(guard, asked, call)
     }))
     .unwrap_or_else(|_| json!({ "ok": false, "error": STOPPED }))
+}
+
+fn busy_answer() -> Value {
+    json!({ "ok": false, "busy": true })
+}
+
+thread_local! {
+    /// While the screens read only if the core is free (`pb_if_free`):
+    /// whether one of the calls found it busy since.
+    static IF_FREE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// For what a tap reads on the screens' own thread while a slower call (a
+/// sync, say) may have the app: with `on`, the calls this thread makes from
+/// now on run only if the accounts are free at once, and answer `{ok:
+/// false, busy: true}` instead of waiting, as does every call after one that
+/// found them busy; without, calls wait again, and the answer's `busy` says
+/// whether one of them found the accounts busy meanwhile, so the screens
+/// drop what they read and show it once they're free.
+#[no_mangle]
+pub extern "C" fn pb_if_free(on: bool) -> *mut c_char {
+    caught(|| {
+        let was = IF_FREE.replace(on.then_some(false));
+        json!({ "busy": was == Some(true) })
+    })
 }
 
 /// `with_accounts`, for calls that wait on the network or the desktop
@@ -175,8 +302,8 @@ fn gathered_then<T>(
             .spawn(|| {
                 OWN_THREAD.set(true);
                 let gathered = catch_unwind(AssertUnwindSafe(|| {
-                    let guard = APP.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                    on_accounts(guard, gather)
+                    let (guard, asked) = take_accounts();
+                    on_accounts(guard, asked, gather)
                 }));
                 match gathered {
                     Ok(Ok(gathered)) => catch_unwind(AssertUnwindSafe(|| talk(gathered)))
@@ -199,13 +326,17 @@ fn with_accounts_now(call: impl FnOnce(&mut Accounts) -> Value) -> Option<*mut c
         Err(TryLockError::WouldBlock) => return None,
     };
     Some(out(catch_unwind(AssertUnwindSafe(|| {
-        on_accounts(guard, call)
+        on_accounts(guard, Instant::now(), call)
     }))
     .unwrap_or_else(|_| json!({ "ok": false, "error": STOPPED }))))
 }
 
+/// A call on the accounts, asked for at `asked`: what was asked of them
+/// while the app was busy is applied before it and after it, and an account
+/// locked after it was asked for is locked again as it ends (`relock`).
 fn on_accounts<T>(
     mut guard: MutexGuard<'_, Option<Accounts>>,
+    asked: Instant,
     call: impl FnOnce(&mut Accounts) -> T,
 ) -> T {
     let accounts = guard.get_or_insert_with(|| {
@@ -215,6 +346,7 @@ fn on_accounts<T>(
     notices(accounts);
     let value = call(accounts);
     notices(accounts);
+    relock(accounts, asked);
     let removals = accounts.take_agent_removals();
     drop(guard);
     tell_agent_after(removals);
@@ -508,6 +640,63 @@ fn notices(accounts: &mut Accounts) {
     if LEFT_NOTICE.swap(false, Ordering::SeqCst) {
         accounts.left();
     }
+    // What was asked while the app was busy, in the order asked, before
+    // anything reads the accounts.
+    let asked = {
+        let mut asked = ASKED
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        std::mem::take(&mut *asked)
+    };
+    for (at, asked) in asked {
+        match asked {
+            Asked::Used { id, wall } => accounts.used_at(&id, at, wall),
+            Asked::Lock(id) => {
+                accounts.lock(&id);
+                locked_at(id, at);
+            }
+            Asked::TimeUp(id) => {
+                accounts.time_up(&id);
+                locked_at(id, at);
+            }
+        }
+    }
+    *WATCHES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = accounts.watches();
+}
+
+fn locked_at(id: String, at: Instant) {
+    LOCKED_AT
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .push((id, at));
+}
+
+/// As a call asked for at `asked` ends: an account locked while the app was
+/// busy, after that call was asked for, is locked again, so a call asked
+/// for before the lock (an unlock waiting its turn) never leaves it open
+/// after it. One opened again by a call asked for after the lock stays open:
+/// that was the person's last word. Kept only while a call asked for before
+/// the lock still waits.
+fn relock(accounts: &mut Accounts, asked: Instant) {
+    let first_waiting = WAITING
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .iter()
+        .min()
+        .copied();
+    LOCKED_AT
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .retain(|(id, at)| {
+            if *at > asked {
+                accounts.lock(id);
+            } else if accounts.is_unlocked(id) {
+                return false;
+            }
+            first_waiting.is_some_and(|waiting| waiting < *at)
+        });
 }
 
 /// On a phone, locks first each account whose time is up (docs/phones.md,
@@ -537,11 +726,17 @@ fn lock_if_due(accounts: &mut Accounts) {
 /// them, or before the core is open.
 #[cfg(any(phone, target_os = "macos"))]
 fn accounts_now() -> Option<MutexGuard<'static, Option<Accounts>>> {
-    match APP.try_lock() {
-        Ok(guard) => Some(guard),
-        Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
-        Err(TryLockError::WouldBlock) => None,
+    let mut guard = match APP.try_lock() {
+        Ok(guard) => guard,
+        Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(TryLockError::WouldBlock) => return None,
+    };
+    // What was asked while the app was busy, first: a vault the person
+    // locked meanwhile is locked before anything reads it.
+    if let Some(accounts) = guard.as_mut() {
+        notices(accounts);
     }
+    Some(guard)
 }
 
 /// The phone's screen went off (Android's broadcast, which the app's native
@@ -585,8 +780,9 @@ pub(crate) fn answered() -> bool {
 pub(crate) fn offered() {
     fn on_open(call: impl FnOnce(&mut Accounts)) {
         let _ = catch_unwind(AssertUnwindSafe(|| {
-            let mut guard = APP.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let (mut guard, _) = take_accounts();
             if let Some(accounts) = guard.as_mut() {
+                notices(accounts);
                 call(accounts);
             }
         }));
@@ -971,6 +1167,95 @@ fn read_only() -> (Option<&'static str>, Option<String>) {
 #[no_mangle]
 pub extern "C" fn pb_accounts() -> *mut c_char {
     with_accounts(|accounts| opened(accounts))
+}
+
+/// `pb_accounts`, or `{ok: false, busy: true}` instead of waiting while the
+/// core is busy with a slower call (a sync, say): for what the screens ask on
+/// a timer, which skips a turn rather than wait.
+#[no_mangle]
+pub extern "C" fn pb_accounts_now() -> *mut c_char {
+    with_accounts_now(|accounts| opened(accounts))
+        .unwrap_or_else(|| out(json!({ "ok": false, "busy": true })))
+}
+
+/// For the core's tests (the test-hooks feature, never a release): the
+/// account was last used `seconds` ago, as its wait to lock by itself counts.
+///
+/// # Safety
+/// `account` is null or a NUL-terminated UTF-8 string, valid for the call.
+#[cfg(feature = "test-hooks")]
+#[no_mangle]
+pub unsafe extern "C" fn pb_test_used_ago(account: *const c_char, seconds: u64) -> *mut c_char {
+    let account = text(account);
+    with_accounts(|accounts| {
+        let ago = std::time::Duration::from_secs(seconds);
+        let (now, wall) = (Instant::now(), SystemTime::now());
+        accounts.used_at(&account, now - ago, wall - ago);
+        json!({ "ok": true })
+    })
+}
+
+/// For the core's tests (the test-hooks feature, never a release): with
+/// `on`, `pb_tick` decides from the app's own use only, as if the OS said
+/// nothing (no idle time, no screen lock, no sleep), whatever the computer
+/// running the tests is doing.
+#[cfg(feature = "test-hooks")]
+#[no_mangle]
+pub extern "C" fn pb_test_os_quiet(on: bool) -> *mut c_char {
+    TEST_OS_QUIET.store(on, Ordering::SeqCst);
+    caught(|| json!({ "ok": true }))
+}
+
+#[cfg(feature = "test-hooks")]
+static TEST_OS_QUIET: AtomicBool = AtomicBool::new(false);
+
+/// For the core's tests (the test-hooks feature, never a release): the next
+/// call that waits for the accounts waits `ms` milliseconds more first, as
+/// if the thread it's on were slow to get its turn, while the accounts are
+/// free meanwhile.
+#[cfg(feature = "test-hooks")]
+#[no_mangle]
+pub extern "C" fn pb_test_waits_first(ms: u64) -> *mut c_char {
+    TEST_WAITS_FIRST.store(ms, Ordering::SeqCst);
+    caught(|| json!({ "ok": true }))
+}
+
+#[cfg(feature = "test-hooks")]
+static TEST_WAITS_FIRST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// What the OS says now, for `pb_tick` (`pb_test_os_quiet`).
+fn tick_readings() -> autolock::Readings {
+    #[cfg(feature = "test-hooks")]
+    if TEST_OS_QUIET.load(Ordering::SeqCst) {
+        return autolock::Readings {
+            idle: None,
+            screen_locked: None,
+            asleep: None,
+        };
+    }
+    autolock::readings()
+}
+
+/// For the app's tests (the test-hooks feature, never a release): the core
+/// is busy with a call of its own for `ms` milliseconds, as with a slow one,
+/// and what the OS said meanwhile is heard as that call ends. Answers once
+/// that call has started.
+#[cfg(feature = "test-hooks")]
+#[no_mangle]
+pub extern "C" fn pb_test_busy(ms: u64) -> *mut c_char {
+    caught(|| {
+        let (has, started) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            OWN_THREAD.set(true);
+            accounts_value(|_| {
+                let _ = has.send(());
+                std::thread::sleep(std::time::Duration::from_millis(ms));
+                Value::Null
+            })
+        });
+        let _ = started.recv();
+        json!({ "ok": true })
+    })
 }
 
 /// The screens show this account, or local vault, now; the one they showed
@@ -1897,6 +2182,23 @@ pub unsafe extern "C" fn pb_recovery_flags(account: *const c_char) -> *mut c_cha
     with_app_waiting(&account, |app| recovery_result(app.recovery_flags()))
 }
 
+/// `pb_recovery_flags`, or `{ok: false, busy: true}` instead of waiting while
+/// the core is busy: for the screens as an account unlocks, which then ask
+/// `pb_recovery_flags` on an isolate of their own.
+///
+/// # Safety
+/// `account` is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_recovery_flags_now(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_accounts_now(|accounts| {
+        on_account(accounts, &account, NotLocal::Account, |app| {
+            recovery_result(app.recovery_flags())
+        })
+    })
+    .unwrap_or_else(|| out(json!({ "ok": false, "busy": true })))
+}
+
 /// The account's latest finished recovery, as its latest sign-in's answer
 /// carried it (`KeykeeperRecovered`, kept in its folder), for "Your account
 /// was recovered on <device> at <time>." with "This wasn't me": `{ok,
@@ -2321,7 +2623,7 @@ const AUTOFILL_ASKS_FOR: std::time::Duration = std::time::Duration::from_secs(5)
 /// aren't open or the account isn't here.
 fn open_app<T>(account: &str, call: impl FnOnce(&mut App) -> T) -> std::result::Result<T, Value> {
     catch_unwind(AssertUnwindSafe(|| {
-        let mut guard = APP.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (mut guard, asked) = take_accounts();
         let Some(accounts) = guard.as_mut() else {
             return Err(failed(Error::SignedOut));
         };
@@ -2331,6 +2633,7 @@ fn open_app<T>(account: &str, call: impl FnOnce(&mut App) -> T) -> std::result::
         }
         let value = accounts.app(account).map(call);
         notices(accounts);
+        relock(accounts, asked);
         value.ok_or_else(|| failed(Error::SignedOut))
     }))
     .unwrap_or_else(|_| Err(json!({ "ok": false, "error": STOPPED })))
@@ -2977,6 +3280,23 @@ pub unsafe extern "C" fn pb_reset_leave(account: *const c_char) -> *mut c_char {
 pub unsafe extern "C" fn pb_remember_check(account: *const c_char) -> *mut c_char {
     let account = text(account);
     with_app(&account, |app| recovery_result(app.remember_check()))
+}
+
+/// `pb_remember_check`, or `{ok: false, busy: true}` instead of waiting while
+/// the app is busy with a slower call: for the lock screen as it opens,
+/// which then asks for the master password until `pb_remember_check` says.
+///
+/// # Safety
+/// `account` is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_remember_check_now(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_accounts_now(|accounts| {
+        on_account(accounts, &account, NotLocal::Account, |app| {
+            recovery_result(app.remember_check())
+        })
+    })
+    .unwrap_or_else(|| out(json!({ "ok": false, "busy": true })))
 }
 
 /// "Not now" to the check: it asks again in a day. `{ok}`.
@@ -3882,10 +4202,37 @@ pub unsafe extern "C" fn pb_unlock(account: *const c_char, password: *const c_ch
 #[no_mangle]
 pub unsafe extern "C" fn pb_sync(account: *const c_char) -> *mut c_char {
     let account = text(account);
-    with_app_waiting(&account, |app| match app.sync() {
+    with_app_waiting(&account, |app| {
+        let synced = app.sync();
+        synced_answer(app, synced)
+    })
+}
+
+/// `pb_sync`, for the sync the vault starts as it opens after an unlock,
+/// which nobody asked for: its refresh of the session is given up sooner
+/// (`App::sync_opening`). Answers as `pb_sync`.
+///
+/// # Safety
+/// `account` is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_sync_opening(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_app_waiting(&account, |app| {
+        let synced = app.sync_opening();
+        synced_answer(app, synced)
+    })
+}
+
+/// What `pb_sync` answers once the sync is done or isn't: the lines after
+/// it are asked as the sync's extras were (`App::with_extras`).
+fn synced_answer(app: &mut App, synced: crate::Result<()>) -> Value {
+    match synced {
         Ok(()) => {
-            let mut answer = app.two_step_lines();
-            answer["twoStepNeeded"] = app.two_step_needed().into();
+            let mut answer = app.with_extras(|app| {
+                let mut answer = app.two_step_lines();
+                answer["twoStepNeeded"] = app.two_step_needed().into();
+                answer
+            });
             answer["ok"] = true.into();
             answer
         }
@@ -3900,7 +4247,7 @@ pub unsafe extern "C" fn pb_sync(account: *const c_char) -> *mut c_char {
             answer["sharedGone"] = app.shared_gone().into();
             answer
         }
-    })
+    }
 }
 
 /// What the person can no longer reach in their organizations, once a sync
@@ -4102,20 +4449,36 @@ pub unsafe extern "C" fn pb_password_strength(
 #[no_mangle]
 pub unsafe extern "C" fn pb_sync_settings(account: *const c_char) -> *mut c_char {
     let account = text(account);
-    with_app_waiting(&account, |app| done(app.sync_settings()))
+    with_app_waiting(&account, |app| {
+        app.new_extras();
+        done(app.with_extras(App::sync_settings))
+    })
 }
 
 /// Locks one account, or a local vault; the others stay as they are.
-/// Answers its state (`pb_state`).
+/// Answers its state (`pb_state`). While the app is busy with a slower call,
+/// it's locked as soon as that call is done, before anything can read it
+/// (`notices`), and the answer is `{state: "locked", pending: true}`: the
+/// screens show it locked from then on.
 ///
 /// # Safety
 /// `account` is null or a NUL-terminated UTF-8 string, valid for the call.
 #[no_mangle]
 pub unsafe extern "C" fn pb_lock(account: *const c_char) -> *mut c_char {
     let account = text(account);
-    with_accounts(|accounts| {
+    with_accounts_now(|accounts| {
         accounts.lock(&account);
+        // A call asked for before it that's still on its way (an unlock
+        // waiting its turn) locks it again as it ends (`relock`).
+        locked_at(account.clone(), Instant::now());
         state_json(accounts, &account)
+    })
+    .unwrap_or_else(|| {
+        // Busy: locked as soon as the slower call is done, before anything
+        // reads the account (`notices`). The screens show it locked now.
+        unwatch(&account);
+        ask(Asked::Lock(account));
+        out(json!({ "state": "locked", "pending": true }))
     })
 }
 
@@ -4873,7 +5236,9 @@ pub unsafe extern "C" fn pb_set_preferences(
 }
 
 /// The person used the app just now, in this account: its wait starts
-/// again (the others keep theirs). Skipped while a slow call has the app.
+/// again (the others keep theirs). While the app is busy with a slower call,
+/// it counts all the same: for `pb_tick` at once, and for the account as
+/// soon as that call is done.
 ///
 /// # Safety
 /// `account` is null or a NUL-terminated UTF-8 string, valid for the call.
@@ -4884,7 +5249,21 @@ pub unsafe extern "C" fn pb_used(account: *const c_char) -> *mut c_char {
         accounts.used(&account);
         json!({ "ok": true })
     })
-    .unwrap_or_else(|| out(json!({ "ok": true })))
+    .unwrap_or_else(|| {
+        // Busy: counted now for the time `pb_tick` watches, and told the
+        // account as soon as it can be.
+        let (at, wall) = (Instant::now(), SystemTime::now());
+        if let Some((_, watch)) = WATCHES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .iter_mut()
+            .find(|(id, _)| *id == account)
+        {
+            watch.used(at, wall);
+        }
+        ask(Asked::Used { id: account, wall });
+        out(json!({ "ok": true }))
+    })
 }
 
 /// Whether any account, or local vault, is unlocked now: the app keeps
@@ -4900,12 +5279,15 @@ fn any_unlocked(accounts: &Accounts) -> bool {
 /// just now, `reason` why the first did ("idle", "screenLocked", "slept"),
 /// and `unlocked` whether any still is; with the accounts as they are now
 /// (`active`, `accounts`, as `pb_accounts`), so the screens see one that
-/// locked or unlocked some other way (autofill, say). While a slow call has
-/// the app, `busy` is true, and the next tick decides.
+/// locked or unlocked some other way (autofill, say). While the app is busy
+/// with a slower call, `busy` is true, and each account whose time is up by
+/// what the accounts last said (and any use since) is in `lockedNow`: it
+/// locks, or signs out where its policy says so, as soon as that call is
+/// done, before anything can read it, and the screens show it locked now.
 #[no_mangle]
 pub extern "C" fn pb_tick() -> *mut c_char {
     // Asked outside the app's lock: on Linux it's a D-Bus call.
-    let readings = autolock::readings();
+    let readings = tick_readings();
     with_accounts_now(|accounts| {
         let locked = accounts.tick(&readings);
         let mut answer = accounts_json(accounts);
@@ -4915,7 +5297,32 @@ pub extern "C" fn pb_tick() -> *mut c_char {
         answer["unlocked"] = json!(any_unlocked(accounts));
         answer
     })
-    .unwrap_or_else(|| out(json!({ "busy": true, "locked": false, "unlocked": true })))
+    .unwrap_or_else(|| {
+        // Busy: each account whose time is up, as the accounts last had it
+        // and with any use since, locks as soon as the slower call is done
+        // (`notices`); the screens show it locked now (`lockedNow`).
+        let (now, wall) = (Instant::now(), SystemTime::now());
+        let mut due = Vec::new();
+        WATCHES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .retain(|(id, watch)| {
+                let up = watch.due(&readings, now, wall);
+                if up {
+                    due.push(id.clone());
+                }
+                !up
+            });
+        for id in &due {
+            ask(Asked::TimeUp(id.clone()));
+        }
+        out(json!({
+            "busy": true,
+            "locked": !due.is_empty(),
+            "lockedNow": due,
+            "unlocked": true,
+        }))
+    })
 }
 
 /// The app left the screen (a phone's app switcher or home): each account
@@ -7176,15 +7583,28 @@ pub unsafe extern "C" fn pb_sign_in_requests(account: *const c_char) -> *mut c_c
     out(std::thread::scope(|scope| {
         scope
             .spawn(|| {
-                let mut call = None;
-                let asked = app_value(&account, |app| match app.sign_in_requests_call() {
-                    Ok(c) => {
-                        call = Some(c);
+                let mut prep = None;
+                let asked = app_value(&account, |app| match app.sign_in_requests_prep() {
+                    Ok(p) => {
+                        prep = Some(p);
                         json!({ "ok": true })
                     }
                     Err(e) => failed(e),
                 });
-                let Some(call) = call else { return asked };
+                let Some(prep) = prep else { return asked };
+                // The session refreshed, if it needs it, with the app let go.
+                let call = match prep.call() {
+                    Ok((call, refreshed)) => {
+                        if let Some(refreshed) = &refreshed {
+                            let _ = app_value(&account, |app| {
+                                app.sign_in_requests_refreshed(&prep, refreshed);
+                                Value::Null
+                            });
+                        }
+                        call
+                    }
+                    Err(e) => return failed(e),
+                };
                 let fetched = call.fetch();
                 let checks = call.fetch_new_devices();
                 send_activity_when_due(&account);
@@ -7217,13 +7637,25 @@ pub unsafe extern "C" fn pb_sign_in_requests(account: *const c_char) -> *mut c_c
 /// minute has gone by since the last try (app/activity.rs), without holding
 /// the app while its server is asked. What isn't taken waits.
 fn send_activity_when_due(account: &str) {
-    let mut call = None;
+    let mut prep = None;
     app_value(account, |app| {
-        call = app.activity_call(true).ok().flatten();
+        prep = app.activity_prep(true).ok().flatten();
         Value::Null
     });
-    let Some(call) = call else { return };
-    let (taken, _) = call.send();
+    let Some(prep) = prep else { return };
+    // The session refreshed, if it needs it, with the app let go.
+    let taken = match prep.call() {
+        Ok((call, refreshed)) => {
+            if let Some(refreshed) = &refreshed {
+                app_value(account, |app| {
+                    app.activity_refreshed(&prep, refreshed);
+                    Value::Null
+                });
+            }
+            call.send().0
+        }
+        Err(_) => Vec::new(),
+    };
     app_value(account, |app| {
         app.activity_sent(&taken);
         Value::Null
@@ -7231,35 +7663,48 @@ fn send_activity_when_due(account: &str) {
 }
 
 /// Push to phones (push.rs; DESIGN.md in the meta repo, "Push to phones"):
-/// an account's push call, made with the app held (locking the account
-/// first if its time is up), then `then` without holding it, on a thread of
-/// the core's own, as the sign-in requests are asked. Locked or not: the
-/// phone's own code asks when a message comes, with PassBundle closed.
+/// an account's push call, made ready without asking the server (locking
+/// the account first if its time is up), then, with the core free for the
+/// app's other calls, the session refreshed if it needs it and `then`, on a
+/// thread of the core's own, as the sign-in requests are asked. Locked or
+/// not: the phone's own code asks when a message comes, with PassBundle
+/// closed.
 fn push_value(account: &str, then: impl FnOnce(&crate::push::PushCall) -> Value + Send) -> Value {
     std::thread::scope(|scope| {
         scope
             .spawn(|| {
-                let mut call = None;
+                let mut prep = None;
                 let asked = accounts_value(|accounts| {
                     lock_if_due(accounts);
                     if account.is_empty() {
                         return failed(Error::SignedOut);
                     }
                     on_account(accounts, account, NotLocal::Account, |app| {
-                        match app.push_call() {
-                            Ok(c) => {
-                                call = Some(c);
+                        match app.push_prep() {
+                            Ok(p) => {
+                                prep = Some(p);
                                 json!({ "ok": true })
                             }
                             Err(e) => failed(e),
                         }
                     })
                 });
-                match call {
-                    Some(call) => catch_unwind(AssertUnwindSafe(|| then(&call)))
-                        .unwrap_or_else(|_| json!({ "ok": false, "error": STOPPED })),
-                    None => asked,
-                }
+                let Some(prep) = prep else { return asked };
+                // The session refreshed, if it needs it, with the app let go.
+                let call = match prep.call(None) {
+                    Ok((call, refreshed)) => {
+                        if let Some(refreshed) = &refreshed {
+                            let _ = app_value(account, |app| {
+                                app.push_refreshed(&prep, refreshed);
+                                Value::Null
+                            });
+                        }
+                        call
+                    }
+                    Err(e) => return failed(e),
+                };
+                catch_unwind(AssertUnwindSafe(|| then(&call)))
+                    .unwrap_or_else(|_| json!({ "ok": false, "error": STOPPED }))
             })
             .join()
             .unwrap_or_else(|_| json!({ "ok": false, "error": STOPPED }))

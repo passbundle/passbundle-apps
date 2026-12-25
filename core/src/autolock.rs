@@ -85,7 +85,7 @@ impl Reason {
 const SLEPT: Duration = Duration::from_secs(2);
 
 /// One unlocked stretch: when the app was last used, and what the last check saw.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct AutoLock {
     used: Instant,
     used_wall: SystemTime,
@@ -164,6 +164,46 @@ impl AutoLock {
             return Some(Reason::Idle);
         }
         None
+    }
+}
+
+/// What deciding whether an open vault's time is up takes, copied out of its
+/// app (`App::watch`), so it can be decided while the app is busy with a
+/// slower call (ffi.rs, `pb_tick`), and used as that app would be.
+#[derive(Clone, Debug)]
+pub struct LockWatch {
+    autolock: AutoLock,
+    held: Preferences,
+    pick_by: Option<(Instant, SystemTime)>,
+}
+
+impl LockWatch {
+    pub(crate) fn new(
+        autolock: AutoLock,
+        held: Preferences,
+        pick_by: Option<(Instant, SystemTime)>,
+    ) -> LockWatch {
+        LockWatch {
+            autolock,
+            held,
+            pick_by,
+        }
+    }
+
+    /// The app was used at `now` (`App::used`).
+    pub fn used(&mut self, now: Instant, wall: SystemTime) {
+        self.autolock.used(now, wall);
+        self.pick_by = None;
+    }
+
+    /// Whether its time is up now, as `App::tick` would decide it.
+    pub fn due(&self, readings: &Readings, now: Instant, wall: SystemTime) -> bool {
+        let checked = self.autolock.clone().check(&self.held, readings, now, wall);
+        let unpicked = self.held.immediately()
+            && self
+                .pick_by
+                .is_some_and(|(by, by_wall)| now >= by || wall >= by_wall);
+        checked.is_some() || unpicked
     }
 }
 

@@ -34,10 +34,29 @@ impl LocalVault {
         self.autolock.used(Instant::now(), SystemTime::now());
     }
 
-    /// It was last used then (tests).
-    #[cfg(test)]
+    /// It was last used then: tests, and use that came while the app was
+    /// busy (accounts.rs, `used_at`).
     pub(crate) fn used_at(&mut self, now: Instant, wall: SystemTime) {
         self.autolock.used(now, wall);
+    }
+
+    /// What deciding whether its time is up takes, while it's open, for
+    /// while the app is busy (`LockWatch`), as an account's (`App::watch`).
+    pub fn watch(&self) -> Option<crate::autolock::LockWatch> {
+        self.open.as_ref()?;
+        Some(crate::autolock::LockWatch::new(
+            self.autolock.clone(),
+            self.preferences,
+            None,
+        ))
+    }
+
+    /// Its time was up while the app was busy (`LockWatch::due`): it locks,
+    /// if it's open.
+    pub fn time_up_now(&mut self) {
+        if self.open.is_some() {
+            self.lock();
+        }
     }
 
     /// Locks if it's time to, from what the OS says, as `App::tick` does;

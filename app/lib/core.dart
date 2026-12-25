@@ -418,6 +418,9 @@ class Core {
   late final _recoveryFlags = _lib.lookupFunction<_Str1, _Str1>(
     'pb_recovery_flags',
   );
+  late final _recoveryFlagsIfFree = _lib.lookupFunction<_Str1, _Str1>(
+    'pb_recovery_flags_now',
+  );
   late final _recoveredNotice = _lib.lookupFunction<_Str1, _Str1>(
     'pb_recovered_notice',
   );
@@ -537,6 +540,9 @@ class Core {
   );
   late final _rememberCheck = _lib.lookupFunction<_Str1, _Str1>(
     'pb_remember_check',
+  );
+  late final _rememberCheckIfFree = _lib.lookupFunction<_Str1, _Str1>(
+    'pb_remember_check_now',
   );
   late final _rememberCheckNotNow = _lib.lookupFunction<_Str1, _Str1>(
     'pb_remember_check_not_now',
@@ -670,6 +676,9 @@ class Core {
   late final _approvals = _lib.lookupFunction<_Str1, _Str1>('pb_approvals');
   late final _setApprovals = _lib.lookupFunction<_Str2, _Str2>('pb_set_approvals');
   late final _sync = _lib.lookupFunction<_Str1, _Str1>('pb_sync');
+  late final _syncOpening = _lib.lookupFunction<_Str1, _Str1>(
+    'pb_sync_opening',
+  );
   late final _recoveryAtUnlock = _lib.lookupFunction<_Str2, _Str2>(
     'pb_recovery_at_unlock',
   );
@@ -826,6 +835,19 @@ class Core {
     'pb_update_started',
   );
   late final _accounts = _lib.lookupFunction<_Str0, _Str0>('pb_accounts');
+  late final _accountsNow = _lib.lookupFunction<_Str0, _Str0>('pb_accounts_now');
+  late final _testUsedAgo = _lib.lookupFunction<
+    Pointer<Utf8> Function(Pointer<Utf8>, Uint64),
+    Pointer<Utf8> Function(Pointer<Utf8>, int)
+  >('pb_test_used_ago');
+  late final _ifFree = _lib.lookupFunction<_FlagNative, _Flag>('pb_if_free');
+  late final _testOsQuiet = _lib.lookupFunction<_FlagNative, _Flag>(
+    'pb_test_os_quiet',
+  );
+  late final _testBusy = _lib.lookupFunction<
+    Pointer<Utf8> Function(Uint64),
+    Pointer<Utf8> Function(int)
+  >('pb_test_busy');
   late final _listAll = _lib.lookupFunction<_Str1, _Str1>('pb_list_all');
   late final _setAccountLabel = _lib.lookupFunction<_Str2, _Str2>(
     'pb_set_account_label',
@@ -985,6 +1007,73 @@ class Core {
   /// (`state`, `server`, `email`).
   Map<String, dynamic> accounts() =>
       _listed(_answer(_accounts()) as Map<String, dynamic>);
+
+  /// Runs [reads], calls on the screens' own isolate, only if the core
+  /// isn't busy with a slower call (a sync, say): null if one of them found
+  /// it busy, which none waits for, and then what they read is dropped. For
+  /// what a tap reads: its screen says "Syncing..." meanwhile, and reads again
+  /// once the core is free (widgets.dart, [WhenFree]).
+  T? ifFree<T extends Object>(T Function() reads) {
+    _answer(_ifFree(true));
+    T? value;
+    Object? failed;
+    StackTrace? where;
+    try {
+      value = reads();
+    } catch (e, s) {
+      // A busy answer where the call's own answer was expected.
+      failed = e;
+      where = s;
+    }
+    final busy = (_answer(_ifFree(false)) as Map)['busy'] == true;
+    if (busy) return null;
+    if (failed != null) Error.throwWithStackTrace(failed, where!);
+    return value;
+  }
+
+  /// [copy], or null while the core is busy with a slower call, instead of
+  /// waiting (Android's copy doesn't wait, and says it couldn't): the screen
+  /// copies once it's free ([ifFree]). Android's "couldn't" counts only
+  /// once [settled]: before, it may have met the core busy for a moment,
+  /// and null asks for another try.
+  Future<Answer?> copyIfFree(
+    String id,
+    String what, {
+    bool settled = true,
+  }) async {
+    if (isPhone) {
+      if (accountsNow() == null) return null;
+      final answer = await copy(id, what);
+      if (answer.ok) return answer;
+      return !settled || accountsNow() == null ? null : answer;
+    }
+    final body = ifFree(
+      () =>
+          _with([account, id, what], (p) => _answer(_copy(p[0], p[1], p[2])))
+              as Map<String, dynamic>,
+    );
+    return body == null ? null : Answer(body);
+  }
+
+  /// [accounts], or null while the core is busy with a slower call (a sync,
+  /// say): for what's asked on a timer, which skips a turn rather than wait.
+  Map<String, dynamic>? accountsNow() {
+    final answer = _answer(_accountsNow()) as Map<String, dynamic>;
+    return answer['busy'] == true ? null : _listed(answer);
+  }
+
+  /// For tests: the core is busy with a call of its own for [ms]
+  /// milliseconds (answers once that call has started).
+  void testBusy(int ms) => _answer(_testBusy(ms));
+
+  /// For tests: the account shown was last used [seconds] ago, as its wait
+  /// to lock by itself counts.
+  void testUsedAgo(int seconds) =>
+      _with([account], (p) => _answer(_testUsedAgo(p[0], seconds)));
+
+  /// For tests: whether to lock by itself is decided from the app's own use
+  /// only, whatever the computer running the tests is doing.
+  void testOsQuiet(bool on) => _answer(_testOsQuiet(on));
 
   /// The screens show this account now; the one they showed stays as it
   /// is. Answers as [accounts].
@@ -1539,11 +1628,21 @@ class Core {
       ),
     );
 
-  /// [recoveryFlags], read on the screens' own isolate as [state] is: what
-  /// main.dart reads as an account unlocks, before its vault shows.
+  /// [recoveryFlags], read on the caller's isolate, waiting while the core
+  /// is busy: for tests. The screens use [recoveryFlagsIfFree].
   Map<String, dynamic> recoveryFlagsNow(String account) =>
       _with([account], (p) => _answer(_recoveryFlags(p[0])))
           as Map<String, dynamic>;
+
+  /// [recoveryFlags], read on the screens' own isolate as an account
+  /// unlocks, before its vault shows; null while the core is busy, and then
+  /// main.dart asks [recoveryFlags] instead.
+  Map<String, dynamic>? recoveryFlagsIfFree(String account) {
+    final answer =
+        _with([account], (p) => _answer(_recoveryFlagsIfFree(p[0])))
+            as Map<String, dynamic>;
+    return answer['busy'] == true ? null : answer;
+  }
 
   /// The account's latest finished recovery, as its latest sign-in's answer
   /// carried it (`KeykeeperRecovered`, kept in its folder), for "Your account
@@ -2088,6 +2187,21 @@ class Core {
   Map<String, dynamic> rememberCheck(String account) =>
       _with([account], (p) => _answer(_rememberCheck(p[0])))
           as Map<String, dynamic>;
+
+  /// [rememberCheck], or null while the core is busy with a slower call: the
+  /// lock screen then asks for the master password until
+  /// [rememberCheckLater] says otherwise.
+  Map<String, dynamic>? rememberCheckIfFree(String account) {
+    final answer =
+        _with([account], (p) => _answer(_rememberCheckIfFree(p[0])))
+            as Map<String, dynamic>;
+    return answer['busy'] == true ? null : answer;
+  }
+
+  /// [rememberCheck], on an isolate of its own.
+  static Future<Answer> rememberCheckLater(String account) => _background(
+    (c, _) => c._with([account], (p) => c._answer(c._rememberCheck(p[0]))),
+  );
 
   /// "Not now" to it: it asks again in a day.
   Answer rememberCheckNotNow(String account) => Answer(
@@ -2665,6 +2779,13 @@ class Core {
   /// device with the session.
   static Future<Answer> sync() =>
       _background((c, a) => c._with([a], (p) => c._answer(c._sync(p[0]))));
+
+  /// [sync], the one the vault starts as it opens after an unlock, which
+  /// nobody asked for: it gives up sooner on a slow connection, and leaves
+  /// the session as it is for the next sync.
+  static Future<Answer> syncOpening() => _background(
+    (c, a) => c._with([a], (p) => c._answer(c._syncOpening(p[0]))),
+  );
 
   /// Account recovery at unlock (DESIGN.md in the meta repo, "Enrolling at
   /// unlock", "Our apps"): once the unlock's own sync is done, the core
@@ -3275,7 +3396,9 @@ class Core {
   );
 
   /// Locks an account ([id], or the one the screens show); the others stay
-  /// as they are. Answers its state.
+  /// as they are. Answers its state; while the core is busy with a slower
+  /// call, `pending`: it's locked as soon as that call is done, before
+  /// anything can read it, and the screens show it locked from now on.
   Map<String, dynamic> lock([String? id]) =>
       _with([id ?? account], (p) => _answer(_lock(p[0])))
           as Map<String, dynamic>;
@@ -3290,6 +3413,20 @@ class Core {
           as Map<String, dynamic>,
     );
     account = answer['active'] as String? ?? '';
+    return answer;
+  }
+
+  /// [signOut], on an isolate of its own: it may wait for the core, and for
+  /// the server (what waits for the organizations' event logs goes
+  /// first). The screens use this one.
+  static Future<Answer> signOutInBackground([String? id]) async {
+    final answer = await _background(
+      (c, a) => c._with([id ?? a], (p) => c._answer(c._signOut(p[0]))),
+    );
+    // Not signed out: the account shown stays.
+    if (!answer.ok) return answer;
+    _listed(answer.body);
+    account = answer.body['active'] as String? ?? '';
     return answer;
   }
 
@@ -3542,6 +3679,22 @@ class Core {
     return copy('', 'generated');
   }
 
+  /// [copyGenerated], or null while the core is busy with a slower call,
+  /// instead of waiting ([copyIfFree]).
+  Future<Answer?> copyGeneratedIfFree(
+    String shown, {
+    bool settled = true,
+  }) async {
+    final kept = ifFree(
+      () =>
+          _with([account, shown], (p) => _answer(_keepGenerated(p[0], p[1])))
+              as Map<String, dynamic>,
+    );
+    if (kept == null) return null;
+    if (kept['ok'] != true) return Answer(kept);
+    return copyIfFree('', 'generated', settled: settled);
+  }
+
   /// Copies what the person selected in a secret field they showed
   /// (secret_copy.dart) as a secret, which clears in 30 seconds: the core
   /// copies it and wipes it, and never puts it in the generator's history.
@@ -3561,6 +3714,13 @@ class Core {
     if (!kept.ok) return kept;
     return copy('', 'typed');
   }
+
+  /// [rememberGenerated], on an isolate of its own, which waits for the
+  /// core while it's busy with a slower call (a sync).
+  static Future<Answer> rememberGeneratedInBackground(String used) =>
+      _background(
+        (c, a) => c._with([a, used], (p) => c._answer(c._keepGenerated(p[0], p[1]))),
+      );
 
   /// A password or passphrase from the generator that the person used in
   /// an item: it goes in the generator's history ([generatorHistory]), as a

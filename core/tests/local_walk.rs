@@ -251,6 +251,7 @@ fn every_call_on(on: &On, walked: &mut Walked) {
         // An account's: a server, the account's keys, organizations, Send,
         // version history, sign-in requests, and push.
         put("pb_sync", pb_sync(id));
+        put("pb_sync_opening", pb_sync_opening(id));
         put("pb_sync_settings", pb_sync_settings(id));
         put(
             "pb_recovery_at_unlock",
@@ -277,6 +278,7 @@ fn every_call_on(on: &On, walked: &mut Walked) {
         // The same: an account isn't deleted, and nothing is sent.
         put("pb_signing_key_check", pb_signing_key_check(id));
         put("pb_recovery_flags", pb_recovery_flags(id));
+        put("pb_recovery_flags_now", pb_recovery_flags_now(id));
         put("pb_recovered_notice", pb_recovered_notice(id));
         put(
             "pb_recovered_notice_seen",
@@ -376,6 +378,7 @@ fn every_call_on(on: &On, walked: &mut Walked) {
         );
         put("pb_reset_leave", pb_reset_leave(id));
         put("pb_remember_check", pb_remember_check(id));
+        put("pb_remember_check_now", pb_remember_check_now(id));
         put("pb_remember_check_not_now", pb_remember_check_not_now(id));
         put(
             "pb_two_step_skipped_not_now",
@@ -565,6 +568,7 @@ fn every_call_on(on: &On, walked: &mut Walked) {
         // Across every account. All accounts lists the vault's own items,
         // as its own list has them now (a local vault's from piece 7).
         put("pb_accounts", pb_accounts());
+        put("pb_accounts_now", pb_accounts_now());
         put("pb_list beside pb_list_all", pb_list(id, none.as_ptr()));
         put("pb_list_all", pb_list_all(none.as_ptr()));
         let passkey = c(&json!({
@@ -587,7 +591,7 @@ const GETTING_BACK: &str = "getting back into an account: by server and email, n
 
 /// The calls that aren't about a vault, and why: the walk doesn't make
 /// them.
-const NOT_ABOUT_A_VAULT: [(&str, &str); 91] = [
+const NOT_ABOUT_A_VAULT: [(&str, &str); 96] = [
     ("pb_sign_in", "signing in to an account"),
     ("pb_recovery_start", GETTING_BACK),
     ("pb_recovery_second_step", GETTING_BACK),
@@ -715,6 +719,11 @@ const NOT_ABOUT_A_VAULT: [(&str, &str); 91] = [
     ("pb_test_browsers", "a test hook"),
     ("pb_test_browsers_read", "a test hook"),
     ("pb_test_managed", "a test hook"),
+    ("pb_test_busy", "a test hook"),
+    ("pb_if_free", "how the screens' next calls wait, for any vault"),
+    ("pb_test_os_quiet", "a test hook"),
+    ("pb_test_used_ago", "a test hook"),
+    ("pb_test_waits_first", "a test hook"),
     (
         "pb_test_network",
         "a test hook: the recorder, for the app's tests",
@@ -1674,6 +1683,8 @@ fn every_call_on_a_local_vault_sends_nothing_and_each_refusal_says_so() {
     // The account menu: the vault made, named and shown, then the one found
     // as the app opened, which local.json doesn't list (piece 7).
     let menu = get("pb_accounts");
+    // Not busy: the same as `pb_accounts`.
+    assert_eq!(get("pb_accounts_now"), menu);
     assert_eq!(menu["active"], json!(id));
     let listed = menu["accounts"].as_array().unwrap();
     assert_eq!(listed.len(), 2, "{menu}");
@@ -1714,6 +1725,7 @@ fn every_call_on_a_local_vault_sends_nothing_and_each_refusal_says_so() {
     for (name, words) in [
         ("pb_sign_out", ACCOUNT),
         ("pb_sync", ACCOUNT),
+        ("pb_sync_opening", ACCOUNT),
         ("pb_sync_settings", ACCOUNT),
         ("pb_recovery_at_unlock", ACCOUNT),
         ("pb_dismiss_two_step_nudge", ACCOUNT),
@@ -1723,6 +1735,7 @@ fn every_call_on_a_local_vault_sends_nothing_and_each_refusal_says_so() {
         ("pb_set_passkey_ask_again", ACCOUNT),
         ("pb_signing_key_check", ACCOUNT),
         ("pb_recovery_flags", ACCOUNT),
+        ("pb_recovery_flags_now", ACCOUNT),
         ("pb_recovered_notice", ACCOUNT),
         ("pb_recovered_notice_seen", ACCOUNT),
         ("pb_recovered_not_me", ACCOUNT),
@@ -1768,6 +1781,7 @@ fn every_call_on_a_local_vault_sends_nothing_and_each_refusal_says_so() {
         ("pb_reset_duo_finish", ACCOUNT),
         ("pb_reset_leave", ACCOUNT),
         ("pb_remember_check", ACCOUNT),
+        ("pb_remember_check_now", ACCOUNT),
         ("pb_remember_check_not_now", ACCOUNT),
         ("pb_two_step_skipped_not_now", ACCOUNT),
         ("pb_delete_account", ACCOUNT),
