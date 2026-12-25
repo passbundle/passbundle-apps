@@ -23,6 +23,7 @@ pub mod export;
 pub mod fill_rules;
 pub mod generator;
 pub mod generator_policy;
+pub mod getting_back;
 pub mod health;
 pub mod history;
 pub mod hybrid;
@@ -32,6 +33,7 @@ pub mod kdf;
 pub mod local;
 pub mod lock_policy;
 pub mod managed;
+pub mod master_password_policy;
 pub mod matching;
 pub mod net;
 pub mod new_device;
@@ -46,7 +48,10 @@ pub mod places;
 pub mod plans;
 pub mod push;
 pub mod pwned_passwords;
+pub mod qr;
 pub mod recovery;
+pub mod recovery_code;
+pub mod remember_check;
 pub mod restricted_types;
 pub mod secrets;
 pub mod security_key;
@@ -63,6 +68,7 @@ pub mod two_step;
 pub mod two_step_nudge;
 #[cfg(not(phone))]
 pub mod updates;
+pub mod user_key_signing;
 pub mod vault;
 
 #[cfg(target_os = "android")]

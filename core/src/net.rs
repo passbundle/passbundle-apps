@@ -118,6 +118,8 @@ impl Client {
         checked: bool,
         agent: impl FnOnce(Config) -> Agent,
     ) -> Client {
+        #[cfg(test)]
+        let config = pretend::with_answers(config);
         let proxying = Proxying::from_environment();
         let proxied = proxying.proxy().is_some();
         let mut config = config.proxy(proxying.proxy());

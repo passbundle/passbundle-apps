@@ -21,6 +21,10 @@
 // PIN and biometrics, as an account's, and "Checking it's remembered"; the
 // switches are in Settings' "This vault" (settings.dart), and a new master
 // password says what it turned off and offers each again.
+//
+// The first screen also offers each request to get back into an account
+// that this device keeps ("Go to it": getting_back.dart, KeptRequestLine), so
+// nobody who closed PassBundle during its wait starts again.
 import 'dart:async';
 import 'dart:io';
 
@@ -29,6 +33,7 @@ import 'package:flutter/services.dart';
 
 import 'accounts.dart';
 import 'core.dart';
+import 'getting_back.dart';
 import 'pin.dart';
 import 'secret_copy.dart';
 import 'theme.dart';
@@ -108,6 +113,7 @@ class FirstScreen extends StatefulWidget {
     required this.onCreate,
     required this.onLocal,
     this.onRestore,
+    this.onGoToKept,
   });
 
   final VoidCallback onSignIn;
@@ -117,6 +123,9 @@ class FirstScreen extends StatefulWidget {
   /// "Restore a backup" ([RestoreScreen]).
   final VoidCallback? onRestore;
 
+  /// "Go to it", for a request this device keeps: its server and email.
+  final ValueChanged<({String server, String email})>? onGoToKept;
+
   @override
   State<FirstScreen> createState() => _FirstScreenState();
 }
@@ -124,12 +133,46 @@ class FirstScreen extends StatefulWidget {
 class _FirstScreenState extends State<FirstScreen> {
   late final Map<String, dynamic> allowed = Core().localVaultsAllowed();
 
+  /// The requests this device keeps to get back into an account (read from
+  /// what's kept here: nothing is sent).
+  List<Map<String, dynamic>> kept = const [];
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.onGoToKept != null) askKept();
+  }
+
+  /// The kept requests with an end, each offered with "Go to it".
+  Future<void> askKept() async {
+    final answer = await gettingBackCalls.keptAll();
+    if (!mounted || !answer.ok) return;
+    setState(
+      () => kept = [
+        for (final request in answer.body['kept'] as List? ?? const [])
+          if (KeptRequestLine.offered(request as Map<String, dynamic>)) request,
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final muted = TextStyle(color: context.colors.muted, fontSize: 13);
     return Centered(
       children: [
         heading(context, 'Use PassBundle', null),
+        for (final request in kept)
+          KeptRequestLine(
+            kept: request,
+            account: [
+              request['email'] as String? ?? '',
+              Uri.tryParse(request['server'] as String? ?? '')?.host ?? '',
+            ].where((part) => part.isNotEmpty).join(', '),
+            onGo: () => widget.onGoToKept?.call((
+              server: request['server'] as String? ?? '',
+              email: request['email'] as String? ?? '',
+            )),
+          ),
         FilledButton(
           key: const ValueKey('first-sign-in'),
           onPressed: widget.onSignIn,
@@ -604,20 +647,26 @@ class _MakeVaultScreenState extends State<MakeVaultScreen> {
 @visibleForTesting
 String? debugSheetPath;
 
-/// Saves the sheet (choice 5) where the person chooses, with the pickers
-/// Export uses: the computer's own save dialog, or a phone's picker, handed
-/// a copy from the app's own folder that's deleted after. The app writes
-/// nothing on it. What to say, or null when nothing was saved.
-Future<String?> saveSheet() async {
-  const name = 'PassBundle sheet.pdf';
+/// Saves the blank local vault sheet or the supplied recovery PDF using
+/// Export's pickers. Delete the phone's hand-off copy even on failure.
+/// What to say, or null when nothing was saved.
+Future<String?> saveSheet({Uint8List? recovery}) async {
+  final name = recovery == null
+      ? 'PassBundle sheet.pdf'
+      : 'PassBundle recovery code.pdf';
   try {
-    final bytes = (await rootBundle.load(sheetAsset)).buffer.asUint8List();
+    final bytes = recovery ?? (await rootBundle.load(sheetAsset)).buffer.asUint8List();
     if (isPhone) {
       final folder = await Core.exportFolder();
       if (folder == null) return null;
       final path = '$folder/$name';
-      await File(path).writeAsBytes(bytes, flush: true);
-      return await Core.handOnFile(path, name) ? 'Saved the sheet.' : null;
+      final copy = File(path);
+      try {
+        await copy.writeAsBytes(bytes, flush: true);
+        return await Core.handOnFile(path, name) ? 'Saved the sheet.' : null;
+      } finally {
+        if (await copy.exists()) await copy.delete();
+      }
     }
     final path =
         debugSheetPath ?? await Core.chooseSaveLocation(name, sheet: true);

@@ -80,11 +80,14 @@ final class KeepingCore: TouchIDCore {
   var saw = Data()
   var at: UnsafeRawPointer?
   var answer = ""
+  /// What the key was given for: approving, and setting a new master password.
+  var gaveFor: (approval: Bool, reset: Bool)?
 
   func withUserKey<T>(_ account: String, _ body: (UnsafeRawBufferPointer) throws -> T) rethrows -> T? { nil }
 
-  func give(_ account: String, key: TouchIDSecret, forApproval: Bool) -> String {
+  func give(_ account: String, key: TouchIDSecret, forApproval: Bool, forReset: Bool) -> String {
     given = key
+    gaveFor = (forApproval, forReset)
     saw = key.withBytes { Data($0) }
     at = key.withBytes { $0.baseAddress }
     return answer
@@ -255,18 +258,28 @@ do {
   defer { try? FileManager.default.removeItem(at: folder.deletingLastPathComponent()) }
   let files = TouchIDFiles(folder: folder)
   let account = text("account")
-  for (answer, forApproval) in [("", false), ("Couldn't unlock with Touch ID.", false), ("", true)] {
+  let refused = "Couldn't unlock with Touch ID."
+  for (what, answer, forApproval, forReset) in [
+    ("unlocking", "", false, false), ("a key the core doesn't take", refused, false, false),
+    ("approving", "", true, false), ("unlocking for a new master password", "", false, true),
+    ("confirming for a new master password", "", true, true),
+    ("a key the core doesn't take for a new master password", refused, false, true),
+  ] {
     let core = KeepingCore()
     core.answer = answer
     let key = secret(userKey)
     let keyAt = key.withBytes { $0.baseAddress }
     var heard: (Bool, String?)?
     var zeroedByThen = false
-    TouchID.finish(.success(key), account: account, core: core, forApproval: forApproval, files: files) {
+    TouchID.finish(
+      .success(key), account: account, core: core, forApproval: forApproval, forReset: forReset, files: files
+    ) {
       zeroedByThen = zeroed(key)
       heard = ($0, $1)
     }
-    let what = answer.isEmpty ? (forApproval ? "approving" : "unlocking") : "a key the core doesn't take"
+    expect(
+      core.gaveFor?.approval == forApproval && core.gaveFor?.reset == forReset,
+      "\(what): the core hears what the fingerprint was for")
     expect(core.saw == userKey && core.at == keyAt && core.given === key, "\(what): the core reads the key where it is")
     expect(zeroedByThen && zeroed(core.given!), "\(what): and it's zeroed there once the core has it")
     expect(heard?.0 == answer.isEmpty && heard?.1 == (answer.isEmpty ? nil : answer), "\(what): the answer is the core's")
@@ -390,12 +403,15 @@ if let coreLibrary {
     expect(true, "the app finds the core's functions for Touch ID and the PIN's seal")
     let account = text("account")
     expect(core.withUserKey(account, { _ in true }) == nil, "no user key for an account that isn't open")
-    expect(!core.give(account, key: secret(bytes("userKey")), forApproval: false).isEmpty, "a key for an account that isn't here isn't taken")
-    expect(!core.give(account, key: secret(bytes("userKey")), forApproval: true).isEmpty, "nor is one to approve with")
+    let mine = { secret(bytes("userKey")) }
+    expect(!core.give(account, key: mine(), forApproval: false, forReset: false).isEmpty, "a key for an account that isn't here isn't taken")
+    expect(!core.give(account, key: mine(), forApproval: true, forReset: false).isEmpty, "nor is one to approve with")
+    expect(!core.give(account, key: mine(), forApproval: false, forReset: true).isEmpty, "nor one to unlock with for a new master password")
+    expect(!core.give(account, key: mine(), forApproval: true, forReset: true).isEmpty, "nor one to confirm a new master password with")
     // A vault on this device that isn't here, or isn't open: none (piece 8).
     let local = localVectors["account"] as! String
     expect(core.withUserKey(local, { _ in true }) == nil, "no user key for a vault on this device that isn't open")
-    expect(!core.give(local, key: secret(bytes("userKey")), forApproval: false).isEmpty, "nor is a key taken for one that isn't here")
+    expect(!core.give(local, key: mine(), forApproval: false, forReset: false).isEmpty, "nor is a key taken for one that isn't here")
   } else {
     expect(false, "the app finds the core's functions for Touch ID and the PIN's seal")
   }

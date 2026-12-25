@@ -2,6 +2,8 @@
 
 #include <flutter/standard_method_codec.h>
 #include <shobjidl.h>
+#include <commdlg.h>
+#include <shellapi.h>
 
 #include <optional>
 #include <string>
@@ -118,6 +120,74 @@ std::wstring Utf16FromUtf8(const std::string& utf8) {
   ::MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(),
                         static_cast<int>(utf8.size()), wide.data(), length);
   return wide;
+}
+
+// The page is opaque BGRA in top-down order. Fit it to the printable
+// rectangle, keeping its aspect ratio even at unequal X and Y resolutions.
+bool DrawSheet(HDC dc, const std::vector<uint8_t>& pixels, int w, int h) {
+  DOCINFOW doc{};
+  doc.cbSize = sizeof(doc);
+  doc.lpszDocName = L"PassBundle recovery code";
+  if (StartDocW(dc, &doc) <= 0) return false;
+  BITMAPINFO image{};
+  image.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+  image.bmiHeader.biWidth = w;
+  image.bmiHeader.biHeight = -h;
+  image.bmiHeader.biPlanes = 1;
+  image.bmiHeader.biBitCount = 32;
+  image.bmiHeader.biCompression = BI_RGB;
+  const int x = GetDeviceCaps(dc, HORZRES), y = GetDeviceCaps(dc, VERTRES);
+  const double dx = GetDeviceCaps(dc, LOGPIXELSX);
+  const double dy = GetDeviceCaps(dc, LOGPIXELSY);
+  if (dx <= 0 || dy <= 0 || StartPage(dc) <= 0) {
+    AbortDoc(dc);
+    return false;
+  }
+  const double sx = x / (w * dx), sy = y / (h * dy);
+  const double scale = sx < sy ? sx : sy;
+  const int width = static_cast<int>(w * dx * scale);
+  const int height = static_cast<int>(h * dy * scale);
+  SetStretchBltMode(dc, HALFTONE);
+  SetBrushOrgEx(dc, 0, 0, nullptr);
+  const int lines = StretchDIBits(dc, (x - width) / 2, (y - height) / 2,
+      width, height, 0, 0, w, h, pixels.data(), &image, DIB_RGB_COLORS, SRCCOPY);
+  if (lines <= 0 || EndPage(dc) <= 0) {
+    AbortDoc(dc);
+    return false;
+  }
+  return EndDoc(dc) > 0;
+}
+
+template <typename T>
+const T* SheetValue(const EncodableMap* args, const char* key) {
+  if (!args) return nullptr;
+  const auto it = args->find(EncodableValue(key));
+  return it == args->end() ? nullptr : std::get_if<T>(&it->second);
+}
+
+EncodableValue PrintSheet(HWND owner, const EncodableMap* args) {
+  const auto* pixels = SheetValue<std::vector<uint8_t>>(args, "pixels");
+  const auto* w = SheetValue<int32_t>(args, "width");
+  const auto* h = SheetValue<int32_t>(args, "height");
+  if (!pixels || !w || !h || *w <= 0 || *w > 4096 || *h <= 0 || *h > 4096 ||
+      pixels->size() != 4ULL * *w * *h) return EncodableValue(false);
+  PRINTDLGEXW dialog{};
+  dialog.lStructSize = sizeof(dialog);
+  dialog.hwndOwner = owner;
+  dialog.Flags = PD_RETURNDC | PD_NOSELECTION | PD_NOPAGENUMS |
+                 PD_NOCURRENTPAGE | PD_USEDEVMODECOPIESANDCOLLATE;
+  dialog.nMinPage = dialog.nMaxPage = dialog.nCopies = 1;
+  dialog.nStartPage = START_PAGE_GENERAL;
+  EncodableValue answer;
+  if (FAILED(PrintDlgExW(&dialog))) {
+    answer = EncodableValue(false);
+  } else if (dialog.dwResultAction == PD_RESULT_PRINT) {
+    answer = EncodableValue(dialog.hDC && DrawSheet(dialog.hDC, *pixels, *w, *h));
+  }
+  if (dialog.hDC) DeleteDC(dialog.hDC);
+  if (dialog.hDevMode) GlobalFree(dialog.hDevMode);
+  if (dialog.hDevNames) GlobalFree(dialog.hDevNames);
+  return answer;
 }
 
 // Whether a method call's arguments say `key` is true.
@@ -306,7 +376,23 @@ bool FlutterWindow::OnCreate() {
                  result) {
         const auto* arguments =
             std::get_if<flutter::EncodableMap>(call.arguments());
-        if (call.method_name() == "pickFile") {
+        if (call.method_name() == "printSheet") {
+          result->Success(PrintSheet(GetHandle(), arguments));
+        } else if (call.method_name() == "sheetDate") {
+          wchar_t date[128]{};
+          if (GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, DATE_SHORTDATE, nullptr,
+                              nullptr, date, 128, nullptr)) {
+            result->Success(EncodableValue(Utf8FromUtf16(date)));
+          } else {
+            result->Success();
+          }
+        } else if (call.method_name() == "openAuthenticator") {
+          const auto* url = SheetValue<std::string>(arguments, "url");
+          const bool opened = url && url->rfind("otpauth://totp/", 0) == 0 &&
+              reinterpret_cast<INT_PTR>(ShellExecuteW(GetHandle(), L"open",
+                  Utf16FromUtf8(*url).c_str(), nullptr, nullptr, SW_SHOWNORMAL)) > 32;
+          result->Success(EncodableValue(opened));
+        } else if (call.method_name() == "pickFile") {
           PickFile(GetHandle(), FlagAt(arguments, "send"),
                    FlagAt(arguments, "import"), FlagAt(arguments, "restore"),
                    FlagAt(arguments, "picture"), *result);

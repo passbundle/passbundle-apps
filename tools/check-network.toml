@@ -267,9 +267,17 @@ why = "Tests: a stand-in for the server, on this computer."
 uses = ["HttpServer"]
 why = "Tests: a stand-in for the server, on this computer."
 
+["app/test/getting_back_in_test.dart"]
+uses = ["HttpServer"]
+why = "Tests: a stand-in for the server, on this computer."
+
 ["app/test/master_password_test.dart"]
 uses = ["HttpServer"]
 why = "Tests: stand-ins for the server and for Pwned Passwords, on this computer."
+
+["app/test/must_change_password_test.dart"]
+uses = ["HttpServer"]
+why = "Tests: a stand-in for the server, on this computer."
 
 ["app/test/new_accounts_test.dart"]
 uses = ["HttpServer"]
@@ -280,6 +288,18 @@ uses = ["HttpServer"]
 why = "Tests: a stand-in for the server, on this computer."
 
 ["app/test/plain_errors_test.dart"]
+uses = ["HttpServer"]
+why = "Tests: a stand-in for the server, on this computer."
+
+["app/test/recovery_notices_test.dart"]
+uses = ["HttpServer"]
+why = "Tests: stand-ins for two accounts' servers, on this computer."
+
+["app/test/recovery_test.dart"]
+uses = ["HttpServer"]
+why = "Tests: a stand-in for the server, on this computer."
+
+["app/test/remember_check_test.dart"]
 uses = ["HttpServer"]
 why = "Tests: a stand-in for the server, on this computer."
 
@@ -299,7 +319,19 @@ why = "Tests: a stand-in for the server, on this computer."
 uses = ["HttpServer"]
 why = "Tests: a stand-in for the server, on this computer."
 
+["app/test/sign_in_history_test.dart"]
+uses = ["HttpServer"]
+why = "Tests: a stand-in for the server, on this computer."
+
+["app/test/sign_up_recovery_test.dart"]
+uses = ["HttpServer"]
+why = "Tests: a stand-in for the server, on this computer."
+
 ["app/test/transfer_test.dart"]
+uses = ["HttpServer"]
+why = "Tests: a stand-in for the server, on this computer."
+
+["app/test/two_step_lines_test.dart"]
 uses = ["HttpServer"]
 why = "Tests: a stand-in for the server, on this computer."
 
@@ -308,5 +340,9 @@ uses = ["HttpServer"]
 why = "Tests: a stand-in for the server, on this computer."
 
 ["app/test/two_step_server_test.dart"]
+uses = ["HttpServer"]
+why = "Tests: a stand-in for the server, on this computer."
+
+["app/test/unlocked_reset_test.dart"]
 uses = ["HttpServer"]
 why = "Tests: a stand-in for the server, on this computer."
