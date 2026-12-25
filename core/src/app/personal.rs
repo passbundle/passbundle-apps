@@ -285,17 +285,21 @@ impl App {
     pub fn recovery_settings(&mut self) -> Result<Value> {
         let mut page = settings(self.request(Request::Settings)?)?;
         // Strict leaves two ways in ("What's left", "Businesses"), and its
-        // switch says each where it applies, as the web vault decides it:
-        // an organization of the sync's that has this account enrolled in
-        // its account recovery, and a legacy contact named for Takeover
-        // (type 1) and confirmed, waiting, or approved (statuses 2 to 4;
-        // invited or only accepted can't take over). The contacts are
-        // upstream's `GET /api/emergency-access/trusted`: a server that
-        // doesn't answer it leaves that line out, never the page.
-        let sync = self.kept_profile()?;
-        let enrolled = sync["profile"]["organizations"]
-            .as_array()
-            .is_some_and(|orgs| orgs.iter().any(|org| org["resetPasswordEnrolled"] == true));
+        // switch says each where it applies.
+        //
+        // An organization's reset is the server's word: being enrolled isn't
+        // enough, since a company's only owner is, and nobody there could
+        // reset hers. A server that doesn't say leaves the promise out,
+        // never the page.
+        let way_back = self
+            .request(Request::WayBack)
+            .ok()
+            .filter(|said| said["known"] == true)
+            .unwrap_or_default();
+        // A legacy contact named for Takeover (type 1) and confirmed,
+        // waiting, or approved (statuses 2 to 4; invited or only accepted
+        // can't take over), as the web vault decides it: upstream's `GET
+        // /api/emergency-access/trusted`, left out the same way.
         let takeover = self.request(Request::TrustedContacts).is_ok_and(|list| {
             list["data"].as_array().is_some_and(|contacts| {
                 contacts
@@ -303,7 +307,18 @@ impl App {
                     .any(|c| c["type"] == 1 && matches!(c["status"].as_u64(), Some(2..=4)))
             })
         });
-        page["organizationRecovery"] = enrolled.into();
+        page["organizationRecovery"] = way_back["ways"]
+            .as_array()
+            .is_some_and(|ways| ways.iter().any(|way| way == "organization"))
+            .into();
+        page["waitingFor"] = way_back["waitingFor"].as_str().into();
+        page["onlyOwnerOf"] = way_back["onlyOwnerOf"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|company| company["name"].as_str().unwrap_or_default())
+            .collect::<Vec<_>>()
+            .into();
         page["legacyTakeover"] = takeover.into();
         Ok(page)
     }

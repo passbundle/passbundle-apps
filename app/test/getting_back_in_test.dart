@@ -115,6 +115,24 @@ Map<String, dynamic> _request(
   'object': 'keykeeperRecoveryRequest',
 };
 
+/// The server's answer about who could get the person back in.
+Map<String, dynamic> _wayBack({
+  List<String> ways = const [],
+  String? waitingFor,
+  List<String> onlyOwnerOf = const [],
+}) => {
+  'known': true,
+  'ways': ways,
+  'strict': false,
+  'waitingFor': waitingFor,
+  'onlyOwnerOf': [
+    for (final name in onlyOwnerOf) {'id': 'id-of-$name', 'name': name},
+  ],
+  'none': ways.isEmpty && waitingFor == null,
+  'remind': false,
+  'object': 'keykeeperWayBack',
+};
+
 /// The stand-in: the sample vault's account, its Getting back in, and what
 /// was sent.
 class _Server {
@@ -147,6 +165,10 @@ class _Server {
   /// The account's legacy contacts (upstream's `GET
   /// /api/emergency-access/trusted`).
   List<Map<String, dynamic>> contacts = [];
+
+  /// Who could get the person back in, as the server answers it (`GET
+  /// /api/keykeeper/way-back`), or null for a server without the address.
+  Map<String, dynamic>? wayBack;
 
   /// What's waiting.
   final requests = <Map<String, dynamic>>[];
@@ -288,6 +310,8 @@ class _Server {
           200,
           {'data': contacts, 'object': 'list', 'continuationToken': null},
         );
+      case ('GET', '/api/keykeeper/way-back'):
+        return wayBack == null ? (404, null) : (200, wayBack);
       case ('GET', _base):
         return proved ? (200, settings) : refuse(_prove);
       case ('PUT', '$_base/waits'):
@@ -406,6 +430,7 @@ class _Server {
       if (!polled &&
           (path.startsWith(_base) ||
               path.startsWith('/api/emergency-access') ||
+              path == '/api/keykeeper/way-back' ||
               path.startsWith('/api/keykeeper/sign-ins') ||
               path == '/api/accounts/password')) {
         sent.add((request.method, path, body));
@@ -626,9 +651,7 @@ void main() {
             'hours': 0,
             'takesEffect': _iso(_on(12, 18)),
           };
-          final organizations =
-              (s.sync['profile'] as Map)['organizations'] as List;
-          (organizations.first as Map)['resetPasswordEnrolled'] = true;
+          s.wayBack = _wayBack(ways: ['code', 'organization']);
           s.contacts = [
             {'type': 1, 'status': 2, 'id': 'c-1'},
           ];
@@ -682,9 +705,65 @@ void main() {
       await _scrolledTo(t, find.text('Nothing is waiting right now.'));
       // What's waiting was read too (the line above), as the vault's own
       // asking reads it: not kept.
-      expect(s.paths(), [_base, '/api/emergency-access/trusted']);
+      expect(s.paths(), [
+        _base,
+        '/api/keykeeper/way-back',
+        '/api/emergency-access/trusted',
+      ]);
     },
   );
+
+  for (final (who, wayBack, line) in [
+    (
+      'a company\'s only owner, enrolled in its account recovery as everyone is, reads that it doesn\'t cover them',
+      _wayBack(onlyOwnerOf: ['Harbor Dental', 'Bay Dental']),
+      "Harbor Dental's account recovery covers everyone but you, its only owner.",
+    ),
+    (
+      'someone an organization hasn\'t let in yet reads that it can reset their master password once it does',
+      _wayBack(waitingFor: 'Harbor Dental'),
+      'Once Harbor Dental lets you in, it can reset your master password.',
+    ),
+    (
+      'a server that doesn\'t say who could reset a master password promises nothing',
+      null,
+      null,
+    ),
+    (
+      'nor does one that doesn\'t know who\'s asking',
+      {
+        ..._wayBack(ways: ['organization'], waitingFor: 'Harbor Dental'),
+        'known': false,
+      },
+      null,
+    ),
+  ]) {
+    testWidgets(who, (t) async {
+      await _signedIn(
+        t,
+        setup: (s) {
+          final organizations =
+              (s.sync['profile'] as Map)['organizations'] as List;
+          (organizations.first as Map)['resetPasswordEnrolled'] = true;
+          s.wayBack = wayBack;
+        },
+      );
+      await _page(t);
+      await _scrolledTo(
+        t,
+        find.byKey(const ValueKey('getting-back-in-strict')),
+      );
+      expect(
+        find.text('Your organization can still reset your master password.'),
+        findsNothing,
+      );
+      expect(
+        find.textContaining('Harbor Dental'),
+        line == null ? findsNothing : findsOneWidget,
+      );
+      if (line != null) expect(find.text(line), findsOneWidget);
+    });
+  }
 
   testWidgets(
     'no code, a server without email, and a policy keeping Strict off: no lost second step wait, the design\'s sentence in its place, and a switch that can\'t be changed',

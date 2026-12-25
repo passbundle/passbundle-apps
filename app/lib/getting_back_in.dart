@@ -103,6 +103,17 @@ const _legacyContact =
     'their wait.';
 const _organizationResets =
     'Your organization can still reset your master password.';
+
+/// The same, for someone the organization hasn't let in yet.
+String _organizationWill(String name) =>
+    'Once ${name.isEmpty ? 'your organization' : name} lets you in, it can '
+    'reset your master password.';
+
+/// And for a company's only owner, whose master password nobody there could
+/// reset.
+String _onlyOwner(String name) =>
+    "${name.isEmpty ? 'Your organization' : name}'s account recovery covers "
+    'everyone but you, its only owner.';
 const _passkeyOnly = 'Only a passkey or security key';
 const _passkeyHint =
     'Add a second passkey or security key, in case you lose one. With this '
@@ -265,6 +276,8 @@ class _GettingBackInPageState extends State<GettingBackInPage> {
   /// What Strict's switch says besides, from the first answer (a change's
   /// answer doesn't carry them).
   bool organizationRecovery = false, legacyTakeover = false;
+  String? waitingFor;
+  List<String> onlyOwnerOf = const [];
 
   /// Why the page couldn't be read: all it shows then. [offline] adds "Try
   /// again".
@@ -329,6 +342,8 @@ class _GettingBackInPageState extends State<GettingBackInPage> {
       refusal = null;
       settings = answer.body;
       organizationRecovery = answer.body['organizationRecovery'] == true;
+      waitingFor = answer.body['waitingFor'] as String?;
+      onlyOwnerOf = (answer.body['onlyOwnerOf'] as List).cast<String>();
       legacyTakeover = answer.body['legacyTakeover'] == true;
     });
     if (answer.ok) await loadWaiting();
@@ -838,7 +853,8 @@ class _GettingBackInPageState extends State<GettingBackInPage> {
           title: const Text('Strict: no way back'),
           subtitle: const Text(_strict),
         ),
-        // The two ways in Strict leaves, where they apply.
+        // The two ways in Strict leaves, where they apply, and who has no
+        // such way in a company that has it.
         if (legacyTakeover)
           line(_legacyContact, key: const ValueKey('getting-back-in-legacy')),
         if (organizationRecovery)
@@ -846,6 +862,12 @@ class _GettingBackInPageState extends State<GettingBackInPage> {
             _organizationResets,
             key: const ValueKey('getting-back-in-organization'),
           ),
+        if (waitingFor != null)
+          line(
+            _organizationWill(waitingFor!),
+            key: const ValueKey('getting-back-in-waiting-for'),
+          ),
+        for (final company in onlyOwnerOf) line(_onlyOwner(company)),
         if (byPolicy)
           line(
             policy == 'on'
