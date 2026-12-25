@@ -345,8 +345,7 @@ void main() {
       expect(find.text('Example Mail'), findsOneWidget);
       expect(_screen, findsNothing);
       Core().lock();
-      await t.pump(const Duration(seconds: 3));
-      await pumpUntil(t, find.text('Unlock PassBundle'));
+      await pumpUntil(t, find.text('Unlock PassBundle'), step: askedIfLocked);
       await _unlockWithPassword(t);
       await _asked(t);
     },
@@ -359,8 +358,7 @@ void main() {
       await pumpUntil(t, find.text('Example Mail'));
       await pumpUntil(t, find.byTooltip('Sync'));
       Core().lock();
-      await t.pump(const Duration(seconds: 3));
-      await pumpUntil(t, find.text('Unlock PassBundle'));
+      await pumpUntil(t, find.text('Unlock PassBundle'), step: askedIfLocked);
       s.marked = true;
       expect(
         Core().recoveryFlagsNow(Core.account)['mustChangePassword'],

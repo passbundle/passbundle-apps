@@ -3,6 +3,7 @@
 // own, and the choices in Settings (docs/core.md, "Locking by itself"), within
 // an organization's policy ("Locking by policy"). When the core locks,
 // whatever was open over the vault closes too.
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -11,6 +12,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:passbundle/core.dart';
 import 'package:passbundle/main.dart';
+import 'package:passbundle/widgets.dart';
 
 import 'support.dart';
 
@@ -83,6 +85,59 @@ void main() {
       await tester.pump();
       expect(find.text('Unlock PassBundle'), findsOneWidget);
       expect(find.text('Lock after'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'locked while a slow call has the core, the app shows it the next time it asks',
+    (tester) async {
+      await unlockSample(tester);
+      // A server that takes its time to answer.
+      late final Completer<void> asked, answer;
+      final server = (await tester.runAsync(() async {
+        // Made here, so they complete outside the test's own clock.
+        asked = Completer<void>();
+        answer = Completer<void>();
+        final made = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        made.listen((request) async {
+          if (!asked.isCompleted) asked.complete();
+          await answer.future;
+          request.response.statusCode = 503;
+          await request.response.close();
+        });
+        return made;
+      }))!;
+      addTearDown(() => tester.runAsync(() => server.close(force: true)));
+      Core().lock();
+      // As the app has it during a slow call, so nothing on the page asks the
+      // core and waits.
+      busy.value = true;
+      addTearDown(() => busy.value = false);
+      late final Future<Answer> slow;
+      await tester.runAsync(() {
+        slow = Core.signIn(
+          'http://127.0.0.1:${server.port}',
+          'ana@example.test',
+          samplePassword,
+        );
+        return asked.future;
+      });
+      expect(Core().tick()['busy'], isTrue);
+      // The app asks, and isn't told.
+      await tester.pump(const Duration(seconds: 3));
+      expect(find.text('Unlock PassBundle'), findsNothing);
+      await tester.runAsync(() {
+        answer.complete();
+        return slow;
+      });
+      busy.value = false;
+      // Free again: the app's next question has its answer.
+      await pumpUntil(
+        tester,
+        find.text('Unlock PassBundle'),
+        step: askedIfLocked,
+      );
+      expect(find.text('Backup service'), findsNothing);
     },
   );
 

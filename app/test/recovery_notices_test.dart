@@ -386,8 +386,7 @@ Future<void> _wait(WidgetTester t, [int ms = 1500]) async {
 /// it at its next tick.
 Future<void> _lock(WidgetTester t) async {
   Core().lock();
-  await t.pump(const Duration(seconds: 3));
-  await pumpUntil(t, find.text('Unlock PassBundle'));
+  await pumpUntil(t, find.text('Unlock PassBundle'), step: askedIfLocked);
 }
 
 /// Unlocks with the master password, the vault's sync in.

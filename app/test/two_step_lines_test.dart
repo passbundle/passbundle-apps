@@ -256,8 +256,7 @@ void main() {
     );
     // The next unlock today: still due on the server, not shown here.
     Core().lock();
-    await t.pump(const Duration(seconds: 3));
-    await pumpUntil(t, find.text('Unlock PassBundle'));
+    await pumpUntil(t, find.text('Unlock PassBundle'), step: askedIfLocked);
     await t.enterText(find.byType(TextField).first, samplePassword);
     await t.tap(find.text('Unlock'));
     await pumpUntil(t, find.text('Example Mail'));
