@@ -5,6 +5,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/material.dart' show LinearProgressIndicator;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -97,11 +98,14 @@ const gateCode = '60718293-a4b5-4c63-def4-05162738495a';
 /// master password, and none locks when the computer sleeps. The work
 /// account is shown. Their ids on this device, in that order. The work
 /// account's and the personal one's shared folders (by id) have the fields
-/// in [work] and [personal] set as given, such as a `keykeeperLook`.
+/// in [work] and [personal] set as given, such as a `keykeeperLook`, and
+/// the personal one's kept profile those in [personalProfile] (such as
+/// "This wasn't me"'s `keykeeperMustChangePassword`).
 List<String> openAccounts({
   int more = 0,
   Map<String, Map<String, dynamic>> work = const {},
   Map<String, Map<String, dynamic>> personal = const {},
+  Map<String, dynamic> personalProfile = const {},
 }) {
   final dir = Directory.systemTemp.createTempSync('pb-app-test-').path;
   final settings =
@@ -119,6 +123,7 @@ List<String> openAccounts({
     String server, {
     required bool gate,
     Map<String, Map<String, dynamic>> changed = const {},
+    Map<String, dynamic> profile = const {},
   }) {
     final id = '${ids.length}'.padLeft(32, 'a');
     ids.add(id);
@@ -129,6 +134,7 @@ List<String> openAccounts({
     File('${folder.path}/sync.json').writeAsStringSync(
       jsonEncode({
         ...sync,
+        'profile': {...sync['profile'] as Map<String, dynamic>, ...profile},
         'ciphers': [
           for (final c in ciphers)
             if ((c['id'] == gateCode) == gate) c,
@@ -154,6 +160,7 @@ List<String> openAccounts({
     'https://vault.home.example.test',
     gate: true,
     changed: personal,
+    profile: personalProfile,
   );
   for (var i = 1; i <= more; i++) {
     keep('more$i@example.test', 'https://vault.example.test', gate: false);
@@ -366,12 +373,15 @@ class PhoneStandIn {
           status = 'notSetUp';
           return {'ok': true};
         // The phone's prompt, which the lock screen starts by itself as the
-        // app opens: the person cancels it unless [unlockAnswers] says yes.
+        // app opens: the person cancels it unless [unlocks] gives it.
         case 'biometricUnlock':
           unlockPrompts++;
+          prompted.add(Map<String, dynamic>.from(call.arguments as Map));
+          if (unlocks case final unlocked?) return unlocked();
           return {'ok': true, 'unlocked': false};
         case 'biometricConfirmApproval':
           confirmPrompts++;
+          prompted.add(Map<String, dynamic>.from(call.arguments as Map));
           return {'ok': true, 'confirmed': false};
         case 'copy':
           copied.add(Map<String, dynamic>.from(call.arguments as Map));
@@ -443,12 +453,23 @@ class PhoneStandIn {
   final String method;
   var enrolled = 0;
 
-  /// The times unlocking with it was asked for (each one cancelled).
+  /// The times unlocking with it was asked for (each one cancelled, unless
+  /// [unlocks] gives it).
   var unlockPrompts = 0;
+
+  /// What the person's biometric does at the unlock prompt, where it's
+  /// given: what the phone's or the Mac's own code answers once it has
+  /// opened the vault with the key it kept (the test unlocks the core in
+  /// its place).
+  Future<Map<String, Object?>> Function()? unlocks;
 
   /// The times confirming an approval with it was asked for (each one
   /// cancelled).
   var confirmPrompts = 0;
+
+  /// What each unlock and confirmation prompt was asked with, in turn
+  /// (`account`, and `for` "reset" for a reset's own prompt).
+  final prompted = <Map<String, dynamic>>[];
 
   /// What the person does at each biometric prompt: true gives it.
   final biometricAnswers = <bool>[];
@@ -642,5 +663,25 @@ class AndroidStandIn {
     opened.add('passkeys');
     if (yes) passkeysOn = true;
     return true;
+  }
+}
+
+/// Continue through sign-up in tests of the server's registration answer.
+Future<void> chooseStrict(WidgetTester tester) async {
+  await pumpUntil(tester, find.text('Strict: no way back'),
+      timeout: const Duration(seconds: 60));
+  for (final label in [
+    'Strict: no way back',
+    'I understand nobody can get me back in',
+    'Turn on Strict',
+  ]) {
+    final target = find.text(label);
+    await tester.ensureVisible(target);
+    await tester.pumpAndSettle();
+    await tester.tap(target);
+    await tester.pump();
+    if (label == 'Strict: no way back') {
+      await pumpUntilGone(tester, find.byType(LinearProgressIndicator));
+    }
   }
 }

@@ -8,7 +8,9 @@ import org.junit.Test
 // What Android's autofill offers and how a locked account unlocks there
 // (Unlocking.kt): signed out, it offers to sign in; locked without biometric
 // unlock, it asks for the master password in PassBundle's own dialog, naming
-// the account when there's more than one, rather than losing the fill.
+// the account when there's more than one, rather than losing the fill; once
+// unlocked, where the app last heard someone is getting back into the
+// account, one line says so.
 class UnlockingTest {
     @Test fun `it offers what the core says there is`() {
         assertEquals(Unlocking.Offer.NOTHING, Unlocking.offer(busy = true, signedOut = false, locked = false))
@@ -16,6 +18,13 @@ class UnlockingTest {
         assertEquals(Unlocking.Offer.SIGN_IN, Unlocking.offer(busy = false, signedOut = true, locked = true))
         assertEquals(Unlocking.Offer.UNLOCK, Unlocking.offer(busy = false, signedOut = false, locked = true))
         assertEquals(Unlocking.Offer.LOGINS, Unlocking.offer(busy = false, signedOut = false, locked = false))
+    }
+
+    @Test fun `after unlocking, one line says someone is getting back in, from the app's kept count only`() {
+        assertTrue(Unlocking.recoveryWaiting(ok = true, waiting = 1))
+        assertFalse(Unlocking.recoveryWaiting(ok = true, waiting = 0))
+        assertFalse(Unlocking.recoveryWaiting(ok = false, waiting = 1))
+        assertEquals("Someone is getting back into your account", Unlocking.RECOVERY_LINE)
     }
 
     @Test fun `biometric unlock when it's on, else the master password`() {

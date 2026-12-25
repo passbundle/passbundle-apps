@@ -265,13 +265,17 @@ object Biometric {
      * With [forApproval], it's the person confirming it's them to approve a
      * sign-in from another device, and nothing else: the core only compares
      * the key with that account's open vault's (`Core.confirmApprovalWithKey`),
-     * and the prompt says [title].
+     * and the prompt says [title]. With [forReset], the prompt is the reset's
+     * own ("Set a new master password"), and the core takes it as the unlock
+     * made for a new master password from this phone (`Core.unlockWithKeyForReset`,
+     * or with [forApproval] `Core.confirmResetWithKey`, which approves nothing).
      */
     fun unlock(
         activity: Activity,
         account: String,
         title: String = "Unlock PassBundle",
         forApproval: Boolean = false,
+        forReset: Boolean = false,
         done: (Boolean, String?) -> Unit,
     ) {
         val bytes = runCatching { sealed(account)?.readBytes() }.getOrNull()
@@ -306,7 +310,12 @@ object Biometric {
                 }
             val why =
                 try {
-                    if (forApproval) Core.confirmApprovalWithKey(account, userKey) else Core.unlockWithKey(account, userKey)
+                    when {
+                        forApproval && forReset -> Core.confirmResetWithKey(account, userKey)
+                        forApproval -> Core.confirmApprovalWithKey(account, userKey)
+                        forReset -> Core.unlockWithKeyForReset(account, userKey)
+                        else -> Core.unlockWithKey(account, userKey)
+                    }
                 } finally {
                     userKey.fill(0)
                 }

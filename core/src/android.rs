@@ -224,6 +224,54 @@ pub fn confirm_approval_with_key<'caller>(
         .resolve::<ThrowRuntimeExAndDefault>()
 }
 
+/// `unlock_with_key`, after the reset's own prompt ("Set a new master
+/// password") on the lock screen: the unlock made for a new master password
+/// from this device. An account's only: "" if it opened, else the words to
+/// show (null only if JNI itself failed).
+#[cfg(feature = "ffi")]
+#[jni_mangle("com.passbundle.app.Core")]
+pub fn unlock_with_key_for_reset<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
+    account: JString<'caller>,
+    key: JByteArray<'caller>,
+) -> jstring {
+    unowned_env
+        .with_env(|env| -> JniResult<jstring> {
+            let account = account.try_to_string(env)?;
+            let key = Zeroizing::new(env.convert_byte_array(&key)?);
+            match crate::ffi::unlock_for_reset_with_key_for_biometric(&account, &key) {
+                Ok(()) => Ok(env.new_string("")?.into_raw()),
+                Err(why) => Ok(env.new_string(why)?.into_raw()),
+            }
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+/// The key Kotlin opened after the reset's own prompt while the account is
+/// unlocked: the unlock made for a new master password from this device, if
+/// it's the open vault's; it confirms no sign-in's approval. "" if so, else
+/// the words to show (null only if JNI itself failed).
+#[cfg(feature = "ffi")]
+#[jni_mangle("com.passbundle.app.Core")]
+pub fn confirm_reset_with_key<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
+    account: JString<'caller>,
+    key: JByteArray<'caller>,
+) -> jstring {
+    unowned_env
+        .with_env(|env| -> JniResult<jstring> {
+            let account = account.try_to_string(env)?;
+            let key = Zeroizing::new(env.convert_byte_array(&key)?);
+            match crate::ffi::confirm_reset_with_key_for_biometric(&account, &key) {
+                Ok(()) => Ok(env.new_string("")?.into_raw()),
+                Err(why) => Ok(env.new_string(why)?.into_raw()),
+            }
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
 /// The phone's screen went off: locks if the person chose that, or the
 /// policy says so, whether or not the app's screens are running (Kotlin's
 /// `Core.start` listens for the whole process; docs/phones.md, "Locking").
@@ -553,8 +601,9 @@ pub fn push_unregister<'caller>(
 }
 
 /// How many sign-ins wait for the account's answer, for a push message
-/// that says one does: `{ok, requests, checks}` as JSON, numbers only.
-/// Slow: off the main thread.
+/// that says one does, and how many requests to get back into it wait:
+/// `{ok, requests, checks, recoveries}` as JSON, numbers only. Slow: off
+/// the main thread.
 #[cfg(feature = "ffi")]
 #[jni_mangle("com.passbundle.app.Core")]
 pub fn waiting_sign_ins<'caller>(
@@ -565,6 +614,26 @@ pub fn waiting_sign_ins<'caller>(
     unowned_env
         .with_env(|env| -> JniResult<jstring> {
             let answer = crate::ffi::waiting_sign_ins(&account.try_to_string(env)?);
+            Ok(env.new_string(answer.to_string())?.into_raw())
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+/// Autofill's ask right after it unlocks (`pb_recovery_waiting_now`): the
+/// server asked what's waiting with the session the unlock opened, then the
+/// count, `{ok, waiting, asked}`, a number only; `asked` false when the
+/// server couldn't be asked, and the count is what the app last heard.
+/// Waits on the network: Kotlin calls it off the main thread.
+#[cfg(feature = "ffi")]
+#[jni_mangle("com.passbundle.app.Core")]
+pub fn recovery_waiting_now<'caller>(
+    mut unowned_env: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
+    account: JString<'caller>,
+) -> jstring {
+    unowned_env
+        .with_env(|env| -> JniResult<jstring> {
+            let answer = crate::ffi::recovery_waiting_now(&account.try_to_string(env)?);
             Ok(env.new_string(answer.to_string())?.into_raw())
         })
         .resolve::<ThrowRuntimeExAndDefault>()

@@ -27,7 +27,8 @@ use crate::new_device;
 use crate::secrets::{Secret, SecretStore};
 use crate::security_key::{KeyAnswer, SecurityKeyRequest};
 use crate::server::{
-    Device, Download, Next, PendingSignIn, Server, Session, SignIn, SsoSignedIn, TwoFactor,
+    Device, Download, Next, PendingSignIn, Refreshed, Server, Session, SignIn, SsoSignedIn,
+    TwoFactor,
 };
 use crate::sso;
 use crate::store::{Settings, Store};
@@ -38,15 +39,20 @@ use crate::vault::{Item, ItemDraft, Sync, Vault};
 mod activity;
 pub(crate) mod bulk;
 mod delete_account;
+mod getting_back;
+pub(crate) use getting_back::Lost;
+pub mod personal;
 pub use delete_account::NotDeleted;
 mod fill_plan;
 mod pin;
 mod recovery;
+mod unlocked_reset;
 pub use activity::{ActivityCall, SEND_EVERY as ACTIVITY_SEND_EVERY};
 pub use bulk::{Bulk, Outcome, Plan, Skip};
 mod files;
 pub use files::{attach, too_large, Adding, Attached, FileUse, Phase, Progress, Reach, MAX_FILE};
 pub use pin::PinStatus;
+pub use unlocked_reset::{ResetSaved, Unlocked, EMAIL_CODE_REFUSALS};
 mod send_files;
 pub use send_files::{send_file, MakingFileSend};
 mod sends;
@@ -179,6 +185,7 @@ pub(crate) fn keep_in_history(history: &mut Vec<(Zeroizing<String>, u64)>, shown
 }
 
 pub struct App {
+    personal: personal::Personal,
     /// This account's own id on this device (accounts.rs): its folder's
     /// name, and what a phone's biometric unlock keeps its key under. Empty
     /// for an app opened on a folder of its own (`App::open`).
@@ -442,6 +449,7 @@ impl App {
             crate::icons::forget_kept(dir);
         }
         App {
+            personal: Default::default(),
             id: id.to_owned(),
             store,
             device,
@@ -554,6 +562,7 @@ impl App {
     /// device's approval (whose private key goes with it): the account is
     /// as it was kept (its server and email as on this device).
     pub fn cancel_sign_in(&mut self) {
+        self.personal.signing_up = false;
         self.pending = None;
         self.asking = None;
         self.entering_with = None;
@@ -650,7 +659,7 @@ impl App {
 
     /// One identifier per install, whichever account signs in: this
     /// account's, or the install's (accounts.rs), or a new one.
-    fn device_identifier(&self) -> String {
+    pub(crate) fn device_identifier(&self) -> String {
         self.settings
             .as_ref()
             .map(|s| s.device_identifier.clone())
@@ -1231,10 +1240,20 @@ impl App {
         }
         self.store.save_settings(settings)?;
         keep_refresh_token(&*self.secrets, &self.store, settings, &session);
+        let signing_up = std::mem::take(&mut self.personal.signing_up);
+        let signing_hash = session.signing_hash.take();
+        let recovered = session.recovered.take();
         self.session = Some(session);
         // Signing in is an unlock too: account recovery gets its try.
         self.recovery_tried = false;
         self.sync()?;
+        if signing_up {
+            if let Some(hash) = &signing_hash {
+                self.setup_after_signup(hash.clone());
+            }
+        }
+        self.personal.signing_hash = signing_hash;
+        self.keep_recovered(recovered);
         self.autolock = AutoLock::new(Instant::now(), SystemTime::now());
         // With the master password (not a device's approval or single
         // sign-on without one): a check that waits is asked now.
@@ -1247,8 +1266,13 @@ impl App {
     pub fn unlock(&mut self, password: &str) -> Result<()> {
         let settings = self.settings.as_ref().ok_or(Error::SignedOut)?;
         let text = self.store.sync().ok_or(Error::SignedOut)?;
-        let vault = Vault::unlock(&Sync::from_json(&text)?, &settings.prelogin(), password)?;
-        self.opened(vault);
+        let sync = Sync::from_json(&text)?;
+        let (key, master) =
+            crate::vault::user_key_from_password(&sync, &settings.prelogin(), password)?;
+        self.opened(Vault::open(&sync, key)?);
+        if !self.beside {
+            self.personal.signing_hash = Some(Zeroizing::new(master.login_hash(password)));
+        }
         // The master password, typed and right: wrong PINs before it no
         // longer count (app/pin.rs). Never from beside the app.
         if !self.beside {
@@ -1327,7 +1351,8 @@ impl App {
     /// A sign-in or an unlock with the master password went through: a
     /// check made on this device for this account before it was here
     /// (pending_checks.rs) becomes its own, and one that waits is asked once
-    /// in this unlock (`master_password_to_check`).
+    /// in this unlock (`master_password_to_check`). The "do you still
+    /// remember it" clock starts again from it.
     fn entered_with_master_password(&mut self, hash: Option<crate::pwned_passwords::Hash>) {
         let Some(hash) = hash else {
             return;
@@ -1335,6 +1360,7 @@ impl App {
         if self.beside {
             return;
         }
+        self.remembered_with_master_password();
         let account = self
             .settings
             .as_ref()
@@ -1407,9 +1433,12 @@ impl App {
     }
 
     fn opened(&mut self, vault: Vault) {
+        self.personal = Default::default();
         let settings = self.settings.as_ref().expect("checked before opening");
         self.session = kept_refresh_token(&*self.secrets, &self.store, settings, vault.user_key())
             .map(|refresh_token| Session {
+                recovered: None,
+                signing_hash: None,
                 access_token: Default::default(),
                 refresh_token,
                 expires_at: 0,
@@ -1519,10 +1548,22 @@ impl App {
         }
     }
 
+    /// `unlock_with_key`, with the key the desktop agent gave after Windows
+    /// Hello's prompt, started from the reset's own dialog on the lock screen
+    /// (the bridge asks the agent without holding the accounts,
+    /// `pb_reset_unlock_biometric`): the unlock made for a new master password
+    /// from this device (unlocked_reset.rs).
+    pub fn unlock_for_reset_with_agent_key(&mut self, key: SymmetricKey) -> Result<()> {
+        self.unlock_with_key(key)?;
+        self.proven(Unlocked::agent());
+        Ok(())
+    }
+
     /// Opens the kept vault with a user key the OS kept for biometric unlock
     /// (the desktop agent's, or a phone's Keystore or Keychain), without the
     /// KDF. A key that no longer opens it (the account's keys changed) is
-    /// refused, and the caller turns that unlock off.
+    /// refused, and the caller turns that unlock off. An ordinary unlock:
+    /// only `unlock_for_reset_with_key` is the unlock made for a reset.
     pub fn unlock_with_key(&mut self, key: SymmetricKey) -> Result<()> {
         let text = self.store.sync().ok_or(Error::SignedOut)?;
         match Vault::open(&Sync::from_json(&text)?, key) {
@@ -1535,6 +1576,15 @@ impl App {
             )),
             Err(e) => Err(e),
         }
+    }
+
+    /// `unlock_with_key`, with the key the reset's own prompt gave (a phone's
+    /// or the Mac's, saying "Set a new master password"): the unlock made for
+    /// a new master password from this device (unlocked_reset.rs).
+    pub fn unlock_for_reset_with_key(&mut self, key: SymmetricKey) -> Result<()> {
+        self.unlock_with_key(key)?;
+        self.proven(Unlocked::Biometric);
+        Ok(())
     }
 
     /// Turns it off (for the extension too: it's one enrollment). On Android
@@ -2118,6 +2168,7 @@ impl App {
 
     /// Drops every key and everything decrypted.
     pub fn lock(&mut self) {
+        self.personal = Default::default();
         self.own_health = None;
         self.own_health_unheard = false;
         self.own_health_seen_by.clear();
@@ -2242,17 +2293,35 @@ impl App {
     /// key the OS kept for biometric unlock (the phone's Keystore or
     /// Keychain), given back after its prompt, must be the open vault's
     /// (compared in constant time). Only the approval prompt's own call comes
-    /// here, never unlocking or a passkey's check that it's the person. A
-    /// key that isn't this vault's means that unlock is out of date.
+    /// here, never unlocking, a reset's prompt (`confirm_reset_with_key`), or
+    /// a passkey's check that it's the person. A key that isn't this vault's
+    /// means that unlock is out of date.
     pub fn confirm_approval_with_key(&mut self, key: SymmetricKey) -> Result<()> {
         self.confirmed = None;
+        self.same_as_open(&key)?;
+        self.confirmed = Some(Instant::now());
+        Ok(())
+    }
+
+    /// The key the OS kept for biometric unlock is the open vault's
+    /// (compared in constant time); else that unlock is out of date.
+    fn same_as_open(&self, key: &SymmetricKey) -> Result<()> {
         let vault = self.vault.as_ref().ok_or(Error::SignedOut)?;
-        if !same_key(vault.user_key(), &key) {
+        if !same_key(vault.user_key(), key) {
             return Err(Error::Refused(
                 "that unlock is out of date; use your master password, then turn it on again",
             ));
         }
-        self.confirmed = Some(Instant::now());
+        Ok(())
+    }
+
+    /// The same key, given back after the reset's own prompt while the vault
+    /// is open ("Set a new master password"): the unlock made for a new
+    /// master password from this device (unlocked_reset.rs). It confirms no
+    /// sign-in's approval.
+    pub fn confirm_reset_with_key(&mut self, key: SymmetricKey) -> Result<()> {
+        self.same_as_open(&key)?;
+        self.proven(Unlocked::Biometric);
         Ok(())
     }
 
@@ -2272,6 +2341,17 @@ impl App {
             }
             other => other.map(|()| true),
         }
+    }
+
+    /// The key the desktop agent gave after Windows Hello's prompt, started
+    /// from the reset's own dialog while the vault is open (the bridge asks
+    /// the agent without holding the accounts, `pb_reset_confirm_biometric`):
+    /// the unlock made for a new master password from this device, if it's
+    /// the open vault's. It confirms no sign-in's approval.
+    pub fn confirm_reset_with_agent_key(&mut self, key: SymmetricKey) -> Result<()> {
+        self.same_as_open(&key)?;
+        self.proven(Unlocked::agent());
+        Ok(())
     }
 
     /// Forgets any earlier confirmation, and says which agent asks for this
@@ -2323,7 +2403,8 @@ impl App {
     /// unlocking), which never needs a key from the vault; where the store
     /// doesn't keep refresh tokens (the Mac's seals them under the user
     /// key), only while unlocked. A refresh token the server no longer takes
-    /// is a session that's over (`SignedOut`).
+    /// is a session that's over (`SignedOut`). It carries the requests to get
+    /// back in answered "It's me" here, which its count leaves out.
     pub fn push_call(&mut self) -> Result<crate::push::PushCall> {
         let settings = self.settings.as_ref().ok_or(Error::SignedOut)?;
         let server = self.server.as_ref().ok_or(Error::SignedOut)?;
@@ -2335,11 +2416,12 @@ impl App {
             if session.expires_at <= now + 60 {
                 server.refresh(session)?;
             }
-            return Ok(crate::push::PushCall::new(
+            let call = crate::push::PushCall::new(
                 server.clone(),
                 session.access_token.clone(),
                 settings.email.clone(),
-            ));
+            );
+            return Ok(call.with_its_me(self.recovery_its_me()));
         }
         if !self.secrets.keeps_refresh_tokens() || !self.store.has_sync() {
             return Err(Error::SignedOut);
@@ -2353,11 +2435,84 @@ impl App {
             self.secrets
                 .keep(&settings.server, &settings.email, &renewed);
         }
-        Ok(crate::push::PushCall::new(
-            server.clone(),
-            access_token,
-            settings.email.clone(),
-        ))
+        let call = crate::push::PushCall::new(server.clone(), access_token, settings.email.clone());
+        Ok(call.with_its_me(self.recovery_its_me()))
+    }
+
+    /// `push_call` without the network: what reaching the server takes,
+    /// taken under the core's lock, so that a session that needs refreshing
+    /// is refreshed without it (`PushPrep::call`), and what that gave is
+    /// handed back under the lock again (`push_refreshed`), only to the same
+    /// session. The waiting list's asks use it (ffi.rs): every other call,
+    /// autofill's fill and list among them, goes on meanwhile.
+    pub fn push_prep(&self) -> Result<PushPrep> {
+        let settings = self.settings.as_ref().ok_or(Error::SignedOut)?;
+        let server = self.server.as_ref().ok_or(Error::SignedOut)?.clone();
+        let token = match &self.session {
+            Some(session) if session.expires_at > crate::server::now() + 60 => {
+                PrepToken::Ready(session.access_token.clone())
+            }
+            Some(session) => PrepToken::Session {
+                refresh: session.refresh_token.clone(),
+                grant: self.grant,
+            },
+            None => {
+                if !self.secrets.keeps_refresh_tokens() || !self.store.has_sync() {
+                    return Err(Error::SignedOut);
+                }
+                let refresh = self
+                    .secrets
+                    .get(&settings.server, &settings.email)
+                    .ok_or(Error::SignedOut)?;
+                PrepToken::Kept { refresh }
+            }
+        };
+        Ok(PushPrep {
+            server,
+            email: settings.email.clone(),
+            its_me: self.recovery_its_me(),
+            token,
+        })
+    }
+
+    /// What `PushPrep::call` refreshed, handed back under the lock: the
+    /// open session takes the new access token (and a refresh token the
+    /// server renewed) only if it's still the same session of the same open
+    /// vault (no lock since, the refresh token the one that was used);
+    /// locked, a renewed refresh token is kept as `push_call` keeps it.
+    pub fn push_refreshed(&mut self, prep: &PushPrep, refreshed: &Refreshed) {
+        match &prep.token {
+            PrepToken::Ready(_) => {}
+            PrepToken::Session { refresh, grant } => {
+                if *grant != self.grant {
+                    return;
+                }
+                let Some(session) = self.session.as_mut() else {
+                    return;
+                };
+                if session.refresh_token.as_str() != refresh.as_str() {
+                    return;
+                }
+                session.access_token = refreshed.access_token.clone();
+                session.expires_at = refreshed.expires_at;
+                if let Some(renewed) = &refreshed.refresh_token {
+                    session.refresh_token = renewed.clone();
+                }
+            }
+            PrepToken::Kept { refresh } => {
+                let Some(settings) = &self.settings else {
+                    return;
+                };
+                if let Some(renewed) = refreshed
+                    .refresh_token
+                    .as_ref()
+                    .filter(|r| r.as_str() != refresh.as_str())
+                {
+                    self.secrets
+                        .keep(&settings.server, &settings.email, renewed);
+                }
+            }
+        }
     }
 
     /// Keeps what the server listed (`SignInRequestsCall::fetch`), for the
@@ -3663,6 +3818,53 @@ pub(crate) fn item_value(
 pub const ALREADY_HAS_PASSKEY: &str =
     "PassBundle already has a passkey for this account on this site";
 
+/// What asking the server about an account needs, taken from the app under
+/// the core's lock (`App::push_prep`) and used without it.
+pub struct PushPrep {
+    server: Server,
+    email: String,
+    its_me: Vec<String>,
+    token: PrepToken,
+}
+
+/// The access token to ask with, or the refresh token to get one with.
+enum PrepToken {
+    /// The open session's, good for a minute more.
+    Ready(Zeroizing<String>),
+    /// The open session's refresh token: its access token ends within a
+    /// minute (an unlock's session has none yet). `grant` is the app's
+    /// count of locks when it was taken, so what it refreshed goes back
+    /// only to that same open vault.
+    Session {
+        refresh: Zeroizing<String>,
+        grant: u64,
+    },
+    /// Locked: the refresh token kept beside the vault.
+    Kept { refresh: Zeroizing<String> },
+}
+
+impl PushPrep {
+    /// The call, refreshing the session first where it needs it: never with
+    /// the core held. `within` gives each request up after that long (the
+    /// usual limits without it). What a refresh gave goes back with it, for
+    /// `App::push_refreshed`.
+    pub fn call(
+        &self,
+        within: Option<std::time::Duration>,
+    ) -> Result<(crate::push::PushCall, Option<Refreshed>)> {
+        let (access, refreshed) = match &self.token {
+            PrepToken::Ready(access) => (access.clone(), None),
+            PrepToken::Session { refresh, .. } | PrepToken::Kept { refresh } => {
+                let refreshed = self.server.refreshed(refresh, within)?;
+                (refreshed.access_token.clone(), Some(refreshed))
+            }
+        };
+        let call = crate::push::PushCall::new(self.server.clone(), access, self.email.clone())
+            .with_its_me(self.its_me.clone());
+        Ok((call, refreshed))
+    }
+}
+
 /// Asking the server for sign-in requests without holding the app
 /// (`App::sign_in_requests_call`).
 pub struct SignInRequestsCall {
@@ -4373,6 +4575,8 @@ mod device_token_tests {
         let (url, _) = stand_in(vec![]);
         app.server = Some(Server::new(&url, Device::this_one("device-1")).unwrap());
         let session = Session {
+            recovered: None,
+            signing_hash: None,
             access_token: Zeroizing::new("access".into()),
             refresh_token: Zeroizing::new("refresh".into()),
             expires_at: u64::MAX,
@@ -4622,3 +4826,6 @@ mod master_password_check_tests {
         let _ = std::fs::remove_dir_all(root);
     }
 }
+
+#[cfg(test)]
+mod personal_tests;
