@@ -185,11 +185,11 @@ class FillActivity : Activity() {
         val dialog = AlertDialog.Builder(this)
             .setTitle("PassBundle")
             .setMessage(Unlocking.asks(kind))
-            .setView(password)
             .setPositiveButton("Continue") { _, _ -> confirm(fields, account, item, kind, password) }
             .setNegativeButton("Cancel") { _, _ -> finishWith(null) }
             .setOnCancelListener { finishWith(null) }
             .create()
+        dialog.setField(password)
         password.setOnEditorActionListener { _, action, _ ->
             if (action != EditorInfo.IME_ACTION_GO) return@setOnEditorActionListener false
             dialog.dismiss()
@@ -300,12 +300,12 @@ class FillActivity : Activity() {
         val dialog = AlertDialog.Builder(this)
             .setTitle("Unlock PassBundle")
             .setMessage(Unlocking.message(label, why))
-            .setView(password)
             // Its listener is set once it shows, so a wrong password keeps it open.
             .setPositiveButton("Unlock", null)
             .setNegativeButton("Cancel") { _, _ -> finishWith(null) }
             .setOnCancelListener { finishWith(null) }
             .create()
+        dialog.setField(password)
         var unlocking = false
         fun submit() {
             if (unlocking) return
