@@ -1,5 +1,7 @@
-// A new master password before the vault opens, after "This wasn't me"
-// (DESIGN.md in the meta repo, "Sign-in history and 'This wasn't me'": the
+// A new master password before the vault opens, after "This wasn't me", or
+// where the one it was unlocked with doesn't meet an organization's policy
+// that's enforced at sign-in (at the end of this comment). After "This wasn't
+// me" (DESIGN.md in the meta repo, "Sign-in history and 'This wasn't me'": the
 // next unlock on any device asks for a new master password, the current one
 // then a new one by the rules, before the vault opens; "Settled in the web
 // build": every unlock asks, whatever unlocked it, and a vault already open
@@ -18,6 +20,14 @@
 // While a new master password set from this device waits to take effect
 // ("I don't remember it", unlocked_reset.dart), there's nothing to change
 // until then: the screen says when, with Lock (the review, RA-R6).
+//
+// An organization's master password policy with "enforce on sign-in"
+// (DESIGN.md, "Business rules in our apps") holds the vault the same way, as
+// the web vault does: a master password that doesn't meet it opens the vault
+// here, and this screen shows in its place, naming the organization and
+// what's missing in the core's words (`policyLine`,
+// core/src/master_password_policy.rs). It lasts until a new one is set, or a
+// sync says no organization asks any more, whatever unlocks it meanwhile.
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -41,16 +51,47 @@ const mustChangeWithoutPassword =
     'master password before you go on. Set one in the web vault, then check '
     'again here.';
 
-/// What shows in place of an unlocked account's vault while "This wasn't me"
-/// marks it: why, and Change master password (or, with no master password,
-/// the web vault and Check again), with Lock.
+/// Why an unlocked account's vault waits for a new master password.
+class MustChange {
+  const MustChange({required this.masterPassword, this.policyLine});
+
+  /// As the core's flags for the account say ([Core.recoveryFlags]), or null
+  /// where nothing asks for a new one. "This wasn't me" is said first, where
+  /// both do: the change ends either.
+  static MustChange? of(Map<String, dynamic> flags) => switch (flags) {
+    {'ok': true, 'mustChangePassword': true} => MustChange(
+      masterPassword: flags['masterPassword'] != false,
+    ),
+    {'ok': true, 'policyLine': final String line} => MustChange(
+      masterPassword: true,
+      policyLine: line,
+    ),
+    _ => null,
+  };
+
+  /// The account has a master password, to change here.
+  final bool masterPassword;
+
+  /// What an organization's policy asks that the master password doesn't
+  /// have, in the core's words; null after "This wasn't me".
+  final String? policyLine;
+
+  /// What the screen says.
+  String get line =>
+      policyLine ??
+      (masterPassword ? mustChangeLine : mustChangeWithoutPassword);
+}
+
+/// What shows in place of an unlocked account's vault while it waits for a
+/// new master password: why, and Change master password (or, with no master
+/// password, the web vault and Check again), with Lock.
 class MustChangePasswordScreen extends StatefulWidget {
   const MustChangePasswordScreen({
     super.key,
     required this.account,
     required this.email,
     required this.server,
-    required this.masterPassword,
+    required this.why,
     required this.onLock,
     required this.onCleared,
     this.menu,
@@ -59,14 +100,14 @@ class MustChangePasswordScreen extends StatefulWidget {
   /// The account's id on this device, its email, and its server.
   final String account, email, server;
 
-  /// The account has a master password, to change here.
-  final bool masterPassword;
+  /// Why it waits, as the account unlocked or its last sync said.
+  final MustChange why;
 
   /// Locks the account: its lock screen, with "Forgot your master
   /// password?".
   final VoidCallback onLock;
 
-  /// A sync says the mark is gone: the vault opens.
+  /// A sync says nothing asks for a new one any more: the vault opens.
   final VoidCallback onCleared;
 
   /// The accounts signed in here: with more than one, switching to another.
@@ -80,6 +121,9 @@ class MustChangePasswordScreen extends StatefulWidget {
 class _MustChangePasswordScreenState extends State<MustChangePasswordScreen> {
   bool checking = false;
   String? said;
+
+  /// Why, as the last sync says.
+  late MustChange why = widget.why;
 
   /// The change was opened once already.
   bool asked = false;
@@ -103,7 +147,7 @@ class _MustChangePasswordScreenState extends State<MustChangePasswordScreen> {
       if (!mounted || resetEnds != null) return;
       // Then straight to the change, once: it asks for the current master
       // password itself.
-      if (widget.masterPassword && !asked) unawaited(change());
+      if (why.masterPassword && !asked) unawaited(change());
     });
   }
 
@@ -136,6 +180,7 @@ class _MustChangePasswordScreenState extends State<MustChangePasswordScreen> {
       context,
       account: widget.account,
       email: widget.email,
+      why: why.policyLine,
     );
   }
 
@@ -149,12 +194,14 @@ class _MustChangePasswordScreenState extends State<MustChangePasswordScreen> {
     final synced = await whileBusy(Core.sync);
     final flags = await Core.recoveryFlags(widget.account);
     if (!mounted) return false;
-    if (synced.ok && flags.ok && flags.body['mustChangePassword'] != true) {
+    final still = MustChange.of(flags.body);
+    if (synced.ok && flags.ok && still == null) {
       widget.onCleared();
       return true;
     }
     setState(() {
       checking = false;
+      why = still ?? why;
       if (!quietly) {
         said = synced.ok
             ? 'It still needs a new master password. Set one in the web '
@@ -183,7 +230,7 @@ class _MustChangePasswordScreenState extends State<MustChangePasswordScreen> {
       Semantics(
         liveRegion: true,
         child: Text(
-          widget.masterPassword ? mustChangeLine : mustChangeWithoutPassword,
+          why.line,
           key: const ValueKey('must-change-line'),
           textAlign: TextAlign.center,
         ),
@@ -204,7 +251,7 @@ class _MustChangePasswordScreenState extends State<MustChangePasswordScreen> {
           onPressed: widget.onLock,
           child: const Text('Lock'),
         ),
-      ] else if (widget.masterPassword)
+      ] else if (why.masterPassword)
         FilledButton(
           key: const ValueKey('must-change-change'),
           onPressed: change,

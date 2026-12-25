@@ -124,8 +124,7 @@ Future<void> _tap(WidgetTester t, Finder target) async {
 
 Future<void> _lock(WidgetTester t) async {
   Core().lock();
-  await t.pump(const Duration(seconds: 3));
-  await pumpUntil(t, find.text('Unlock PassBundle'));
+  await pumpUntil(t, find.text('Unlock PassBundle'), step: askedIfLocked);
   // The PIN's status is asked on an isolate.
   await t.runAsync(
     () => Future<void>.delayed(const Duration(milliseconds: 500)),

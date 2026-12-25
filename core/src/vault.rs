@@ -82,6 +82,10 @@ pub struct OrganizationData {
     /// `useEvents`; activity.rs). An organization that doesn't say doesn't.
     #[serde(default)]
     pub use_events: bool,
+    /// Their MSP brought them in: the rules that leave owners and admins out
+    /// leave them out too (import.rs, `role_for_rules`).
+    #[serde(default)]
+    pub keykeeper_from_msp: Option<bool>,
 }
 
 impl OrganizationData {
@@ -1499,7 +1503,10 @@ impl Vault {
             .map(|o| crate::import::Membership {
                 organization: &o.id,
                 name: &o.name,
-                role: o.role.and_then(|r| u64::try_from(r).ok()),
+                role: crate::import::bound_as(
+                    o.role.and_then(|r| u64::try_from(r).ok()),
+                    o.keykeeper_from_msp == Some(true),
+                ),
             })
             .chain(
                 sync.profile

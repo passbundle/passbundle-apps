@@ -624,7 +624,7 @@ struct NewPassword {
     /// The leaked passwords' service couldn't be asked: the next unlock
     /// with it asks (pwned_passwords.rs).
     unchecked: bool,
-    entering: crate::pwned_passwords::Hash,
+    entering: crate::app::Entering,
 }
 
 /// After the wait, for the finishing screens only.
@@ -863,15 +863,15 @@ pub enum Finished {
 
 /// A finish's sign-in: its session (its user key the recovered one), the
 /// server as this device asks it, which account, its KDF settings, whether
-/// the new master password's leaked passwords' check waits, and that
-/// password's hash for the check.
+/// the new master password's leaked passwords' check waits, and what the
+/// sign-in keeps of that password for the checks after it.
 pub struct SignedIn {
     pub session: Box<Session>,
     pub server: Server,
     pub to: For,
     pub prelogin: Prelogin,
     pub unchecked: bool,
-    pub entering: crate::pwned_passwords::Hash,
+    pub entering: crate::app::Entering,
 }
 
 /// What a refused finish says besides the server's words (RW-R1, RA-R1,
@@ -1680,7 +1680,7 @@ impl GettingBack {
             key,
             stretched,
             unchecked,
-            entering: crate::pwned_passwords::Hash::of(password),
+            entering: crate::app::Entering::of(password, &email),
         });
         Ok(())
     }

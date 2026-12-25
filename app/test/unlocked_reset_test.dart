@@ -276,8 +276,11 @@ Future<void> _idle(WidgetTester t) async {
 /// Locked, on the lock screen's PIN.
 Future<void> _locked(WidgetTester t) async {
   Core().lock();
-  await t.pump(const Duration(seconds: 3));
-  await pumpUntil(t, find.byKey(const ValueKey('unlock-pin')));
+  await pumpUntil(
+    t,
+    find.byKey(const ValueKey('unlock-pin')),
+    step: askedIfLocked,
+  );
 }
 
 /// The lock screen's "Forgot your master password?", under the master

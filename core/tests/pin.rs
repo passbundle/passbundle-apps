@@ -590,7 +590,7 @@ fn a_policy_in_the_kept_vault_removes_the_pin_at_the_next_unlock() {
     app.unlock_with_key(user_key()).unwrap();
     assert!(sample.file().is_none());
 
-    // The organization's owners are exempt, as upstream exempts them.
+    // It binds the organization's owners too, as in the web vault.
     let sample = Sample::new();
     let mut app = sample.locked_with_pin();
     let owned = sample.sync["profile"]["organizations"][0]["id"].clone();
@@ -598,8 +598,9 @@ fn a_policy_in_the_kept_vault_removes_the_pin_at_the_next_unlock() {
         forbids_pins(sync);
         sync["policies"][0]["organizationId"] = owned;
     });
-    assert_eq!(app.pin_status(), PinStatus::On);
-    app.unlock_with_pin(PIN).unwrap();
+    assert_eq!(app.pin_status(), PinStatus::Policy);
+    assert!(app.unlock_with_pin(PIN).is_err());
+    assert!(sample.file().is_none());
 }
 
 #[test]

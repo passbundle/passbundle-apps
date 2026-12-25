@@ -12,12 +12,12 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 
-const SERVER: &str = "https://vault.example.test";
+pub(super) const SERVER: &str = "https://vault.example.test";
 const SETTINGS: &str = "/api/keykeeper/recovery";
 const SIGNING: &str = "/api/keykeeper/user-key-signing-key";
 const SECRET: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
-fn vectors() -> Value {
+pub(super) fn vectors() -> Value {
     serde_json::from_str(include_str!("../../tests/vectors/core-v1.json")).unwrap()
 }
 fn settings() -> Value {
@@ -27,9 +27,9 @@ fn settings() -> Value {
         "strict":{"on":false,"passkeyOnly":false,"turningOff":null,"passkeyOnlyTurningOff":null,"policy":"members","organization":null},
         "sendsEmail":true})
 }
-struct Folder(PathBuf);
+pub(super) struct Folder(pub(super) PathBuf);
 impl Folder {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self(std::env::temp_dir().join(format!("pb-personal-{}", uuid::Uuid::new_v4())))
     }
 }
@@ -40,18 +40,25 @@ impl Drop for Folder {
 }
 
 // One server per test. Unrecognized paths get a refusal, never the network.
-struct StandIn {
-    sync: Value,
-    sent: Vec<(String, String, Value)>,
-    refusal: Option<(u16, Value)>,
+pub(super) struct StandIn {
+    pub(super) sync: Value,
+    pub(super) sent: Vec<(String, String, Value)>,
+    pub(super) refusal: Option<(u16, Value)>,
     recovered: Value,
-    second: bool,
-    expired: bool,
+    pub(super) second: bool,
+    pub(super) expired: bool,
+    /// What a refresh is answered instead of a new token.
+    pub(super) refresh_says: Option<(u16, String)>,
+    /// What a sync is answered instead, once.
+    pub(super) sync_says: Option<(u16, String)>,
     remembered: bool,
     checkups: usize,
     /// `GET /api/emergency-access/trusted`'s answer, or None for a server
     /// that doesn't have the route.
     trusted: Option<Value>,
+    /// `GET /api/keykeeper/way-back`'s answer, or None for a server that
+    /// doesn't have the route.
+    way_back: Option<(u16, Value)>,
     /// Where the history's and the waiting list's places come from.
     location_source: Value,
     /// The waiting list's open requests and what ended lately.
@@ -68,12 +75,15 @@ impl StandIn {
             recovered: Value::Null,
             second: false,
             expired: false,
+            refresh_says: None,
+            sync_says: None,
             remembered: false,
             checkups: 0,
             not_me: json!({"signedOut":"Phone","mustChangePassword":true,"newPasswordSet":false}),
             // A confirmed contact for View, and one for Takeover that only
             // accepted: neither can take the account over.
             trusted: Some(json!({"data":[{"type":0,"status":2},{"type":1,"status":1}]})),
+            way_back: None,
             location_source: Value::Null,
             waiting: (json!([]), json!([])),
         }
@@ -101,7 +111,12 @@ impl StandIn {
             "/identity/connect/token" => {
                 if self.expired {
                     assert!(text.contains("grant_type=refresh_token"));
-                    return (400, "{}".into());
+                    return (400, json!({"error":"invalid_grant"}).to_string());
+                }
+                if text.contains("grant_type=refresh_token") {
+                    if let Some(says) = &self.refresh_says {
+                        return says.clone();
+                    }
                 }
                 if self.second && text.contains("grant_type=password") {
                     return (
@@ -114,7 +129,10 @@ impl StandIn {
                     && text.contains("twoFactorToken=remembered");
                 json!({"access_token":"a.b.c","expires_in":3600,"refresh_token":"next","TwoFactorToken":"remembered","Key":self.sync["profile"]["key"],"KeykeeperRecovered":self.recovered})
             }
-            "/api/sync" => self.sync.clone(),
+            "/api/sync" => match self.sync_says.take() {
+                Some(says) => return says,
+                None => self.sync.clone(),
+            },
             _ if self.refusal.is_some() => {
                 let (status, v) = self.refusal.take().unwrap();
                 return (status, v.to_string());
@@ -127,11 +145,18 @@ impl StandIn {
                 Some(list) => list.clone(),
                 None => return (404, "{}".into()),
             },
+            "/api/keykeeper/way-back" => match &self.way_back {
+                Some((status, said)) => return (*status, said.to_string()),
+                None => return (404, "{}".into()),
+            },
             "/api/keykeeper/recovery/waiting" => {
                 let (data, recent) = self.waiting.clone();
                 json!({"data":data,"recent":recent,"waits":settings()["waits"],"notice":null,"serverDate":"now","locationSource":self.location_source})
             }
             "/api/auth-requests/pending" => json!({"data":[]}),
+            "/api/keykeeper/organizations/two-step-needed" => {
+                json!({"data":[{"organizationId":"o1","name":"Contoso"}]})
+            }
             "/api/keykeeper/recovery/requests/request-1/cancel" => {
                 json!({"id":"request-1","canceled":true,"kind":"code","device":null,"afterRelease":true})
             }
@@ -166,8 +191,8 @@ impl StandIn {
         (200, answer.to_string())
     }
 }
-type StateOfServer = Arc<Mutex<StandIn>>;
-fn server(test: impl FnOnce(StateOfServer, &Folder)) {
+pub(super) type StateOfServer = Arc<Mutex<StandIn>>;
+pub(super) fn server(test: impl FnOnce(StateOfServer, &Folder)) {
     let folder = Folder::new();
     let state = Arc::new(Mutex::new(StandIn::new()));
     let answering_state = state.clone();
@@ -177,7 +202,7 @@ fn server(test: impl FnOnce(StateOfServer, &Folder)) {
     );
 }
 
-fn sample(test: impl FnOnce(&mut App, &str, StateOfServer)) {
+pub(super) fn sample(test: impl FnOnce(&mut App, &str, StateOfServer)) {
     server(|state, folder| {
         let v = vectors();
         let mut app = App::open(
@@ -275,6 +300,8 @@ fn settings_bodies_and_sheet_lifetime() {
         let hash = &vectors()["account"]["pbkdf2"]["loginHash"];
         let mut page = settings();
         page["organizationRecovery"] = false.into();
+        page["waitingFor"] = Value::Null;
+        page["onlyOwnerOf"] = json!([]);
         page["legacyTakeover"] = false.into();
         assert_eq!(app.recovery_settings().unwrap(), page);
         {
@@ -285,7 +312,11 @@ fn settings_bodies_and_sheet_lifetime() {
                 .collect();
             assert_eq!(
                 asked,
-                [("GET", SETTINGS), ("GET", "/api/emergency-access/trusted")]
+                [
+                    ("GET", SETTINGS),
+                    ("GET", "/api/keykeeper/way-back"),
+                    ("GET", "/api/emergency-access/trusted")
+                ]
             );
         }
         assert_eq!(app.recovery_set_waits(password, 0, -1).unwrap(), settings());
@@ -337,21 +368,14 @@ fn settings_bodies_and_sheet_lifetime() {
     });
 }
 
-/// Strict's switch says the two ways in it leaves only where they apply:
-/// an organization that has the account enrolled in its account recovery,
-/// and a legacy contact who can take the account over (named for Takeover,
-/// and confirmed, waiting, or approved), as the web vault decides both.
+/// Strict's switch says a legacy contact can still take the account over
+/// only where one can: named for Takeover, and confirmed, waiting, or
+/// approved, as the web vault decides it.
 #[test]
-fn strict_lines_from_the_sync_and_the_legacy_contacts() {
+fn a_legacy_contact_who_can_take_over_is_said() {
     sample(|app, _, state| {
-        let lines = |app: &mut App| {
-            let page = app.recovery_settings().unwrap();
-            (
-                page["organizationRecovery"].clone(),
-                page["legacyTakeover"].clone(),
-            )
-        };
-        assert_eq!(lines(app), (json!(false), json!(false)));
+        let line = |app: &mut App| app.recovery_settings().unwrap()["legacyTakeover"].clone();
+        assert_eq!(line(app), json!(false));
         for (contacts, can) in [
             (json!([{"type":1,"status":2}]), true),
             (json!([{"type":1,"status":3}]), true),
@@ -361,16 +385,92 @@ fn strict_lines_from_the_sync_and_the_legacy_contacts() {
             (json!({"no":"list"}), false),
         ] {
             state.lock().unwrap().trusted = Some(json!({"data":contacts}));
-            assert_eq!(lines(app).1, json!(can), "{contacts}");
+            assert_eq!(line(app), json!(can), "{contacts}");
         }
         // A server without the route: the page, without the line.
         state.lock().unwrap().trusted = None;
-        assert_eq!(lines(app), (json!(false), json!(false)));
-        // Enrolled, as the next sync says.
+        assert_eq!(line(app), json!(false));
+    });
+}
+
+/// Who in an organization could reset the master password is the server's
+/// word (`GET /api/keykeeper/way-back`), never the enrollment alone: a
+/// company's only owner is enrolled, and nobody can reset hers.
+#[test]
+fn an_organizations_reset_is_promised_only_where_someone_could() {
+    sample(|app, _, state| {
         state.lock().unwrap().sync["profile"]["organizations"][0]["resetPasswordEnrolled"] =
             true.into();
         app.sync().unwrap();
-        assert_eq!(lines(app), (json!(true), json!(false)));
+        let mut says = |answer: Option<(u16, Value)>| {
+            state.lock().unwrap().way_back = answer;
+            let page = app.recovery_settings().unwrap();
+            json!([
+                page["organizationRecovery"],
+                page["waitingFor"],
+                page["onlyOwnerOf"]
+            ])
+        };
+        let said = |ways: Value, waiting: Value, alone: Value| {
+            json!({ "known": true, "ways": ways, "strict": false, "waitingFor": waiting,
+                "onlyOwnerOf": alone, "none": false, "remind": false })
+        };
+        let alone = json!([{ "id": "o1", "name": "Harbor Dental" }]);
+        let nothing = json!([false, null, []]);
+
+        // The only owner of a company.
+        assert_eq!(
+            says(Some((200, said(json!([]), Value::Null, alone.clone())))),
+            json!([false, null, ["Harbor Dental"]])
+        );
+        // Someone there could.
+        assert_eq!(
+            says(Some((
+                200,
+                said(json!(["code", "organization"]), Value::Null, json!([]))
+            ))),
+            json!([true, null, []])
+        );
+        // Another way in is no organization's.
+        assert_eq!(
+            says(Some((
+                200,
+                said(json!(["code", "legacyContact"]), Value::Null, json!([]))
+            ))),
+            nothing
+        );
+        // Someone there could, once they're let in.
+        assert_eq!(
+            says(Some((
+                200,
+                said(json!([]), json!("Harbor Dental"), json!([]))
+            ))),
+            json!([false, "Harbor Dental", []])
+        );
+        // One company covers them, and another is only theirs.
+        assert_eq!(
+            says(Some((
+                200,
+                said(json!(["organization"]), Value::Null, alone)
+            ))),
+            json!([true, null, ["Harbor Dental"]])
+        );
+
+        // A server that hasn't the address, can't be reached, is in trouble,
+        // answers something else, or doesn't say who's asking: no promise,
+        // and still the page.
+        let mut unknown = said(json!(["organization"]), json!("Harbor Dental"), json!([]));
+        unknown["known"] = false.into();
+        for answer in [
+            None,
+            Some((0, Value::Null)),
+            Some((503, json!({}))),
+            Some((200, json!("a page"))),
+            Some((200, json!({ "ways": ["organization"] }))),
+            Some((200, unknown)),
+        ] {
+            assert_eq!(says(answer.clone()), nothing, "{answer:?}");
+        }
     });
 }
 
@@ -505,7 +605,7 @@ fn locked_flags_notices_waiting_and_history() {
         let mut app = open();
         assert_eq!(
             app.recovery_flags().unwrap(),
-            json!({"mustChangePassword":true,"recoveryCode":true,"strict":false,"emailStopped":true,"masterPassword":false})
+            json!({"mustChangePassword":true,"recoveryCode":true,"strict":false,"emailStopped":true,"masterPassword":false,"policyLine":null})
         );
         assert_eq!(
             app.recovered_notice()["notice"],
@@ -564,7 +664,7 @@ fn checkup_has_its_own_challenge() {
     });
 }
 
-const NEW: &str = "Seven mallards fly west past 25 yellow boats!";
+pub(super) const NEW: &str = "Seven mallards fly west past 25 yellow boats!";
 #[test]
 fn changing_a_password_rewraps_the_same_key_and_remembers_the_device() {
     sample(|app, password, state| {

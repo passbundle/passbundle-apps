@@ -4118,6 +4118,145 @@ fn an_organizations_item_takes_files_from_those_who_may_edit_it() {
     assert_eq!(left[0].id, second.id);
 }
 
+/// Access that goes (src/app/access.rs; DESIGN.md in the meta repo, "When
+/// access goes"), with a real server's answers: every session ended, which
+/// takes what the organization shared off the device until the next sign-in,
+/// and leaves the person's own items; then the person removed from the
+/// organization, which takes its items at the next sync, and is said once.
+/// And the organization's master password policy, enforced at sign-in, said
+/// as the sync has it.
+#[test]
+fn what_an_organization_shared_leaves_the_device_with_the_session_or_the_access() {
+    let Some(server) = server() else { return };
+    let url = std::env::var("PB_TEST_SERVER").unwrap();
+    let (owner, member) = (new_email("owner"), new_email("leaver"));
+    sign_up(&server, &owner);
+    sign_up(&server, &member);
+    let mut session = sign_in(&server, &owner);
+    let (org_id, org_key) = new_organization(&server, &mut session, &owner);
+    let vault = open(&server, &mut session);
+    let it = vault.collections.keys().next().unwrap().clone();
+    join(
+        &server,
+        &mut session,
+        &org_id,
+        &org_key,
+        &member,
+        json!([{ "id": it, "readOnly": false, "hidePasswords": false, "manage": false }]),
+    );
+    let draft = ItemDraft {
+        name: "Office Wi-Fi".into(),
+        organization_id: Some(org_id.clone()),
+        ..ItemDraft::default()
+    };
+    let shared = server
+        .save_item(
+            &mut session,
+            None,
+            vault.encrypt_item(&draft, None).unwrap(),
+            std::slice::from_ref(&it),
+        )
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut app = signed_in_app(&url, &member);
+    let own = item_for_files(&mut app, "Library");
+    let has = |app: &App| {
+        let vault = app.vault().unwrap();
+        (vault.item(&own).is_some(), vault.item(&shared).is_some())
+    };
+    assert_eq!(has(&app), (true, true));
+
+    // Every session ended, from another device.
+    server
+        .raw(
+            &mut sign_in(&server, &member),
+            "POST",
+            "/api/accounts/security-stamp",
+            Some(json!({ "masterPasswordHash": master_hash(&member) })),
+        )
+        .unwrap();
+    assert_eq!(app.sync(), Err(Error::SignedOut));
+    assert_eq!(has(&app), (true, false));
+    assert!(app.shared_gone());
+    // Opened again without the server, it's still so.
+    app.lock();
+    app.unlock(PASSWORD).unwrap();
+    assert_eq!(has(&app), (true, false));
+    // Signing in again brings it back, and says nothing was taken away.
+    app.lock();
+    assert_eq!(app.sign_in(&url, &member, PASSWORD).unwrap(), Step::Done);
+    assert_eq!(has(&app), (true, true));
+    assert_eq!(app.access_lost(), (vec![], None));
+
+    // The organization asks more of a master password: the next unlock says.
+    server
+        .raw(
+            &mut session,
+            "PUT",
+            &format!("/api/organizations/{org_id}/policies/1"),
+            Some(json!({ "policy": {
+                "enabled": true,
+                "data": { "minLength": 60, "enforceOnLogin": true },
+            } })),
+        )
+        .unwrap();
+    app.lock();
+    app.unlock(PASSWORD).unwrap();
+    app.sync().unwrap();
+    let line = app.recovery_flags().unwrap()["policyLine"].clone();
+    let line = line.as_str().unwrap();
+    assert!(
+        line.contains("Contoso") && line.contains("60 characters"),
+        "{line}"
+    );
+
+    // Removed from the organization.
+    let members = server
+        .raw(
+            &mut session,
+            "GET",
+            &format!("/api/organizations/{org_id}/users"),
+            None,
+        )
+        .unwrap();
+    let left = members["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["email"] == member.as_str())
+        .unwrap();
+    server
+        .raw(
+            &mut session,
+            "DELETE",
+            &format!(
+                "/api/organizations/{org_id}/users/{}",
+                left["id"].as_str().unwrap()
+            ),
+            None,
+        )
+        .unwrap();
+    app.sync().unwrap();
+    assert_eq!(has(&app), (true, false));
+    assert_eq!(
+        app.recovery_flags().unwrap()["policyLine"],
+        json!(null),
+        "its policy went with it"
+    );
+    let (lines, two_step) = app.access_lost();
+    assert_eq!(
+        lines,
+        ["You no longer have access to Contoso, so its items are gone from this device."]
+    );
+    // They have no two-step login, which may be why.
+    assert!(two_step.unwrap().contains("If Contoso requires it now"));
+    app.access_lost_said().unwrap();
+    app.sync().unwrap();
+    assert_eq!(app.access_lost(), (vec![], None));
+}
+
 /// A server with 64 KB of room for an account's files
 /// (PB_TEST_SERVER_LITTLE_ROOM: USER_ATTACHMENT_LIMIT=64 with
 /// tools/test-server.sh) refuses what doesn't fit, and the app says so in

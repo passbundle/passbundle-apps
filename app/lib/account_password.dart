@@ -76,15 +76,18 @@ class AccountPasswordChanged extends Notification {
 /// Settings' "Change master password" for the account [account], whose
 /// email is [email] (the rules keep it out of a new one): a dialog that
 /// asks for the current master password and a new one, and once the server
-/// has it, says so with [AccountPasswordChanged].
+/// has it, says so with [AccountPasswordChanged]. [why] is said first, where
+/// an organization's rules ask for the change (must_change_password.dart).
 Future<void> changeAccountPassword(
   BuildContext context, {
   required String account,
   required String email,
+  String? why,
 }) => showDialog<void>(
   context: context,
   barrierDismissible: false,
-  builder: (_) => AccountPasswordDialog(account: account, email: email),
+  builder: (_) =>
+      AccountPasswordDialog(account: account, email: email, why: why),
 );
 
 /// The dialog [changeAccountPassword] shows.
@@ -93,9 +96,13 @@ class AccountPasswordDialog extends StatefulWidget {
     super.key,
     required this.account,
     required this.email,
+    this.why,
   });
 
   final String account, email;
+
+  /// Why it's asked for, over the fields.
+  final String? why;
 
   @override
   State<AccountPasswordDialog> createState() => _AccountPasswordDialogState();
@@ -295,6 +302,10 @@ class _AccountPasswordDialogState extends State<AccountPasswordDialog> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              if (widget.why case final why?) ...[
+                Text(why, key: const ValueKey('account-password-why')),
+                const SizedBox(height: 16),
+              ],
               SecretCopy(
                 child: TextField(
                   key: const ValueKey('account-current-password'),

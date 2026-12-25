@@ -166,6 +166,7 @@ fn recovery_requests() -> Vec<passbundle_core::server::RecoveryRequest<'static>>
             signature: "signature",
         },
         Settings,
+        WayBack,
         TrustedContacts,
         Waits {
             hash: "hash",
@@ -239,6 +240,7 @@ fn call_everything(server: &Server, session: &mut Session, password: &str) {
     let _ = server.settings(session);
     let _ = server.save_settings(session, "2.a|b|c");
     let _ = server.own_health_seen_by(session);
+    let _ = server.two_step_needed(session);
     let counts = OwnCounts {
         logins: 1,
         weak: 0,
@@ -641,6 +643,10 @@ fn no_request_an_account_makes_follows_a_redirect() {
     redirected(
         "health seen",
         server.own_health_seen_by(&mut session).map(|_| ()),
+    );
+    redirected(
+        "two-step login needed",
+        server.two_step_needed(&mut session).map(|_| ()),
     );
     let counts = OwnCounts {
         logins: 1,

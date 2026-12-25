@@ -82,7 +82,7 @@ impl App {
         let server = Server::new(server_url, crate::server::Device::this_one(identifier))?;
         let prelogin = server.prelogin(email)?;
         self.lock();
-        let entering = crate::pwned_passwords::Hash::of(password);
+        let entering = super::Entering::of(password, email);
         let signed_in = server.sign_in_past_lost_second_step(&prelogin, email, password, fields)?;
         let signed_in = match signed_in {
             LostSignIn::Stage(body) => {
@@ -131,7 +131,7 @@ impl App {
         settings: Settings,
         session: Box<Session>,
         unchecked: bool,
-        entering: crate::pwned_passwords::Hash,
+        entering: super::Entering,
         two_step_off: bool,
     ) -> Result<Step> {
         self.lock();

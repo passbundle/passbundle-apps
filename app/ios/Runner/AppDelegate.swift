@@ -74,6 +74,9 @@ import UserNotifications
           return
         }
         result(Platform.copy(account: arguments?["account"] as? String ?? "", id: id, what: what))
+      case "forgetCopied":
+        Platform.forgetCopied()
+        result(nil)
       case "sheetDate":
         result(DateFormatter.localizedString(from: Date(), dateStyle: .medium, timeStyle: .none))
       case "openAuthenticator":
@@ -580,7 +583,18 @@ enum Platform {
       options[.expirationDate] = Date().addingTimeInterval(30)
     }
     UIPasteboard.general.setItems([[UTType.utf8PlainText.identifier: value]], options: options)
+    copied = what == "username" ? nil : UIPasteboard.general.changeCount
     return true
+  }
+
+  /// The pasteboard's count after the secret copied last.
+  private static var copied: Int?
+
+  /// Clears that secret now, if nothing was copied since: what it was copied
+  /// from is gone. Reading the count asks for nothing on iOS.
+  static func forgetCopied() {
+    if copied == UIPasteboard.general.changeCount { UIPasteboard.general.items = [] }
+    copied = nil
   }
 }
 

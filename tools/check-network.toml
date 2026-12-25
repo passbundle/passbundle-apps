@@ -247,11 +247,19 @@ why = "A test: reads the vectors' files."
 uses = ["NSDictionary(contentsOf:)"]
 why = "A test: reads an app's Info.plist."
 
+["app/test/access_lost_test.dart"]
+uses = ["HttpServer"]
+why = "Tests: a stand-in for the server, on this computer."
+
 ["app/test/archive_test.dart"]
 uses = ["HttpServer"]
 why = "Tests: a stand-in for the server, on this computer."
 
 ["app/test/attachments_test.dart"]
+uses = ["HttpServer"]
+why = "Tests: a stand-in for the server, on this computer."
+
+["app/test/autolock_test.dart"]
 uses = ["HttpServer"]
 why = "Tests: a stand-in for the server, on this computer."
 

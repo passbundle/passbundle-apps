@@ -284,18 +284,28 @@ Future<Finder> menuEntry(WidgetTester tester, String label) async {
   return entry;
 }
 
-/// Pumps until something shows up, giving slow core calls real time.
+/// How often the app asks the core whether it locked (main.dart, `watch`).
+/// While a slow call has the core it isn't told, and asks again the next
+/// time, so a test that locks the core waits for the lock screen with this
+/// as [pumpUntil]'s step: without one, the test's clock stands still and no
+/// next time comes.
+const askedIfLocked = Duration(seconds: 2);
+
+/// Pumps until something shows up, giving slow core calls real time. [step]
+/// moves the test's own clock on each time as well, for what only shows once
+/// a timer of the app's has run ([askedIfLocked]).
 Future<void> pumpUntil(
   WidgetTester tester,
   Finder finder, {
   Duration timeout = const Duration(seconds: 20),
+  Duration step = Duration.zero,
 }) async {
   final end = DateTime.now().add(timeout);
   while (DateTime.now().isBefore(end)) {
     await tester.runAsync(
       () => Future<void>.delayed(const Duration(milliseconds: 50)),
     );
-    await tester.pump();
+    await tester.pump(step);
     if (finder.evaluate().isNotEmpty) return;
   }
   throw TestFailure('Never showed up: $finder');
@@ -386,6 +396,9 @@ class PhoneStandIn {
         case 'copy':
           copied.add(Map<String, dynamic>.from(call.arguments as Map));
           return true;
+        case 'forgetCopied':
+          forgotCopied++;
+          return null;
         // The phone's picker: each pick answers what [picks] has next
         // (null: the person chose none).
         case 'pickFile':
@@ -476,6 +489,9 @@ class PhoneStandIn {
 
   /// What was copied, as the phone's code was asked: `{account, id, what}`.
   final copied = <Map<String, dynamic>>[];
+
+  /// How many times a copied secret was told to leave the clipboard.
+  int forgotCopied = 0;
 
   /// What the phone's picker answers, in turn, and what it was asked with
   /// (`{limit, send}`); how many times its copies were deleted.
