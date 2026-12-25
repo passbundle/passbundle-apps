@@ -2808,6 +2808,33 @@ mod tests {
         );
     }
 
+    /// Someone whose organization recovered their account, in an app that
+    /// doesn't ask for a new master password (passbundle-server,
+    /// keykeeper_given_password::check_sign_in): the server's own sentence,
+    /// with where to go, never a wrong password or code.
+    #[test]
+    fn a_master_password_they_were_given_sends_them_to_the_web_vault() {
+        let json = "Content-Type: application/json\r\n";
+        let said = "Your organization gave you a new master password, so choose your own first. Open https://vault.example.test in a browser, sign in with the one you were given, and choose your own there. Then sign in here with your own.";
+        let given = serde_json::json!({
+            "error": "invalid_grant",
+            "error_description": said,
+            "KeykeeperChoosePassword": true,
+            "ErrorModel": { "Message": said, "Object": "error" },
+        })
+        .to_string();
+        let (url, _) = answering(vec![answer("400 Bad Request", json, given.as_bytes())]);
+        let server = Server::new(&url, Device::this_one("")).unwrap();
+        let refused = server
+            .sign_in_with(&test_prelogin(), "ana@acme.test", "correct horse battery")
+            .err();
+        assert_eq!(refused, Some(Error::Server(said.into())));
+        assert_eq!(
+            refused.unwrap().to_string(),
+            format!("Your server said: {said}")
+        );
+    }
+
     #[test]
     fn a_single_sign_ons_answer_is_held_to_the_kdf_bounds() {
         let json = "Content-Type: application/json\r\n";
