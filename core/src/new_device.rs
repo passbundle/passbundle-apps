@@ -218,7 +218,7 @@ pub(crate) fn refusal(message: &str) -> Option<Error> {
     } else if message.starts_with("Ask for a code by email first") {
         "Ask for a code by email first."
     } else if message.contains("Sign in on a device you've used before") {
-        "Your organization requires two-step login for your role, so a new device needs approval from a device where you're already signed in, and none can approve it. Sign in on a device you've used before, and set up two-step login there."
+        "Your organization requires two-step login, so a new device needs approval from a device where you're already signed in, and none can approve it. Sign in on a device you've used before, and set up two-step login there."
     } else {
         return None;
     };
@@ -506,7 +506,14 @@ mod tests {
                 "That code didn't work. Check the email and try again."
             ))
         );
-        assert!(refusal("Your organization requires two-step login for your role, so this new device needs approval from a device where you're signed in, and none is. Sign in on a device you've used before.").is_some());
+        // Today's words, and an older server's.
+        for rule in ["", " for your role"] {
+            let refused = refusal(&format!("Your organization requires two-step login{rule}, so this new device needs approval from a device where you're signed in, and none is. Sign in on a device you've used before."));
+            assert_eq!(
+                refused.unwrap().to_string(),
+                "Your organization requires two-step login, so a new device needs approval from a device where you're already signed in, and none can approve it. Sign in on a device you've used before, and set up two-step login there."
+            );
+        }
         assert_eq!(
             refusal("Username or password is incorrect. Try again"),
             None

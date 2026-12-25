@@ -1577,7 +1577,7 @@ fn a_finish_refused_says_whether_the_new_sheet_was_saved() {
         opened(&state, &mut accounts, words);
         accounts.recovery_new_password(NEW).unwrap();
         accounts.recovery_new_sheet().unwrap();
-        let rule = "Acme Dental requires two-step login for your role. Set it up in the web vault at https://vault.example.test, then sign in again.";
+        let rule = "Acme Dental requires two-step login. Set it up in the web vault at https://vault.example.test, then sign in again.";
         state.lock().unwrap().finish_answer = Some((
             400,
             json!({"error": "invalid_grant", "error_description": rule, "KeykeeperTwoStepSetup": "setup",

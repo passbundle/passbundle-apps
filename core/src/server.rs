@@ -2308,7 +2308,7 @@ impl Server {
             if let Some(held) = new_device::held(&body) {
                 return Ok(Token::NewDevice(held));
             }
-            // The password (and any email code) checked out, but the role
+            // The password (and any email code) checked out, but a rule
             // requires two-step login, which isn't set up: a setup session
             // for the web vault, not a sign-in. Before the code check below,
             // which would call it a wrong code.
@@ -3989,9 +3989,9 @@ mod tests {
         png
     }
 
-    /// What the server says when a role requires two-step login that isn't
+    /// What the server says when a rule requires two-step login that isn't
     /// set up: a setup session, not a sign-in.
-    const SET_UP_FIRST: &[u8] = br#"{"error":"invalid_grant","error_description":"Acme Dental requires two-step login for your role.","KeykeeperTwoStepSetup":"AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_abcde","KeykeeperTwoStepRequiredBy":["Acme Dental"],"ErrorModel":{"Message":"Acme Dental requires two-step login for your role.","Object":"error"}}"#;
+    const SET_UP_FIRST: &[u8] = br#"{"error":"invalid_grant","error_description":"Acme Dental requires two-step login.","KeykeeperTwoStepSetup":"AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_abcde","KeykeeperTwoStepRequiredBy":["Acme Dental"],"ErrorModel":{"Message":"Acme Dental requires two-step login.","Object":"error"}}"#;
 
     fn test_prelogin() -> crate::kdf::Prelogin {
         crate::kdf::Prelogin {
@@ -4152,12 +4152,16 @@ mod tests {
         };
         assert_eq!(
             message(&["Acme Dental"]),
-            "Acme Dental requires two-step login for your role. Set it up in the web vault at https://vault.example.test (an authenticator app, a security key or passkey, or Duo), then sign in here again."
+            "Acme Dental requires two-step login. Set it up in the web vault at https://vault.example.test (an authenticator app, a security key or passkey, or Duo), then sign in here again."
         );
-        assert!(message(&["Acme Dental", "Contoso IT"])
-            .starts_with("Acme Dental and Contoso IT require two-step login for your role."));
+        assert!(message(&["Acme Dental", "Contoso IT"]).starts_with(
+            "Acme Dental and Contoso IT require two-step login. Set it up in the web vault"
+        ));
+        assert!(message(&["Acme Dental", "Contoso IT", "Fabrikam"]).starts_with(
+            "Acme Dental, Contoso IT, and Fabrikam require two-step login. Set it up in the web vault"
+        ));
         assert!(message(&[])
-            .starts_with("Your role requires two-step login. Set it up in the web vault"));
+            .starts_with("Your organization requires two-step login. Set it up in the web vault"));
         // Other refusals keep the server's words.
         assert_eq!(
             setup_two_step_first(&json!({ "message": "Username or password is incorrect." })),

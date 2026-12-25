@@ -164,8 +164,8 @@ pub enum Error {
     /// `reserve`). Said before the password or PIN is used, so it's never a
     /// wrong one, and nothing is counted, removed, or sent.
     NoMemory,
-    /// The password (and any email code) checked out, but the person's role
-    /// requires two-step login (an authenticator app, a security key or
+    /// The password (and any email code) checked out, but a rule requires
+    /// two-step login of them (an authenticator app, a security key or
     /// passkey, or Duo) and they haven't set it up: the server gave a setup
     /// session the web vault uses, not a sign-in. Who requires it, and the
     /// web vault's address. See DESIGN.md, "Two-step login for admins".
@@ -446,10 +446,10 @@ impl fmt::Display for Error {
             Error::NoMemory => write!(f, "This device doesn't have enough free memory right now. Close other apps, then try again."),
             Error::SetUpTwoStepFirst { required_by, web_vault } => {
                 match required_by.as_slice() {
-                    [] => write!(f, "Your role requires two-step login.")?,
-                    [one] => write!(f, "{one} requires two-step login for your role.")?,
-                    [a, b] => write!(f, "{a} and {b} require two-step login for your role.")?,
-                    [rest @ .., last] => write!(f, "{}, and {last} require two-step login for your role.", rest.join(", "))?,
+                    [] => write!(f, "Your organization requires two-step login.")?,
+                    [one] => write!(f, "{one} requires two-step login.")?,
+                    [a, b] => write!(f, "{a} and {b} require two-step login.")?,
+                    [rest @ .., last] => write!(f, "{}, and {last} require two-step login.", rest.join(", "))?,
                 }
                 write!(
                     f,
