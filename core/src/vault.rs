@@ -82,6 +82,10 @@ pub struct OrganizationData {
     /// `useEvents`; activity.rs). An organization that doesn't say doesn't.
     #[serde(default)]
     pub use_events: bool,
+    /// Their MSP brought them in: the rules that leave owners and admins out
+    /// leave them out too (import.rs, `role_for_rules`).
+    #[serde(default)]
+    pub keykeeper_from_msp: Option<bool>,
 }
 
 impl OrganizationData {
@@ -1332,7 +1336,7 @@ impl Vault {
     /// prelogin gave (checked first), then the user key, the private key,
     /// organization keys, folders, collections, and items.
     pub fn unlock(sync: &Sync, prelogin: &Prelogin, password: &str) -> Result<Vault> {
-        Vault::open(sync, user_key_from_password(sync, prelogin, password)?)
+        Vault::open(sync, user_key_from_password(sync, prelogin, password)?.0)
     }
 
     /// Whether `password` is this account's master password, checked the
@@ -1346,7 +1350,7 @@ impl Vault {
         password: &str,
     ) -> Result<bool> {
         match user_key_from_password(sync, prelogin, password) {
-            Ok(user) => Ok(user == self.keys.user),
+            Ok((user, _)) => Ok(user == self.keys.user),
             Err(Error::WrongPassword) => Ok(false),
             Err(e) => Err(e),
         }
@@ -1499,7 +1503,10 @@ impl Vault {
             .map(|o| crate::import::Membership {
                 organization: &o.id,
                 name: &o.name,
-                role: o.role.and_then(|r| u64::try_from(r).ok()),
+                role: crate::import::bound_as(
+                    o.role.and_then(|r| u64::try_from(r).ok()),
+                    o.keykeeper_from_msp == Some(true),
+                ),
             })
             .chain(
                 sync.profile
@@ -2260,11 +2267,11 @@ impl Vault {
 /// The user key the master password opens: the master key from the KDF
 /// the prelogin gave (checked first), stretched, opening the profile's
 /// protected user key. A wrong password is `WrongPassword`.
-fn user_key_from_password(
+pub(crate) fn user_key_from_password(
     sync: &Sync,
     prelogin: &Prelogin,
     password: &str,
-) -> Result<SymmetricKey> {
+) -> Result<(SymmetricKey, MasterKey)> {
     let kdf = Kdf::from_prelogin(prelogin)?;
     let master_key = MasterKey::derive(password, &sync.profile.email, &kdf)?;
     let protected = EncString::parse(
@@ -2274,8 +2281,9 @@ fn user_key_from_password(
             .ok_or(Error::Malformed("a profile with no key".into()))?,
     )?;
     match protected.decrypt_key(&master_key.stretch()) {
+        Ok(user) => Ok((user, master_key)),
         Err(Error::Refused(_)) => Err(Error::WrongPassword),
-        other => other,
+        Err(e) => Err(e),
     }
 }
 

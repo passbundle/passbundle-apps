@@ -47,6 +47,11 @@ pub enum Secret {
     /// This device's token for the account (`TwoFactorToken`), sent back
     /// at each sign-in with the master password.
     DeviceToken,
+    /// A request to get back into the account that this device started
+    /// (getting_back.rs): its id and this device's token for it, and what
+    /// its release gave, kept here only where the device can't seal it
+    /// (Linux's Secret Service). Never in the Mac's keychain (`kept_here`).
+    RecoveryRequest,
 }
 
 /// Each account's refresh token is its own entry, named by the account's
@@ -397,6 +402,7 @@ fn service(secret: Secret) -> &'static str {
     match secret {
         Secret::RefreshToken => "PassBundle",
         Secret::DeviceToken => "PassBundle device token",
+        Secret::RecoveryRequest => "PassBundle recovery request",
     }
 }
 
@@ -436,6 +442,7 @@ impl OsSecretStore {
         self.dir.join(match secret {
             Secret::RefreshToken => format!("{name}.sealed"),
             Secret::DeviceToken => format!("{name}.device.sealed"),
+            Secret::RecoveryRequest => format!("{name}.recovery.sealed"),
         })
     }
 }
@@ -490,11 +497,15 @@ impl OsSecretStore {
 /// the Mac keeps refresh tokens sealed in each account's folder instead
 /// (`seal_refresh_token`), and never touches the keychain for one. The
 /// device token is read and written only when signing in with the master
-/// password. It's the core's rule for the Mac, not the app's: whatever is
-/// built on the core there (today, the app alone) is signed the same way.
+/// password. A recovery request (getting_back.rs) never goes in the Mac's
+/// keychain either: the core sweeps what it keeps at every start, and the
+/// Mac seals it with the Secure Enclave where it has one, and keeps it in
+/// memory where it doesn't. It's the core's rule for the Mac, not the app's:
+/// whatever is built on the core there (today, the app alone) is signed the
+/// same way.
 #[cfg(not(target_os = "android"))]
 fn kept_here(secret: Secret) -> bool {
-    !(cfg!(target_os = "macos") && secret == Secret::RefreshToken)
+    !(cfg!(target_os = "macos") && matches!(secret, Secret::RefreshToken | Secret::RecoveryRequest))
 }
 
 #[cfg(not(target_os = "android"))]
@@ -757,6 +768,22 @@ mod tests {
             assert!(!os.keeps_refresh_tokens());
             assert!(!kept_here(Secret::RefreshToken));
             assert!(kept_here(Secret::DeviceToken));
+            // Nor a recovery request: neither kept, read, nor forgotten
+            // there, so the keychain never asks for the Mac's password.
+            assert!(!kept_here(Secret::RecoveryRequest));
+            assert!(!os.keep_secret(
+                Secret::RecoveryRequest,
+                "https://vault.example.test",
+                "ana@example.test",
+                "{}"
+            ));
+            assert!(os
+                .get_secret(
+                    Secret::RecoveryRequest,
+                    "https://vault.example.test",
+                    "ana@example.test"
+                )
+                .is_none());
         }
     }
 

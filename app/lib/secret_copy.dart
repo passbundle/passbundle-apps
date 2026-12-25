@@ -152,3 +152,24 @@ Future<void> copySelected(
       ),
     );
 }
+
+/// Buttons for secrets that are shown once during account setup.
+class CopySecretButton extends StatelessWidget {
+  const CopySecretButton(this.value, {super.key});
+  final String value;
+
+  @override
+  Widget build(BuildContext context) => TextButton.icon(
+    icon: const Icon(Icons.copy_outlined),
+    label: const Text('Copy'),
+    onPressed: () async {
+      final answer = await Core().copyTyped(value);
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context)
+        ..removeCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(answer.ok
+            ? 'Copied. It clears in 30 seconds.'
+            : answer.error ?? "Couldn't copy.")));
+    },
+  );
+}

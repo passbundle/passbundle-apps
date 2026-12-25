@@ -7,7 +7,8 @@
 //! chose it.
 //!
 //! With it, upstream's "Remove Unlock with PIN" policy, type 14, which has no
-//! data: an organization that turns it on doesn't want quicker ways than the
+//! data and binds everyone in the organization, its owners too, as in the web
+//! vault and the extension: an organization that turns it on doesn't want quicker ways than the
 //! master password pushed on its members. So the apps' own PIN is refused
 //! and removed (app/pin.rs; DESIGN.md in the meta repo, "Unlock with a
 //! PIN"), and the phone apps don't offer unlocking with biometrics on their
@@ -54,7 +55,8 @@ impl LockPolicy {
         let Ok(sync) = serde_json::from_str::<Value>(text) else {
             return policy;
         };
-        // The organizations this person owns, whose policy doesn't bind them.
+        // The organizations this person owns, whose vault lock policy
+        // doesn't bind them.
         let memberships = sync
             .pointer("/profile/organizations")
             .and_then(Value::as_array);
@@ -68,16 +70,14 @@ impl LockPolicy {
         for p in policies.into_iter().flatten() {
             let org = p.get("organizationId").and_then(Value::as_str);
             let kind = p.get("type").and_then(Value::as_i64);
-            if p.get("enabled").and_then(Value::as_bool) != Some(true)
-                || org.is_some_and(|org| owned.contains(org))
-            {
+            if p.get("enabled").and_then(Value::as_bool) != Some(true) {
                 continue;
             }
             if kind == Some(REMOVE_UNLOCK_WITH_PIN) {
                 policy.remove_unlock_with_pin = true;
                 continue;
             }
-            if kind != Some(VAULT_LOCK) {
+            if kind != Some(VAULT_LOCK) || org.is_some_and(|org| owned.contains(org)) {
                 continue;
             }
             let Some(data) = p.get("data").filter(|d| d.is_object()) else {
@@ -237,7 +237,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_remove_unlock_with_pin_for_everyone_but_owners() {
+    fn reads_remove_unlock_with_pin_for_everyone_the_owners_too() {
         let pin = |org: &str, enabled: bool| json!({ "id": format!("pin-{org}"), "organizationId": org, "type": 14, "enabled": enabled, "data": null, "object": "policy" });
         let read = |policies: Value| LockPolicy::from_sync(&sync(policies));
         assert_eq!(
@@ -248,9 +248,9 @@ mod tests {
             }
         );
         assert!(read(json!([pin("admin", true)])).remove_unlock_with_pin);
-        // Off, or the person's own organization: nothing.
+        assert!(read(json!([pin("owned", true)])).remove_unlock_with_pin);
+        // Off: nothing.
         assert_eq!(read(json!([pin("member", false)])), LockPolicy::default());
-        assert_eq!(read(json!([pin("owned", true)])), LockPolicy::default());
         // Beside a vault lock policy, both are read.
         let both = read(json!([
             pin("member", true),

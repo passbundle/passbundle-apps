@@ -20,6 +20,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'access_lost.dart';
 import 'core.dart';
 import 'generator.dart';
 import 'glyphs.dart';
@@ -35,10 +36,15 @@ import 'widgets.dart';
 /// same and shows on this device (core/src/app.rs, `save`): the editor
 /// closes, so it's never saved twice.
 class EditorSaved {
-  const EditorSaved(this.id, {this.synced = true});
+  const EditorSaved(this.id, {this.synced = true}) : gone = false;
+
+  /// Nothing was saved: the item left this device while it was open here
+  /// (access_lost.dart).
+  const EditorSaved.gone(this.id) : synced = false, gone = true;
 
   final String id;
   final bool synced;
+  final bool gone;
 }
 
 /// Opens the editor; resolves to what was saved, or null if canceled. A
@@ -54,13 +60,18 @@ Future<EditorSaved?> openEditor(
   String? place,
   required bool asDialog,
 }) {
-  final editor = ItemEditor(
+  final editor = ShowsItem<EditorSaved>(
     core: core,
-    places: places,
     id: id,
-    prefill: prefill,
-    choice: choice,
-    place: place,
+    gone: () => EditorSaved.gone(id ?? ''),
+    child: ItemEditor(
+      core: core,
+      places: places,
+      id: id,
+      prefill: prefill,
+      choice: choice,
+      place: place,
+    ),
   );
   if (asDialog) {
     return showDialog<EditorSaved>(

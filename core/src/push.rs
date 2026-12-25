@@ -4,11 +4,14 @@
 //! its keys: the server's push settings (whether it pushes, its VAPID key,
 //! and whether this device's endpoint is there); registering and removing
 //! this device's endpoint; and, when a message says a sign-in is waiting,
-//! how many sign-ins wait for the account's answer, in numbers only.
+//! how many sign-ins wait for the account's answer, and how many requests
+//! to get back into it ("Notices and Cancel": the phone's check counts
+//! these too), in numbers only.
 //!
 //! Locked, the session token comes from the refresh token the OS's secret
 //! store keeps beside the vault (`App::push_call`). Nothing here is kept,
-//! and no request's key, phrase, device, or address leaves this module.
+//! and no request's key, phrase, kind, device, or address leaves this
+//! module.
 
 use std::time::SystemTime;
 
@@ -24,19 +27,25 @@ pub struct PushCall {
     server: Server,
     access_token: Zeroizing<String>,
     email: String,
+    /// The requests to get back into the account answered "It's me" on
+    /// this device, which the count leaves out, as the prompt does.
+    its_me: Vec<String>,
 }
 
 /// How many sign-ins wait for the account's answer: "Sign in with a device"
-/// requests, and new-device checks. Never which.
+/// requests, and new-device checks; and how many requests to get back into
+/// it wait that this device didn't start and wasn't told "It's me" of.
+/// Never which.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Waiting {
     pub requests: usize,
     pub checks: usize,
+    pub recoveries: usize,
 }
 
 impl Waiting {
     pub fn any(&self) -> bool {
-        self.requests + self.checks > 0
+        self.requests + self.checks + self.recoveries > 0
     }
 }
 
@@ -72,12 +81,29 @@ fn now() -> u64 {
 }
 
 impl PushCall {
+    pub(crate) fn recovery_waiting(&self) -> Result<Value> {
+        self.server
+            .recovery_as(&self.access_token, crate::server::RecoveryRequest::Waiting)
+    }
+
+    /// `recovery_waiting`, given up after `within`.
+    pub fn recovery_waiting_within(&self, within: std::time::Duration) -> Result<Value> {
+        self.server
+            .recovery_waiting_within(&self.access_token, within)
+    }
     pub(crate) fn new(server: Server, access_token: Zeroizing<String>, email: String) -> Self {
         PushCall {
             server,
             access_token,
             email,
+            its_me: Vec::new(),
         }
+    }
+
+    /// The requests answered "It's me" on this device (`App::push_call`).
+    pub(crate) fn with_its_me(mut self, its_me: Vec<String>) -> Self {
+        self.its_me = its_me;
+        self
     }
 
     /// Whether this session may approve "Sign in with a device" requests:
@@ -112,6 +138,11 @@ impl PushCall {
     /// list them while open (the same server calls and the same reading of
     /// them): only ones still waiting, not past their time, and "Sign in
     /// with a device" requests only for a session that may approve them.
+    /// And how many requests to get back into the account wait, as the
+    /// prompt over the vault would show them: not this device's own, and
+    /// not one answered "It's me" here. A server without the waiting list,
+    /// or with one that can't be read, counts none of those; offline or
+    /// signed out, nothing is counted.
     pub fn waiting(&self) -> Result<Waiting> {
         let requests = if self.approves() {
             let (body, server_now) = self.server.pending_sign_in_requests(&self.access_token)?;
@@ -130,7 +161,33 @@ impl PushCall {
         )
         .0
         .len();
-        Ok(Waiting { requests, checks })
+        let recoveries = match self.recovery_waiting() {
+            Ok(list) => self.recoveries(&list),
+            Err(e) if e.offline() || e.signed_out() => return Err(e),
+            Err(_) => 0,
+        };
+        Ok(Waiting {
+            requests,
+            checks,
+            recoveries,
+        })
+    }
+
+    /// The open requests in a waiting list (`GET
+    /// /api/keykeeper/recovery/waiting`) the prompt would show: not this
+    /// device's own, not answered "It's me" here.
+    fn recoveries(&self, list: &Value) -> usize {
+        list["data"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|r| r["thisDevice"] != true)
+            .filter(|r| {
+                r["id"]
+                    .as_str()
+                    .is_some_and(|id| !self.its_me.iter().any(|i| i == id))
+            })
+            .count()
     }
 }
 
@@ -189,10 +246,21 @@ mod tests {
         v["request"]["publicKey"].as_str().unwrap().to_owned()
     }
 
+    /// Three requests to get back into the account, as the waiting list
+    /// has them: the second this device's own.
+    fn recoveries() -> Value {
+        json!({ "data": [
+            { "id": "w1", "kind": "code", "thisDevice": false },
+            { "id": "w2", "kind": "code", "thisDevice": true },
+            { "id": "w3", "kind": "delete", "thisDevice": false },
+        ], "recent": [] })
+    }
+
     /// A stand-in server: the refresh grant answers `signed_in`'s token (or
     /// 400 when `refused`); two sign-in requests wait (one past its time),
-    /// and one new-device check; push's settings and registration.
-    fn stand_in(signed_in: &'static str, refused: bool) -> (String, Heard) {
+    /// and one new-device check; the waiting list `waiting` (None: a server
+    /// without it); push's settings and registration.
+    fn stand_in(signed_in: &'static str, refused: bool, waiting: Option<Value>) -> (String, Heard) {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let url = format!("http://{}", server.server_addr().to_ip().unwrap());
         let heard: Heard = Arc::default();
@@ -240,6 +308,9 @@ mod tests {
                               "expirationDate": iso(now + 570) },
                         ] }),
                     ),
+                    ("GET", "/api/keykeeper/recovery/waiting") if waiting.is_some() => {
+                        (200, waiting.clone().unwrap_or_default())
+                    }
                     ("GET", "/api/keykeeper/push/unified-push") => (
                         200,
                         json!({ "object": "unifiedPush", "enabled": true,
@@ -292,17 +363,19 @@ mod tests {
 
     #[test]
     fn locked_it_asks_with_the_kept_refresh_token_and_hears_only_how_many() {
-        let (url, heard) = stand_in("password", false);
+        let (url, heard) = stand_in("password", false, Some(recoveries()));
         let secrets = Arc::new(MemorySecretStore::default());
         let (mut app, dir) = locked(&url, secrets.clone());
 
         let call = app.push_call().unwrap();
-        // One waits; the other is past its 15 minutes. And one new device.
+        // One waits; the other is past its 15 minutes. And one new device,
+        // and two requests to get back in that this device didn't start.
         assert_eq!(
             call.waiting().unwrap(),
             Waiting {
                 requests: 1,
-                checks: 1
+                checks: 1,
+                recoveries: 2
             }
         );
         assert!(call.waiting().unwrap().any());
@@ -324,13 +397,14 @@ mod tests {
 
     #[test]
     fn a_session_from_an_approval_counts_only_new_devices() {
-        let (url, heard) = stand_in("authrequest", false);
+        let (url, heard) = stand_in("authrequest", false, Some(recoveries()));
         let (mut app, dir) = locked(&url, Arc::new(MemorySecretStore::default()));
         assert_eq!(
             app.push_call().unwrap().waiting().unwrap(),
             Waiting {
                 requests: 0,
-                checks: 1
+                checks: 1,
+                recoveries: 2
             }
         );
         assert!(!heard
@@ -343,7 +417,7 @@ mod tests {
 
     #[test]
     fn registers_and_removes_this_devices_endpoint() {
-        let (url, heard) = stand_in("password", false);
+        let (url, heard) = stand_in("password", false, Some(recoveries()));
         let (mut app, dir) = locked(&url, Arc::new(MemorySecretStore::default()));
         let call = app.push_call().unwrap();
         assert_eq!(
@@ -372,7 +446,7 @@ mod tests {
 
     #[test]
     fn a_refresh_token_the_server_refuses_is_a_session_thats_over() {
-        let (url, _) = stand_in("password", true);
+        let (url, _) = stand_in("password", true, Some(recoveries()));
         let (mut app, dir) = locked(&url, Arc::new(MemorySecretStore::default()));
         assert_eq!(app.push_call().err(), Some(Error::SignedOut));
         let _ = std::fs::remove_dir_all(dir);
@@ -380,7 +454,7 @@ mod tests {
 
     #[test]
     fn signed_out_or_without_a_kept_session_it_asks_nothing() {
-        let (url, heard) = stand_in("password", false);
+        let (url, heard) = stand_in("password", false, Some(recoveries()));
         let (mut app, dir) = locked(&url, Arc::new(MemorySecretStore::default()));
         app.sign_out();
         assert_eq!(app.push_call().err(), Some(Error::SignedOut));
@@ -420,6 +494,39 @@ mod tests {
             }
         );
         call.unregister().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The phone's check counts requests to get back in as the prompt over
+    /// the vault shows them: not this device's own, and not one answered
+    /// "It's me" here.
+    #[test]
+    fn a_request_answered_its_me_here_isnt_counted() {
+        let (url, _) = stand_in("password", false, Some(recoveries()));
+        let (mut app, dir) = locked(&url, Arc::new(MemorySecretStore::default()));
+        app.recovery_seen("w3", "itsMe").unwrap();
+        assert_eq!(app.push_call().unwrap().waiting().unwrap().recoveries, 1);
+        app.recovery_seen("w1", "itsMe").unwrap();
+        let waiting = app.push_call().unwrap().waiting().unwrap();
+        assert_eq!(waiting.recoveries, 0);
+        // The sign-ins still wait.
+        assert!(waiting.any());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A server without the waiting list still counts its sign-ins.
+    #[test]
+    fn a_server_without_the_waiting_list_counts_its_sign_ins() {
+        let (url, _) = stand_in("password", false, None);
+        let (mut app, dir) = locked(&url, Arc::new(MemorySecretStore::default()));
+        assert_eq!(
+            app.push_call().unwrap().waiting().unwrap(),
+            Waiting {
+                requests: 1,
+                checks: 1,
+                recoveries: 0
+            }
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 }

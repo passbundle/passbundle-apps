@@ -10,7 +10,7 @@
 #[cfg(not(phone))]
 use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(not(phone))]
-use std::sync::Mutex;
+use std::sync::{mpsc, Mutex};
 use std::time::Duration;
 
 #[cfg(not(phone))]
@@ -29,6 +29,9 @@ static CLIPBOARD: Mutex<Option<Clipboard>> = Mutex::new(None);
 // Each copy's number; a later copy cancels an earlier one's clearing.
 #[cfg(not(phone))]
 static GENERATION: AtomicU64 = AtomicU64::new(0);
+// Ends the wait before the latest copy's clearing (`clear_now`).
+#[cfg(not(phone))]
+static SOONER: Mutex<Option<mpsc::Sender<()>>> = Mutex::new(None);
 
 /// Copying a secret on a Mac. arboard can't keep it on this Mac: that's an
 /// option of preparing the pasteboard, which lasts until the pasteboard is
@@ -110,8 +113,12 @@ pub fn copy_secret(text: &str, clear_after: Duration) -> Result<()> {
     })?;
     let mine = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
     let copied = Zeroizing::new(text.to_owned());
+    let (sooner, wait) = mpsc::channel();
+    if let Ok(mut latest) = SOONER.lock() {
+        *latest = Some(sooner);
+    }
     std::thread::spawn(move || {
-        std::thread::sleep(clear_after);
+        let _ = wait.recv_timeout(clear_after);
         if GENERATION.load(Ordering::SeqCst) != mine {
             return;
         }
@@ -126,6 +133,16 @@ pub fn copy_secret(text: &str, clear_after: Duration) -> Result<()> {
         });
     });
     Ok(())
+}
+
+/// Clears the secret copied last now, if it's still on the clipboard,
+/// instead of when its time is up: what it was copied from is gone. Phones
+/// do it in the app's native piece.
+pub fn clear_now() {
+    #[cfg(not(phone))]
+    if let Some(sooner) = SOONER.lock().ok().and_then(|mut latest| latest.take()) {
+        let _ = sooner.send(());
+    }
 }
 
 /// Copies something that isn't secret (a username, a website).
@@ -167,6 +184,20 @@ mod tests {
         copy_text("ana@example.test").unwrap();
         std::thread::sleep(Duration::from_millis(1500));
         assert_eq!(read(), "ana@example.test", "what was copied since stays");
+
+        copy_secret("not-a-real-password-3", Duration::from_secs(60)).unwrap();
+        clear_now();
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(read(), "", "cleared as soon as it's asked");
+        copy_secret("not-a-real-password-4", Duration::from_secs(60)).unwrap();
+        copy_text("ben@example.test").unwrap();
+        clear_now();
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(
+            read(),
+            "ben@example.test",
+            "and never what was copied since"
+        );
     }
 
     /// What a secret's copy puts on a pasteboard: one of this test's own,

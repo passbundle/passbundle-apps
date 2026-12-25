@@ -291,6 +291,7 @@ void main() {
       // account goes to the server (which says no here).
       service.status = 503;
       await create(tester, goodPassword);
+      await chooseStrict(tester);
       await waitUntil(
         tester,
         () => server.asked.any((a) => a.contains('/identity/accounts/register')),
@@ -422,7 +423,7 @@ void main() {
           reason: typed,
         );
         final answer = await tester.runAsync(
-          () => Core.signUp(server.url, 'ana@example.test', '', typed),
+          () => Core.signUpPrepare(server.url, 'ana@example.test', '', typed),
         );
         expect(answer!.ok, isFalse, reason: typed);
         expect(answer.error, broken, reason: typed);

@@ -166,6 +166,12 @@ object Core {
     /** The same key, given back to confirm it's the person approving a sign-in to that account, never to unlock: "" if it's its open vault's. */
     @JvmStatic external fun confirmApprovalWithKey(account: String, key: ByteArray): String?
 
+    /** unlockWithKey after the reset's own prompt ("Set a new master password"): the unlock made for a new master password from this phone. */
+    @JvmStatic external fun unlockWithKeyForReset(account: String, key: ByteArray): String?
+
+    /** The key the reset's own prompt opened while unlocked: the unlock made for a new master password, if it's the open vault's; it approves nothing. */
+    @JvmStatic external fun confirmResetWithKey(account: String, key: ByteArray): String?
+
     /**
      * Push to phones (Push.kt): the account's server's push for this device,
      * as JSON (`{ok, enabled, vapidPublicKey, registered}`), asked with the
@@ -182,10 +188,22 @@ object Core {
 
     /**
      * How many sign-ins wait for the account's answer, for a push message
-     * that says one does: `{ok, requests, checks}` as JSON, numbers only,
-     * never which; `signedOut` when its session is over. Locked or not. Slow.
+     * that says one does, and how many requests to get back into it wait:
+     * `{ok, requests, checks, recoveries}` as JSON, numbers only, never
+     * which; `signedOut` when its session is over. Locked or not. Slow.
      */
     @JvmStatic external fun waitingSignIns(account: String): String?
+
+    /**
+     * For autofill's line after it unlocks (Unlocking.RECOVERY_LINE),
+     * autofill's ask right after it unlocks (DESIGN.md in the meta repo,
+     * "Notices and Cancel": at every unlock, autofill's too, the phone asks
+     * first): the server asked what's waiting with the session the unlock
+     * opened, then the count, `{ok, waiting, asked}` as JSON, a number
+     * only; `asked` false when the server couldn't be asked, and the count
+     * is what the app last heard. Waits on the network: off the main thread.
+     */
+    @JvmStatic external fun recoveryWaitingNow(account: String): String?
 
     /**
      * Autofill filled an item, picked by the person, from its account: its

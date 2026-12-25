@@ -56,6 +56,9 @@ use crate::server::Device;
 use crate::store::{self, Appearance, Screenshots, Store};
 use crate::vault::Vault;
 
+mod getting_back;
+pub use getting_back::Came;
+
 /// The most accounts signed in on one device, as the browser extension allows.
 pub const MOST: usize = 5;
 
@@ -160,6 +163,8 @@ pub struct Accounts {
     /// once its vault has come down (`promote`). Made when first asked for,
     /// in a folder of its own that nothing is written to before then.
     adding: Option<App>,
+    prepared: Option<crate::signup::PreparedAccount>,
+    preparing: u64,
     /// The account whose sign-in waits for its second step, or for another
     /// device's approval: one of `list` (signing in again), or "" for
     /// `adding`.
@@ -196,6 +201,10 @@ pub struct Accounts {
     /// `shown`); `active` stays the account shown last, as accounts.json
     /// keeps it for an older version.
     shown_local: Option<String>,
+    /// Getting back into an account, by server and email (getting_back.rs):
+    /// the requests kept in `recovery/` in the app's folder, and the steps
+    /// in memory. Beside the app, nothing is kept on its disk.
+    getting_back: crate::getting_back::GettingBack,
 }
 
 /// One local vault, as the account menu shows it (piece 7).
@@ -315,6 +324,9 @@ impl Accounts {
             .clone()
             .filter(|a| kept.contains(a))
             .or_else(|| kept.first().cloned());
+        // Swept as it's opened: every start of the core.
+        let getting_back =
+            crate::getting_back::GettingBack::new(Some(dir.join("recovery")), secrets.clone());
         let mut accounts = Accounts {
             dir: dir.to_owned(),
             device,
@@ -322,6 +334,8 @@ impl Accounts {
             list: Vec::new(),
             active,
             adding: None,
+            prepared: None,
+            preparing: 0,
             signing_in: None,
             install,
             last: index.last.clone(),
@@ -337,8 +351,10 @@ impl Accounts {
                 device_for_checks,
             )),
             shown_local: None,
+            getting_back,
         };
         accounts.list = kept.iter().map(|id| accounts.app_for(id)).collect();
+        accounts.list.iter().for_each(App::finish_ended_session);
         accounts.find_locals();
         // The local vault the screens showed last, if it's still here.
         let listed = crate::local::listed::read(dir);
@@ -393,6 +409,7 @@ impl Accounts {
             .clone()
             .filter(|a| kept.contains(a))
             .or_else(|| kept.first().cloned());
+        let getting_back = crate::getting_back::GettingBack::new(None, secrets.clone());
         let mut accounts = Accounts {
             dir: dir.to_owned(),
             device,
@@ -400,6 +417,8 @@ impl Accounts {
             list: Vec::new(),
             active,
             adding: None,
+            prepared: None,
+            preparing: 0,
             signing_in: None,
             install,
             last: None,
@@ -415,6 +434,7 @@ impl Accounts {
             restore_tries: None,
             pending_checks: None,
             shown_local: None,
+            getting_back,
         };
         accounts.list = kept
             .iter()
@@ -1387,6 +1407,7 @@ impl Accounts {
                 if let Some(app) = self.app_kept(&other) {
                     app.cancel_sign_in();
                 }
+                self.getting_back.sign_in_given_up(&other);
             }
         }
     }
@@ -1484,7 +1505,101 @@ impl Accounts {
                 pending.remove(&kept_server, &kept_email);
             }
         }
-        self.after(&id, made)
+        let accepted = made.is_ok();
+        let result = self.after(&id, made);
+        // A promotion failure after registration still means the server
+        // has the account. Never offer to send this sheet again.
+        if accepted && account.choice.is_some() {
+            result.map_err(|why| Error::AccountMade {
+                sure: true,
+                why: Box::new(why),
+            })
+        } else {
+            result
+        }
+    }
+
+    /// Drop the sheet before preparing another account. A slow preparation
+    /// that finishes after Back, or after a newer one, cannot replace it.
+    pub fn drop_signup(&mut self) -> u64 {
+        self.prepared = None;
+        self.preparing = self.preparing.wrapping_add(1);
+        self.preparing
+    }
+    pub fn keep_signup(
+        &mut self,
+        generation: u64,
+        prepared: crate::signup::PreparedAccount,
+    ) -> Result<()> {
+        if self.preparing != generation {
+            return Err(Error::Canceled);
+        }
+        self.prepared = Some(prepared);
+        Ok(())
+    }
+    pub fn prepared_signup(&mut self) -> Result<&mut crate::signup::PreparedAccount> {
+        self.prepared
+            .as_mut()
+            .ok_or_else(|| Error::Recovery("Start making your account again.".into()))
+    }
+    pub fn finish_signup(&mut self, strict: bool) -> Result<Step> {
+        self.prepared_signup()?.choose(strict)?;
+        let prepared = self.prepared.take().ok_or(Error::Canceled)?;
+        let result = self.register(
+            &prepared.server,
+            &prepared.account,
+            &prepared.password,
+            prepared.unchecked,
+        );
+        match &result {
+            Ok(Step::Done) => {
+                if let Some(app) = self.active_app() {
+                    app.setup_after_signup(prepared.account.login_hash);
+                }
+            }
+            Ok(_) => {
+                if let Some(app) = self.adding.as_mut() {
+                    app.setup_after_signup_step();
+                }
+            }
+            Err(Error::AccountMade { sure: true, .. }) => {}
+            Err(_) => self.prepared = Some(prepared),
+        }
+        result
+    }
+
+    pub fn change_master_password(&mut self, id: &str, current: &str, new: &str) -> Result<Step> {
+        let step = self
+            .app_kept(id)
+            .ok_or(Error::SignedOut)?
+            .change_master_password(current, new);
+        if step.is_ok() {
+            self.give_up_others(id);
+            self.after(id, step)
+        } else {
+            step
+        }
+    }
+
+    /// A save of a new master password from a device that still unlocks
+    /// (app/unlocked_reset.rs), made by `call` on the account `id`: where it
+    /// took effect at once and the account signed in again with it, the
+    /// others give up their sign-ins and that one goes on as a sign-in does,
+    /// as after `change_master_password`.
+    pub fn reset_save(
+        &mut self,
+        id: &str,
+        call: impl FnOnce(&mut App) -> Result<crate::app::ResetSaved>,
+    ) -> Result<crate::app::ResetSaved> {
+        use crate::app::ResetSaved;
+        match call(self.app_kept(id).ok_or(Error::SignedOut)?)? {
+            ResetSaved::SignedInAgain(said, Ok(step)) => {
+                self.give_up_others(id);
+                let step = self.after(id, Ok(step));
+                Ok(ResetSaved::SignedInAgain(said, step))
+            }
+            other => Ok(other),
+        }
     }
 
     /// Two-step login's second step, for the sign-in waiting for it.
@@ -1692,11 +1807,16 @@ impl Accounts {
         } else {
             id.to_owned()
         };
-        if let Some((server, email)) = self.get(&id).and_then(App::account) {
-            self.last = Some(Last {
-                server: server.to_owned(),
-                email: email.to_owned(),
-            });
+        if let Some((server, email)) = self
+            .get(&id)
+            .and_then(App::account)
+            .map(|(s, e)| (s.to_owned(), e.to_owned()))
+        {
+            // A sign-in to the account, any way, ends what this device kept
+            // of a request to get back into it (getting_back.rs; DESIGN.md
+            // in the meta repo, "Settled in the web build").
+            self.getting_back.forget(&server, &email);
+            self.last = Some(Last { server, email });
         }
         self.active = Some(id);
         self.save();
@@ -1725,6 +1845,8 @@ impl Accounts {
             if let Some(app) = self.app_kept(&id) {
                 app.cancel_sign_in();
             }
+            // A lost second step's steps go with the sign-in they're on.
+            self.getting_back.sign_in_given_up(&id);
         }
         if let Some(app) = self.adding.take() {
             self.discard(app);
@@ -1733,6 +1855,9 @@ impl Accounts {
 
     /// Locks one account, or a local vault; the others stay as they are.
     pub fn lock(&mut self, id: &str) {
+        // The finishing screens' user key, proof, and session go with any
+        // lock (the web build's review, RW-R5).
+        self.getting_back.leave();
         if let Some(vault) = self.local(id) {
             vault.lock();
         } else if let Some(app) = self.app_kept(id) {
@@ -1756,7 +1881,21 @@ impl Accounts {
         // signing out (app/activity.rs). What doesn't go goes with it.
         let _ = self.list[at].send_activity();
         self.list[at].sign_out();
+        self.signed_out_of(at);
         self.remove_at(at);
+    }
+
+    /// Signing out of an account ends what this device kept of a request
+    /// to get back into it, and every step of one in memory, as locking
+    /// does (getting_back.rs; "Settled in the web build", RW-R5).
+    fn signed_out_of(&mut self, at: usize) {
+        self.getting_back.leave();
+        if let Some((server, email)) = self.list[at]
+            .account()
+            .map(|(s, e)| (s.to_owned(), e.to_owned()))
+        {
+            self.getting_back.forget(&server, &email);
+        }
     }
 
     /// Deletes an account on its server, with its master password typed
@@ -1774,6 +1913,7 @@ impl Accounts {
         };
         self.list[at].delete_account(password)?;
         self.list[at].sign_out();
+        self.signed_out_of(at);
         self.remove_at(at);
         self.last = None;
         self.save();
@@ -1867,6 +2007,15 @@ impl Accounts {
         }
         self.sweep();
         any
+    }
+
+    /// Each account whose server said its session is over since this was
+    /// last asked: what organizations shared leaves it now (app/access.rs).
+    #[cfg(feature = "ffi")]
+    pub(crate) fn settle_sessions(&mut self) {
+        for app in &mut self.list {
+            app.settle_session();
+        }
     }
 
     /// The computer is about to sleep (or a phone's screen went off): each
