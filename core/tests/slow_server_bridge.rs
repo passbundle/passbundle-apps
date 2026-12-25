@@ -3,9 +3,12 @@
 //! while it waits for it, and locking, by the person or by the time, takes
 //! effect while the app is busy with a slower call, in the order asked,
 //! before anything can read the vault; what a tap reads meanwhile answers
-//! busy instead of waiting. The app is kept busy on purpose here
-//! (`pb_test_busy`, or a server that doesn't answer). Only with the ffi and
-//! test-hooks features.
+//! busy instead of waiting. And whichever call hears that the session is
+//! over, with the app let go or while a sync has it, what organizations
+//! shared is gone before the call answers, while any other answer to a
+//! refresh of the session changes nothing. The app is kept busy on purpose
+//! here (`pb_test_busy`, or a server that doesn't answer). Only with the ffi
+//! and test-hooks features.
 #![cfg(all(
     feature = "ffi",
     feature = "test-hooks",
@@ -14,15 +17,18 @@
 
 use std::ffi::{c_char, CStr, CString};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use passbundle_core::ffi::*;
 use serde_json::{json, Value};
 
+#[path = "support/losing_proxy.rs"]
+mod losing_proxy;
 #[path = "support/stand_in.rs"]
 mod stand_in;
+use losing_proxy::{Lose, LosingProxy};
 use stand_in::core_vectors;
 
 /// The bridge is the whole program's: each test here takes its turn.
@@ -363,4 +369,321 @@ fn what_a_tap_reads_only_if_the_app_is_free_answers_busy_at_once_and_says_so() {
         let read = answer(pb_preferences(account.as_ptr()));
         assert!(read.get("busy").is_none(), "{read}");
     }
+}
+
+/// The sample's one item an organization shared, and one of the person's own.
+const SHARED: &str = "4e5f6071-8293-4a41-bcd2-e3f405162738";
+const OWN: &str = stand_in::MAIL;
+
+/// What the server answers a refresh with: a new token, a status and body,
+/// or nothing (the connection drops).
+#[derive(Clone, Debug)]
+enum Refresh {
+    Token,
+    Says(u16, Value),
+    Nothing,
+}
+
+/// An account signed in to a stand-in for its server, unlocked again, so its
+/// session needs a refresh before it asks the server anything.
+struct NeedsRefresh {
+    id: String,
+    password: String,
+    dir: PathBuf,
+    proxy: LosingProxy,
+    says: Arc<Mutex<Refresh>>,
+    /// A refresh is held until this is false.
+    held: Arc<AtomicBool>,
+    asked: stand_in::Asked,
+}
+
+const TOKEN: &str = "/identity/connect/token";
+
+impl NeedsRefresh {
+    fn new(name: &str) -> NeedsRefresh {
+        let v = core_vectors();
+        let email = v["account"]["salt"].as_str().unwrap().to_owned();
+        let password = v["account"]["password"].as_str().unwrap().to_owned();
+        let account = v["account"]["pbkdf2"].clone();
+        let says = Arc::new(Mutex::new(Refresh::Token));
+        let held = Arc::new(AtomicBool::new(false));
+        let (now, holds) = (says.clone(), held.clone());
+        let (url, asked) =
+            stand_in::stand_in_answering(vec![], &[], move |method, path| match (method, path) {
+                ("POST", "/identity/accounts/prelogin") => Some((200, account["prelogin"].clone())),
+                ("POST", TOKEN) => {
+                    while holds.load(Ordering::SeqCst) {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    Some(match now.lock().unwrap().clone() {
+                        Refresh::Says(status, body) => (status, body),
+                        _ => (
+                            200,
+                            json!({
+                                "access_token": "a.b.c", "expires_in": 3600,
+                                "refresh_token": "next", "token_type": "Bearer",
+                                "Key": account["protectedUserKey"],
+                            }),
+                        ),
+                    })
+                }
+                _ => None,
+            });
+        let proxy = LosingProxy::to(&url);
+        let dir = folder(name);
+        let app = c(dir.to_str().unwrap());
+        let id = unsafe {
+            answer(pb_open(app.as_ptr(), true));
+            let (server, mail, typed) = (c(&proxy.url), c(&email), c(&password));
+            let signed_in = answer(pb_sign_in(server.as_ptr(), mail.as_ptr(), typed.as_ptr()));
+            assert_eq!(signed_in["step"], "done", "{signed_in}");
+            signed_in["account"].as_str().unwrap().to_owned()
+        };
+        let it = NeedsRefresh {
+            id,
+            password,
+            dir,
+            proxy,
+            says,
+            held,
+            asked,
+        };
+        it.unlocked_again();
+        // Whatever the screen of the computer running this does.
+        let (account, awake) = (
+            c(&it.id),
+            c(r#"{"lockAfterMinutes":15,"lockOnSleep":false}"#),
+        );
+        let set = answer(unsafe { pb_set_preferences(account.as_ptr(), awake.as_ptr()) });
+        assert_eq!(set["ok"], true, "{set}");
+        assert!(it.kept().contains(SHARED));
+        it
+    }
+
+    fn unlocked_again(&self) {
+        let (account, typed) = (c(&self.id), c(&self.password));
+        let unlocked = unsafe {
+            answer(pb_lock(account.as_ptr()));
+            answer(pb_unlock(account.as_ptr(), typed.as_ptr()))
+        };
+        assert_eq!(unlocked["ok"], true, "{unlocked}");
+    }
+
+    fn answers(&self, refresh: &Refresh) {
+        *self.says.lock().unwrap() = refresh.clone();
+        if matches!(refresh, Refresh::Nothing) {
+            self.proxy.lose(TOKEN, Lose::Answer);
+        }
+    }
+
+    fn refreshes(&self) -> usize {
+        let asked = self.asked.lock().unwrap();
+        asked.iter().filter(|(a, _)| a.ends_with(TOKEN)).count()
+    }
+
+    /// The vault as this device keeps it, read without the core.
+    fn kept(&self) -> String {
+        fn all(dir: &std::path::Path, found: &mut String) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    all(&path, found);
+                } else if path.file_name().is_some_and(|name| name == "sync.json") {
+                    found.push_str(&std::fs::read_to_string(path).unwrap());
+                }
+            }
+        }
+        let mut found = String::new();
+        all(&self.dir, &mut found);
+        assert!(found.contains(OWN), "no vault kept in {:?}", self.dir);
+        found
+    }
+
+    fn reads(&self, id: &str) -> bool {
+        let (account, item) = (c(&self.id), c(id));
+        answer(unsafe { pb_item(account.as_ptr(), item.as_ptr()) }).is_object()
+    }
+
+    /// Everything is as it was, and a server that works is all it takes.
+    fn as_it_was(&self, why: &str) {
+        assert!(self.kept().contains(SHARED), "{why}");
+        assert!(self.reads(SHARED) && self.reads(OWN), "{why}");
+        self.answers(&Refresh::Token);
+        let account = c(&self.id);
+        let synced = answer(unsafe { pb_sync(account.as_ptr()) });
+        assert_eq!(synced["ok"], true, "{why}: {synced}");
+        assert!(self.reads(SHARED) && self.reads(OWN), "{why}");
+        self.unlocked_again();
+    }
+}
+
+/// The server's own word that the session is over.
+fn over() -> Refresh {
+    Refresh::Says(400, json!({ "error": "invalid_grant" }))
+}
+
+/// Every other answer to a refresh, none at all included: an outage, too
+/// many tries, or something in between that isn't the server.
+fn not_over() -> Vec<Refresh> {
+    let grant = json!({ "error": "invalid_grant" });
+    let page = Value::from("<html>Sign in to the hotel's Wi-Fi</html>");
+    vec![
+        Refresh::Nothing,
+        Refresh::Says(400, json!({ "error": "invalid_client" })),
+        Refresh::Says(400, json!({ "message": "Bad request" })),
+        Refresh::Says(400, page.clone()),
+        Refresh::Says(401, grant.clone()),
+        Refresh::Says(423, json!({ "message": "Locked" })),
+        Refresh::Says(423, grant.clone()),
+        Refresh::Says(429, json!({ "error": "too_many_requests" })),
+        Refresh::Says(429, grant.clone()),
+        Refresh::Says(500, json!({})),
+        Refresh::Says(502, page),
+        Refresh::Says(503, grant),
+        Refresh::Says(504, json!({})),
+    ]
+}
+
+type Call = unsafe extern "C" fn(*const c_char) -> *mut c_char;
+
+/// The calls that refresh a session on their own, the app held (a sync) or
+/// let go (the ones asked on a timer, and a phone's push), and whether the
+/// app is locked as they're made.
+const CALLS: [(&str, Call, bool); 6] = [
+    ("sync", pb_sync, false),
+    ("sign-in requests", pb_sign_in_requests, false),
+    ("getting back in", pb_recovery_waiting, false),
+    ("getting back in, locked", pb_recovery_waiting, true),
+    ("push", pb_push_settings, false),
+    ("push, locked", pb_waiting_sign_ins, true),
+];
+
+#[test]
+fn whichever_call_hears_the_session_is_over_whats_shared_is_gone_before_it_answers() {
+    let _bridge = bridge();
+    for (what, call, locked) in CALLS {
+        let it = NeedsRefresh::new("over");
+        let account = c(&it.id);
+        if locked {
+            answer(unsafe { pb_lock(account.as_ptr()) });
+        }
+        it.answers(&over());
+        let said = answer(unsafe { call(account.as_ptr()) });
+        // Read before anything else asks the core: PassBundle may stop here,
+        // as a phone's push with the app closed does.
+        let kept = it.kept();
+        assert!(!kept.contains(SHARED), "{what}: {said}");
+        assert_eq!(said["signedOut"], true, "{what}: {said}");
+        if locked {
+            let typed = c(&it.password);
+            answer(unsafe { pb_unlock(account.as_ptr(), typed.as_ptr()) });
+        }
+        assert!(!it.reads(SHARED) && it.reads(OWN), "{what}");
+    }
+}
+
+#[test]
+fn any_other_answer_to_a_refresh_or_none_leaves_the_session_and_whats_shared() {
+    let _bridge = bridge();
+    let it = NeedsRefresh::new("not-over");
+    let account = c(&it.id);
+    for (what, call, locked) in CALLS {
+        if locked {
+            answer(unsafe { pb_lock(account.as_ptr()) });
+        }
+        // None of these refreshes it, so each call after needs one again.
+        for refresh in not_over() {
+            let why = format!("{what}, {refresh:?}");
+            it.answers(&refresh);
+            let before = it.refreshes();
+            let said = answer(unsafe { call(account.as_ptr()) });
+            assert_eq!(it.refreshes(), before + 1, "{why}");
+            assert!(it.proxy.lost_all(), "{why}");
+            assert_ne!(said["ok"], true, "{why}: {said}");
+            assert_ne!(said["signedOut"], true, "{why}: {said}");
+            assert!(it.kept().contains(SHARED), "{why}");
+            assert!(locked || it.reads(SHARED), "{why}");
+        }
+        if locked {
+            it.unlocked_again();
+        }
+        it.as_it_was(what);
+    }
+}
+
+/// The sign-in requests and a sync, both of which need the session
+/// refreshed: the requests ask first, with the app let go, and the sync has
+/// the app and waits for the same refresh as the server answers it. Answers
+/// both, what this device kept as the first of them answered, and how many
+/// refreshes were sent.
+fn while_a_sync_waits(it: &NeedsRefresh, refresh: &Refresh) -> (Value, Value, usize) {
+    it.held.store(true, Ordering::SeqCst);
+    it.answers(refresh);
+    let before = it.refreshes();
+    let calls = |call: Call| {
+        let id = it.id.clone();
+        std::thread::spawn(move || answer(unsafe { call(c(&id).as_ptr()) }))
+    };
+    let asking = calls(pb_sign_in_requests);
+    let since = Instant::now();
+    while it.refreshes() == before {
+        assert!(since.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let syncing = calls(pb_sync);
+    while answer(pb_tick())["busy"] != true {
+        assert!(since.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    it.held.store(false, Ordering::SeqCst);
+    let (asked, synced) = (asking.join().unwrap(), syncing.join().unwrap());
+    (asked, synced, it.refreshes() - before)
+}
+
+#[test]
+fn a_session_thats_over_as_a_sync_waits_for_the_same_refresh_is_over_once_for_both() {
+    let _bridge = bridge();
+    let it = NeedsRefresh::new("over-sync");
+    let (asked, synced, refreshes) = while_a_sync_waits(&it, &over());
+    assert_eq!(refreshes, 1);
+    assert!(!it.kept().contains(SHARED));
+    assert_eq!(synced["signedOut"], true, "{synced}");
+    assert_eq!(asked["signedOut"], true, "{asked}");
+    assert!(!it.reads(SHARED) && it.reads(OWN));
+    // Signed in again, nothing late from before takes it away.
+    it.answers(&Refresh::Token);
+    let v = core_vectors();
+    let (server, mail, typed) = (
+        c(&it.proxy.url),
+        c(v["account"]["salt"].as_str().unwrap()),
+        c(&it.password),
+    );
+    let signed_in = answer(unsafe { pb_sign_in(server.as_ptr(), mail.as_ptr(), typed.as_ptr()) });
+    assert_eq!(signed_in["step"], "done", "{signed_in}");
+    assert!(it.reads(SHARED) && it.reads(OWN));
+}
+
+#[test]
+fn any_other_answer_as_a_sync_waits_for_the_same_refresh_leaves_everything() {
+    let _bridge = bridge();
+    let it = NeedsRefresh::new("not-over-sync");
+    for refresh in not_over() {
+        let why = format!("{refresh:?}");
+        let (asked, synced, refreshes) = while_a_sync_waits(&it, &refresh);
+        assert_eq!(refreshes, 1, "{why}");
+        for said in [&asked, &synced] {
+            assert_ne!(said["ok"], true, "{why}: {said}");
+            assert_ne!(said["signedOut"], true, "{why}: {said}");
+        }
+        assert!(it.kept().contains(SHARED), "{why}");
+        assert!(it.reads(SHARED), "{why}");
+    }
+    it.as_it_was("after all of them");
+    // And one that gets through brings both what they asked for.
+    let (asked, synced, refreshes) = while_a_sync_waits(&it, &Refresh::Token);
+    assert_eq!(refreshes, 1);
+    assert_eq!(asked["ok"], true, "{asked}");
+    assert_eq!(synced["ok"], true, "{synced}");
+    assert!(it.reads(SHARED) && it.reads(OWN));
 }

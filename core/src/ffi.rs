@@ -7603,7 +7603,7 @@ pub unsafe extern "C" fn pb_sign_in_requests(account: *const c_char) -> *mut c_c
                         }
                         call
                     }
-                    Err(e) => return failed(e),
+                    Err(e) => return not_refreshed(&account, e),
                 };
                 let fetched = call.fetch();
                 let checks = call.fetch_new_devices();
@@ -7631,6 +7631,17 @@ pub unsafe extern "C" fn pb_sign_in_requests(account: *const c_char) -> *mut c_c
             .join()
             .unwrap_or_else(|_| json!({ "ok": false, "error": "The core stopped unexpectedly." }))
     }))
+}
+
+/// Why a session refreshed with the app let go wasn't. Where the server said
+/// the session is over, what that takes with it (`App::settle_session`) is
+/// done before this answers, as for a call that has the app: a phone may
+/// stop PassBundle right after a push's calls.
+fn not_refreshed(account: &str, why: Error) -> Value {
+    if why.signed_out() {
+        let _ = app_value(account, |_| Value::Null);
+    }
+    failed(why)
 }
 
 /// Sends what waits for an account's organizations' event logs, if a
@@ -7701,7 +7712,7 @@ fn push_value(account: &str, then: impl FnOnce(&crate::push::PushCall) -> Value 
                         }
                         call
                     }
-                    Err(e) => return failed(e),
+                    Err(e) => return not_refreshed(account, e),
                 };
                 catch_unwind(AssertUnwindSafe(|| then(&call)))
                     .unwrap_or_else(|_| json!({ "ok": false, "error": STOPPED }))
