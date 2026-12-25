@@ -498,8 +498,10 @@ fn attachment_then(
     })
 }
 
-/// What the OS said while a slow call had the app: for every account.
+/// What the OS said while a slow call had the app, and what a server said
+/// about a session's end: for every account.
 fn notices(accounts: &mut Accounts) {
+    accounts.settle_sessions();
     if SLEEP_NOTICE.swap(false, Ordering::SeqCst) {
         accounts.sleeping();
     }
@@ -1877,12 +1879,15 @@ pub unsafe extern "C" fn pb_signing_key_check(account: *const c_char) -> *mut c_
 
 /// What the account's kept sync says about getting back in, read even while
 /// it's locked: `{ok, mustChangePassword, recoveryCode, strict,
-/// emailStopped, masterPassword}`. `mustChangePassword`: "This wasn't me"
+/// emailStopped, masterPassword, policyLine}`. `mustChangePassword`: "This wasn't me"
 /// was used, and the next unlock asks for a new master password before the
 /// vault opens; `emailStopped`: say once on this device that the server
 /// stopped sending email; `masterPassword`: the account has one (not a
-/// member who signs in only with single sign-on). A flag the sync doesn't
-/// have is false. Nothing is sent.
+/// member who signs in only with single sign-on); `policyLine`: null, or
+/// why the master password it was unlocked with here has to be changed before
+/// the vault opens, naming the organizations whose policy it doesn't meet and
+/// what's missing (`App::hold_to_policy`). A flag the sync doesn't have is
+/// false. Nothing is sent.
 ///
 /// # Safety
 /// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
@@ -3860,8 +3865,12 @@ pub unsafe extern "C" fn pb_unlock(account: *const c_char, password: *const c_ch
 /// once the sync is in, or in its place, for the second week after skipping
 /// the second step at sign-up here, the skip's line in its server's form
 /// ("withEmail", "checkOff", "noEmail", or null); and the second step's
-/// check-up while it's due, as `pb_two_step_checkup` answers it, or null.
-/// Offline, how old the copy kept here is (`keptSecondsAgo`).
+/// check-up while it's due, as `pb_two_step_checkup` answers it, or null;
+/// and the organizations that can't let the person in until they turn on
+/// two-step login, by name (`twoStepNeeded`).
+/// Offline, how old the copy kept here is (`keptSecondsAgo`). Signed out,
+/// whether what organizations shared left this device with the session
+/// (`sharedGone`).
 ///
 /// # Safety
 /// `account` is null or a NUL-terminated UTF-8 string, valid for the call.
@@ -3871,6 +3880,7 @@ pub unsafe extern "C" fn pb_sync(account: *const c_char) -> *mut c_char {
     with_app_waiting(&account, |app| match app.sync() {
         Ok(()) => {
             let mut answer = app.two_step_lines();
+            answer["twoStepNeeded"] = app.two_step_needed().into();
             answer["ok"] = true.into();
             answer
         }
@@ -3880,8 +3890,44 @@ pub unsafe extern "C" fn pb_sync(account: *const c_char) -> *mut c_char {
             answer["keptSecondsAgo"] = json!(app.kept_age().map(|age| age.as_secs()));
             answer
         }
-        Err(e) => failed(e),
+        Err(e) => {
+            let mut answer = failed(e);
+            answer["sharedGone"] = app.shared_gone().into();
+            answer
+        }
     })
+}
+
+/// What the person can no longer reach in their organizations, once a sync
+/// found it (app/access.rs), until `pb_access_lost_said`: `{ok, lines,
+/// twoStep, withoutSession}`, a line for each organization, and one about two-step login
+/// where having none may be why (or null). And whether the open vault has no
+/// session now (`withoutSession`), which any call may have found out.
+///
+/// # Safety
+/// `account` is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_access_lost(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_app(&account, |app| {
+        let (lines, two_step) = app.access_lost();
+        json!({
+            "ok": true,
+            "lines": lines,
+            "twoStep": two_step,
+            "withoutSession": app.without_session(),
+        })
+    })
+}
+
+/// The person closed those lines: `{ok}`.
+///
+/// # Safety
+/// `account` is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_access_lost_said(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_app(&account, |app| done(app.access_lost_said()))
 }
 
 /// Account recovery at unlock (app/recovery.rs; DESIGN.md in the meta repo,

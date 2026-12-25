@@ -239,6 +239,7 @@ fn call_everything(server: &Server, session: &mut Session, password: &str) {
     let _ = server.settings(session);
     let _ = server.save_settings(session, "2.a|b|c");
     let _ = server.own_health_seen_by(session);
+    let _ = server.two_step_needed(session);
     let counts = OwnCounts {
         logins: 1,
         weak: 0,

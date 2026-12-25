@@ -23,6 +23,7 @@ use crate::generator;
 use crate::generator_policy::GeneratorPolicy;
 use crate::kdf::{normalize_email, Prelogin};
 use crate::lock_policy::LockPolicy;
+use crate::master_password_policy::{self, MasterPasswordPolicy, Measured};
 use crate::new_device;
 use crate::secrets::{Secret, SecretStore};
 use crate::security_key::{KeyAnswer, SecurityKeyRequest};
@@ -36,6 +37,7 @@ use crate::synced_settings::{self, Known};
 use crate::two_step::{self, Offer};
 use crate::vault::{Item, ItemDraft, Sync, Vault};
 
+mod access;
 mod activity;
 pub(crate) mod bulk;
 mod delete_account;
@@ -184,6 +186,23 @@ pub(crate) fn keep_in_history(history: &mut Vec<(Zeroizing<String>, u64)>, shown
     history.truncate(GENERATOR_HISTORY);
 }
 
+/// What a sign-in under way keeps of the master password it started with,
+/// in memory only: its hash, for a check against leaked passwords that
+/// waits, and its measure, for the organizations' policy. Never the password.
+pub struct Entering {
+    hash: crate::pwned_passwords::Hash,
+    measured: Measured,
+}
+
+impl Entering {
+    pub(crate) fn of(password: &str, email: &str) -> Self {
+        Self {
+            hash: crate::pwned_passwords::Hash::of(password),
+            measured: Measured::of(password, email),
+        }
+    }
+}
+
 pub struct App {
     personal: personal::Personal,
     /// This account's own id on this device (accounts.rs): its folder's
@@ -323,11 +342,20 @@ pub struct App {
     /// Which unlock `unchecked_master_password` is for: an answer that comes
     /// back for an earlier one is let go.
     check_generation: u64,
-    /// The master password a sign-in is under way with, as its hash, from
-    /// its first step going through until it's done: then a check that
-    /// waits is asked (`entered_with_master_password`). Forgotten when the
-    /// vault locks, the sign-in is called off, or it fails after that.
-    entering_with: Option<crate::pwned_passwords::Hash>,
+    /// The master password a sign-in is under way with, as its hash and its
+    /// measure, from its first step going through until it's done: then a
+    /// check that waits is asked (`entered_with_master_password`), and it's
+    /// held to the organizations' policy (`hold_to_policy`). Forgotten when
+    /// the vault locks, the sign-in is called off, or it fails after that.
+    entering_with: Option<Entering>,
+    /// The master password that opened the vault, measured, until the next
+    /// sync has the organizations' policy to hold it to (`hold_to_policy`).
+    /// Forgotten when the vault locks.
+    measured: Option<Measured>,
+    /// Why that master password has to be changed, in the app's words, while
+    /// an organization's policy asks more of it. Forgotten when the vault
+    /// locks; that it does is kept (`master_password_policy::WEAK`).
+    policy_line: Option<String>,
     /// The check as the disk last had it, or as it's been changed since:
     /// what the disk wouldn't take is kept here and written again
     /// (`check_unsaved`), and a file that couldn't be read leaves this.
@@ -497,6 +525,8 @@ impl App {
             unchecked_master_password: None,
             check_generation: 0,
             entering_with: None,
+            measured: None,
+            policy_line: None,
             check_taken_over: None,
             master_password_check: None,
             check_unsaved: false,
@@ -686,7 +716,7 @@ impl App {
     ) -> Result<Step> {
         self.lock();
         // Kept only once the first step goes through.
-        let entering = crate::pwned_passwords::Hash::of(password);
+        let entering = Entering::of(password, email);
         let (kept_server, kept_email) = (
             server_url.trim().trim_end_matches('/').to_owned(),
             normalize_email(email),
@@ -1028,7 +1058,7 @@ impl App {
             kdf_parallelism: prelogin.kdf_parallelism,
             device_identifier: to.device_identifier,
         });
-        self.entering_with = Some(crate::pwned_passwords::Hash::of(password));
+        self.entering_with = Some(Entering::of(password, signed_in.email()));
         self.signed_in(session)
     }
 
@@ -1246,7 +1276,12 @@ impl App {
         self.session = Some(session);
         // Signing in is an unlock too: account recovery gets its try.
         self.recovery_tried = false;
-        self.sync()?;
+        // The sync has the policies the master password is held to.
+        self.measured = entering.as_ref().map(|e| e.measured);
+        if let Err(e) = self.sync() {
+            self.measured = None;
+            return Err(e);
+        }
         if signing_up {
             if let Some(hash) = &signing_hash {
                 self.setup_after_signup(hash.clone());
@@ -1257,7 +1292,7 @@ impl App {
         self.autolock = AutoLock::new(Instant::now(), SystemTime::now());
         // With the master password (not a device's approval or single
         // sign-on without one): a check that waits is asked now.
-        self.entered_with_master_password(entering);
+        self.entered_with_master_password(entering.map(|e| e.hash));
         Ok(Step::Done)
     }
 
@@ -1278,8 +1313,70 @@ impl App {
         if !self.beside {
             crate::pin::clear_tries(&self.store);
         }
+        self.measured = Some(Measured::of(password, &self.email()));
+        self.hold_to_policy(&text);
         self.entered_with_master_password(Some(crate::pwned_passwords::Hash::of(password)));
         Ok(())
+    }
+
+    /// The account's email, as this device has it.
+    fn email(&self) -> String {
+        self.settings
+            .as_ref()
+            .map(|s| s.email.clone())
+            .unwrap_or_default()
+    }
+
+    /// Holds the master password that opened the vault to the organizations'
+    /// policy with "enforce on sign-in", as `text`, a sync, has it
+    /// (master_password_policy.rs; DESIGN.md in the meta repo, "Business
+    /// rules in our apps"): at an unlock the kept sync, so offline too, and
+    /// then the first sync after it, or a sign-in's. One that doesn't meet
+    /// it still opens the vault, and the app asks for a new one in its place
+    /// (`master_password_line`), on this device until it's changed, whatever
+    /// unlocks it next. Nothing here judges a PIN, biometrics, or another
+    /// device's approval, which have no master password to look at.
+    fn hold_to_policy(&mut self, text: &str) {
+        let Some(measured) = self.measured else {
+            return;
+        };
+        if self.beside {
+            return;
+        }
+        let Ok(sync) = serde_json::from_str::<serde_json::Value>(text) else {
+            return;
+        };
+        self.policy_line = MasterPasswordPolicy::line(&sync, Some(&measured));
+        match (&self.policy_line, sync["profile"]["key"].as_str()) {
+            (Some(_), Some(key)) => {
+                // Not kept: it's said now, and at the next unlock with the
+                // master password again.
+                let _ = self
+                    .store
+                    .write(master_password_policy::WEAK, &crate::pin::made_for(key));
+            }
+            _ => self.store.remove(master_password_policy::WEAK),
+        }
+    }
+
+    /// Why the master password has to be changed before the vault opens,
+    /// naming the organizations that ask and what's missing, as `sync`, the
+    /// kept one, has their policy: what this unlock found (`hold_to_policy`),
+    /// or that an unlock before it did. None once a new master password is
+    /// set, here or anywhere, or no organization enforces its policy any
+    /// more.
+    fn master_password_line(&self, sync: &serde_json::Value) -> Option<String> {
+        if !MasterPasswordPolicy::enforced(sync) {
+            return None;
+        }
+        self.policy_line.clone().or_else(|| {
+            let key = sync["profile"]["key"].as_str()?;
+            let weak = self.store.read(master_password_policy::WEAK)?;
+            if weak != crate::pin::made_for(key) {
+                return None;
+            }
+            MasterPasswordPolicy::line(sync, None)
+        })
     }
 
     /// Checks for the accounts made on this device that aren't signed in
@@ -1633,7 +1730,9 @@ impl App {
     }
 
     /// Brings the vault up to date from the server and keeps the new sync.
-    /// Signed out (the session ended) leaves the kept vault open, to read.
+    /// Signed out (the server ended the session) leaves the person's own
+    /// items open, to read; what organizations shared goes
+    /// (`settle_session`). Any other failure changes nothing here.
     /// Never beside the app (`beside`).
     pub fn sync(&mut self) -> Result<()> {
         if self.beside {
@@ -1641,6 +1740,9 @@ impl App {
                 "PassBundle's app brings this account up to date",
             ));
         }
+        // An ended session's sync, where a full disk stopped it from being
+        // rewritten.
+        let _ = self.store.finish_ended_session();
         // The account the vault kept here is (its id on the server).
         let kept = self.user_id().ok();
         // What this app started on the server and didn't finish is deleted
@@ -1654,23 +1756,19 @@ impl App {
         let Some(session) = self.session.as_mut() else {
             return Err(Error::SignedOut);
         };
-        let synced = server.sync(session);
-        let (sync, text) = match synced {
-            Err(Error::SignedOut) => {
-                self.session = None;
-                forget_refresh_token(&*self.secrets, &self.store, settings);
-                // How a new master password, new KDF settings, or a rotated
-                // key first shows here: the PIN goes at once (app/pin.rs).
-                crate::pin::forget(&self.store);
-                return Err(Error::SignedOut);
+        let (sync, text) = match server.sync(session) {
+            Ok(synced) => synced,
+            Err(e) => {
+                self.settle_session();
+                return Err(e);
             }
-            other => other?,
         };
         if let Err(e) = same_account(kept.as_deref(), &sync.profile.id) {
             self.session = None;
             forget_refresh_token(&*self.secrets, &self.store, settings);
             return Err(e);
         }
+        let lost = access::note_access_lost(&self.store, &text);
         self.store.save_sync(&text)?;
         self.policy = LockPolicy::from_sync(&text);
         self.generator_policy = GeneratorPolicy::from_sync(&text);
@@ -1679,6 +1777,13 @@ impl App {
         // The server may have issued a new refresh token.
         keep_refresh_token(&*self.secrets, &self.store, settings, session);
         self.vault = Some(Vault::open(&sync, session.user_key().clone())?);
+        // Once an unlock: a policy turned on while the vault is open waits
+        // for the next one, as in the web vault.
+        self.hold_to_policy(&text);
+        self.measured = None;
+        if lost {
+            self.forget_from_lost();
+        }
         self.look_for_imported(&sync);
         self.forget_deleted();
         self.forget_deleted_sends();
@@ -1771,6 +1876,25 @@ impl App {
             return None;
         };
         server.two_step_nudge(session).ok().flatten()
+    }
+
+    /// The organizations waiting for the person to turn on two-step login
+    /// before they can get in, by name, as the web vault and the extension
+    /// say it: asked after a sync the person started (`pb_sync`), and only
+    /// while one they accepted hasn't let them in. None for anything that
+    /// goes wrong, as `two_step_nudge`.
+    pub fn two_step_needed(&mut self) -> Vec<String> {
+        if !self
+            .store
+            .sync()
+            .is_some_and(|text| crate::access_lost::waits_to_get_in(&text))
+        {
+            return Vec::new();
+        }
+        let (Some(server), Some(session)) = (&self.server, self.session.as_mut()) else {
+            return Vec::new();
+        };
+        server.two_step_needed(session).unwrap_or_default()
     }
 
     /// Whether a sign-in with this account's passkeys asks the person first,
@@ -2194,6 +2318,8 @@ impl App {
         self.recovery_tried = false;
         self.unchecked_master_password = None;
         self.entering_with = None;
+        self.measured = None;
+        self.policy_line = None;
         self.activity_tried = None;
     }
 
@@ -2740,14 +2866,11 @@ impl App {
             return Err(Error::SignedOut);
         };
         let download = match server.attachment_download(session, id, attachment_id) {
-            Err(Error::SignedOut) => {
-                self.session = None;
-                forget_refresh_token(&*self.secrets, &self.store, settings);
-                // As a sync that's answered "signed out" (app/pin.rs).
-                crate::pin::forget(&self.store);
-                return Err(Error::SignedOut);
+            Ok(download) => download,
+            Err(e) => {
+                self.settle_session();
+                return Err(e);
             }
-            other => other?,
         };
         // Asking may have refreshed the session, and the server may have
         // issued a new refresh token, as for a sync.
@@ -4827,5 +4950,10 @@ mod master_password_check_tests {
     }
 }
 
+#[cfg(test)]
+mod business_policy_tests;
+
+#[cfg(test)]
+mod access_tests;
 #[cfg(test)]
 mod personal_tests;

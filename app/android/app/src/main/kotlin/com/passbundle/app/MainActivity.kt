@@ -142,6 +142,10 @@ class MainActivity : FlutterActivity() {
                         val what = call.argument<String>("what")
                         result.success(id != null && what != null && Clipboard.copy(this, account, id, what))
                     }
+                    "forgetCopied" -> {
+                        Clipboard.forgetCopied(this)
+                        result.success(null)
+                    }
                     // Unlocking with the phone's biometrics (Biometric.kt), each account's its own.
                     "biometricStatus" ->
                         result.success(

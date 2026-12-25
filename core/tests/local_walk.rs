@@ -495,6 +495,8 @@ fn every_call_on(on: &On, walked: &mut Walked) {
         put("pb_reset_unlock_pin", pb_reset_unlock_pin(id, pin.as_ptr()));
         put("pb_pin_remove", pb_pin_remove(id));
         put("pb_pin_turned_off_said", pb_pin_turned_off_said(id));
+        put("pb_access_lost", pb_access_lost(id));
+        put("pb_access_lost_said", pb_access_lost_said(id));
         put("pb_biometric_status", pb_biometric_status(id));
         put("pb_biometric_enroll", pb_biometric_enroll(id));
         put("pb_biometric_unlock", pb_biometric_unlock(id));
@@ -1751,6 +1753,8 @@ fn every_call_on_a_local_vault_sends_nothing_and_each_refusal_says_so() {
         ("pb_change_master_password", ACCOUNT),
         ("pb_reset_confirm_pin", ACCOUNT),
         ("pb_pin_turned_off_said", ACCOUNT),
+        ("pb_access_lost", ACCOUNT),
+        ("pb_access_lost_said", ACCOUNT),
         ("pb_reset_unlock_pin", ACCOUNT),
         ("pb_reset_unlock_biometric", ACCOUNT),
         ("pb_reset_confirm_biometric", ACCOUNT),

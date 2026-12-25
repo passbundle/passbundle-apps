@@ -244,6 +244,7 @@ impl App {
             "strict":flag("keykeeperStrict")?,
             "emailStopped":flag("keykeeperEmailStopped")?,
             "masterPassword":!super::delete_account::no_master_password(&sync),
+            "policyLine":self.master_password_line(&sync),
         }))
     }
 

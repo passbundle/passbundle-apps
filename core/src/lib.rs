@@ -2,6 +2,7 @@
 //! design is docs/core.md in the meta repo (passbundle/Passbundle), with
 //! test vectors in docs/vectors/core-v1.json (a copy is in tests/vectors).
 
+mod access_lost;
 pub mod accounts;
 pub mod activity;
 pub mod agent;

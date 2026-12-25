@@ -233,6 +233,11 @@ fn serve(
             let _ = request.respond(json(401, "{}".into()));
             continue;
         }
+        // The session is over: there's no new token for it either.
+        if path == "/identity/connect/token" && *signed_out.lock().unwrap() {
+            let _ = request.respond(json(400, r#"{"error":"invalid_grant"}"#.into()));
+            continue;
+        }
         let mut sync = kept.lock().unwrap();
         let mut refused = None;
         let answer = if path == "/identity/connect/token" {

@@ -358,20 +358,23 @@ fn exporting_takes_the_master_password_each_time_and_writes_the_file() {
 
 #[test]
 fn an_organizations_policy_that_removes_personal_export_refuses_it() {
-    let (url, _) = stand_in(vec![]);
-    let sample = Sample::new(&url, &[], |sync| {
-        // A member, not the owner, of an organization with the policy on.
-        sync["profile"]["organizations"][0]["type"] = 2.into();
-        sync["policies"] = json!([{ "organizationId": ORG, "type": 10, "enabled": true }]);
-    });
-    let mut app = sample.unlocked();
-    assert!(app.export_forbidden_by().is_some());
-    assert_eq!(
-        app.confirm_export(&sample.password).err(),
-        Some(Error::Refused(
-            "an organization you're in doesn't let you export your own items"
-        ))
-    );
+    // The one that says so, and the one that keeps items out of Personal.
+    for kind in [10, 5] {
+        let (url, _) = stand_in(vec![]);
+        let sample = Sample::new(&url, &[], |sync| {
+            // A member, not the owner, of an organization with the policy on.
+            sync["profile"]["organizations"][0]["type"] = 2.into();
+            sync["policies"] = json!([{ "organizationId": ORG, "type": kind, "enabled": true }]);
+        });
+        let mut app = sample.unlocked();
+        assert_eq!(app.export_forbidden_by().as_deref(), Some("Contoso"));
+        assert_eq!(
+            app.confirm_export(&sample.password).err(),
+            Some(Error::Refused(
+                "an organization you're in doesn't let you export your own items"
+            ))
+        );
+    }
 }
 
 const CHROME: &str = "name,url,username,password,note\r\n\

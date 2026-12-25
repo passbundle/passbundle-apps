@@ -778,7 +778,7 @@ void main() {
   );
 
   testWidgets(
-    'locked, the lock screen says someone is getting back in, asked every 60 seconds with the kept refresh token; signed out or unanswerable, nothing; never on the Mac or the iPhone',
+    'locked, the lock screen says someone is getting back in, asked every 60 seconds with the kept refresh token; unanswerable, nothing; never on the Mac or the iPhone',
     (t) async {
       final (s, _) = await _signedIn(t);
       await _lock(t);
@@ -800,17 +800,7 @@ void main() {
       expect(find.textContaining(_android), findsNothing);
       expect(find.textContaining('Berlin'), findsNothing);
 
-      // The session is over: nothing shows, and nothing is signed out.
-      s.refuseRefresh = true;
-      await t.pump(const Duration(seconds: 61));
-      await pumpUntilGone(t, _lockedLine, step: _step);
-      expect((Core().accounts()['accounts'] as List).length, 1);
-      expect(Core().state()['state'], 'locked');
-
-      // Back, then a list that can't be had: nothing either.
-      s.refuseRefresh = false;
-      await t.pump(const Duration(seconds: 61));
-      await pumpUntil(t, _lockedLine);
+      // A list that can't be had: nothing.
       s.waitingDown = true;
       await t.pump(const Duration(seconds: 61));
       await pumpUntilGone(t, _lockedLine, step: _step);
@@ -820,6 +810,29 @@ void main() {
       s.waitingDown = false;
       await _unlock(t);
       await pumpUntil(t, _prompt(_id));
+    },
+  );
+
+  testWidgets(
+    'locked, once the server says the session is over nothing shows, the account stays, and it isn\'t asked again',
+    (t) async {
+      final (s, _) = await _signedIn(t);
+      await _lock(t);
+      s.data.add(_request(_id, 'pin-reset'));
+      await t.pump(const Duration(seconds: 61));
+      await pumpUntil(t, _lockedLine);
+      s.refuseRefresh = true;
+      await t.pump(const Duration(seconds: 61));
+      await pumpUntilGone(t, _lockedLine, step: _step);
+      expect((Core().accounts()['accounts'] as List).length, 1);
+      expect(Core().state()['state'], 'locked');
+      // That session never comes back, whatever the server says next.
+      s.refuseRefresh = false;
+      final before = s.polls;
+      await t.pump(const Duration(seconds: 61));
+      await _wait(t);
+      expect(s.polls, before);
+      expect(_lockedLine, findsNothing);
     },
   );
 

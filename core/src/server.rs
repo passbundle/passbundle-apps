@@ -3,6 +3,7 @@
 //! (docs/core.md, "Signing in" and "Network"). HTTPS only, except to this
 //! computer.
 
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Deserialize;
@@ -704,6 +705,20 @@ pub struct Server {
     base: String,
     agent: net::Client,
     device: Device,
+    /// The refresh token the server last said is over (`refused_grant`),
+    /// shared by every copy of this: calls are made with one while the app
+    /// is held by nobody (app.rs, `settle_session`).
+    ended: Arc<Mutex<Option<Zeroizing<String>>>>,
+}
+
+/// Whether the token endpoint's answer to a refresh is the server's own
+/// "this session is over": upstream's 400 with `invalid_grant`, whatever
+/// ended it. Nothing else is, since the organizations' items leave this
+/// device on it (access_lost.rs): not a timeout or no connection, a server in
+/// trouble (5xx), too many tries, or a page that isn't the server's, whatever
+/// its status.
+fn refused_grant(status: u16, body: &Value) -> bool {
+    status == 400 && body["error"] == "invalid_grant"
 }
 
 pub(crate) fn now() -> u64 {
@@ -1497,7 +1512,16 @@ impl Server {
             base,
             agent,
             device,
+            ended: Arc::default(),
         })
+    }
+
+    /// The refresh token the server said is over since this was last asked.
+    pub(crate) fn take_ended(&self) -> Option<Zeroizing<String>> {
+        self.ended
+            .lock()
+            .unwrap_or_else(|held| held.into_inner())
+            .take()
     }
 
     fn url(&self, path: &str) -> String {
@@ -2218,8 +2242,10 @@ impl Server {
         Ok(())
     }
 
-    /// A new access token for a refresh token (upstream's refresh grant): a
-    /// refused one (400) is a session that's over.
+    /// A new access token for a refresh token (upstream's refresh grant). The
+    /// server refusing the token itself is a session that's over
+    /// (`SignedOut`, and `take_ended`); anything else is an error of its own
+    /// (`refused_grant`).
     fn refresh_grant(&self, refresh_token: &str) -> Result<TokenResponse> {
         self.refresh_grant_within(refresh_token, None)
     }
@@ -2240,8 +2266,15 @@ impl Server {
             ("client_id", self.device.client_id()),
             ("refresh_token", refresh_token),
         ]))?;
-        if status == 400 {
+        if refused_grant(status, &body) {
+            *self.ended.lock().unwrap_or_else(|held| held.into_inner()) =
+                Some(Zeroizing::new(refresh_token.to_owned()));
             return Err(Error::SignedOut);
+        }
+        // Anything else that isn't a new token, a 401 too, says nothing about
+        // the session.
+        if status == 401 {
+            return Err(Error::Status(status));
         }
         serde_json::from_value(Self::checked(status, body)?)
             .map_err(|_| Error::Malformed("a session answer it doesn't know".into()))
@@ -2377,7 +2410,11 @@ impl Server {
         Self::checked(status, body)
     }
 
-    /// `call`, with the server's status as it answered.
+    /// `call`, with the server's status as it answered. A 401 alone doesn't
+    /// say the session is over (a proxy's sign-in page answers one too): a
+    /// new access token is asked for, and only the server refusing that is
+    /// `SignedOut`. With a new one the call is made again, once: a 401 means
+    /// the first did nothing.
     fn call_answered(
         &self,
         session: &mut Session,
@@ -2388,7 +2425,17 @@ impl Server {
         if session.expires_at <= now() + 60 {
             self.refresh(session)?;
         }
-        self.call_as(&session.access_token, method, path, body)
+        let body = body.map(encoded);
+        let body = body.as_ref().map(|text| text.as_str());
+        let answered = self.send_as(&session.access_token, method, path, body)?;
+        if answered.0 != 401 {
+            return Ok(answered);
+        }
+        self.refresh(session)?;
+        match self.send_as(&session.access_token, method, path, body)? {
+            (401, _) => Err(Error::Status(401)),
+            answered => Ok(answered),
+        }
     }
 
     fn call_as(
@@ -2399,6 +2446,22 @@ impl Server {
         body: Option<Value>,
     ) -> Result<(u16, Value)> {
         let body = body.map(encoded);
+        self.send_as(
+            access,
+            method,
+            path,
+            body.as_ref().map(|text| text.as_str()),
+        )
+    }
+
+    /// `call_as`, with the body as it goes over the wire.
+    fn send_as(
+        &self,
+        access: &str,
+        method: &str,
+        path: &str,
+        body: Option<&str>,
+    ) -> Result<(u16, Value)> {
         let auth = Zeroizing::new(format!("Bearer {access}"));
         let url = self.url(path);
         let response = match (method, body) {
@@ -2417,13 +2480,13 @@ impl Server {
                 .post(&url)
                 .header("Authorization", auth.as_str())
                 .header("Content-Type", "application/json")
-                .send(b.as_str()),
+                .send(b),
             ("PUT", Some(b)) => self
                 .agent
                 .put(&url)
                 .header("Authorization", auth.as_str())
                 .header("Content-Type", "application/json")
-                .send(b.as_str()),
+                .send(b),
             ("PUT", None) => self
                 .agent
                 .put(&url)
@@ -2441,7 +2504,7 @@ impl Server {
                 .header("Authorization", auth.as_str())
                 .force_send_body()
                 .header("Content-Type", "application/json")
-                .send(b.as_str()),
+                .send(b),
             _ => unreachable!("only the methods above are used"),
         };
         self.answer(response)
@@ -2532,6 +2595,24 @@ impl Server {
         Ok(crate::two_step_nudge::from_answer(&Self::checked(
             status, body,
         )?))
+    }
+
+    /// The organizations that can't let the person in until they turn on
+    /// two-step login, by name (`GET
+    /// /api/keykeeper/organizations/two-step-needed`): none from a server
+    /// that doesn't say.
+    pub fn two_step_needed(&self, session: &mut Session) -> Result<Vec<String>> {
+        let path = "/api/keykeeper/organizations/two-step-needed";
+        let (status, body) = self.call_answered(session, "GET", path, None)?;
+        if matches!(status, 404 | 405) {
+            return Ok(Vec::new());
+        }
+        let body = Self::checked(status, body)?;
+        let named = body["data"].as_array().into_iter().flatten();
+        Ok(named
+            .filter_map(|org| org["name"].as_str())
+            .map(str::to_owned)
+            .collect())
     }
 
     /// Changes the person's own "Ask again before signing in with a passkey"

@@ -12,12 +12,12 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 
-const SERVER: &str = "https://vault.example.test";
+pub(super) const SERVER: &str = "https://vault.example.test";
 const SETTINGS: &str = "/api/keykeeper/recovery";
 const SIGNING: &str = "/api/keykeeper/user-key-signing-key";
 const SECRET: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
-fn vectors() -> Value {
+pub(super) fn vectors() -> Value {
     serde_json::from_str(include_str!("../../tests/vectors/core-v1.json")).unwrap()
 }
 fn settings() -> Value {
@@ -27,9 +27,9 @@ fn settings() -> Value {
         "strict":{"on":false,"passkeyOnly":false,"turningOff":null,"passkeyOnlyTurningOff":null,"policy":"members","organization":null},
         "sendsEmail":true})
 }
-struct Folder(PathBuf);
+pub(super) struct Folder(pub(super) PathBuf);
 impl Folder {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self(std::env::temp_dir().join(format!("pb-personal-{}", uuid::Uuid::new_v4())))
     }
 }
@@ -40,13 +40,17 @@ impl Drop for Folder {
 }
 
 // One server per test. Unrecognized paths get a refusal, never the network.
-struct StandIn {
-    sync: Value,
-    sent: Vec<(String, String, Value)>,
-    refusal: Option<(u16, Value)>,
+pub(super) struct StandIn {
+    pub(super) sync: Value,
+    pub(super) sent: Vec<(String, String, Value)>,
+    pub(super) refusal: Option<(u16, Value)>,
     recovered: Value,
-    second: bool,
-    expired: bool,
+    pub(super) second: bool,
+    pub(super) expired: bool,
+    /// What a refresh is answered instead of a new token.
+    pub(super) refresh_says: Option<(u16, String)>,
+    /// What a sync is answered instead, once.
+    pub(super) sync_says: Option<(u16, String)>,
     remembered: bool,
     checkups: usize,
     /// `GET /api/emergency-access/trusted`'s answer, or None for a server
@@ -68,6 +72,8 @@ impl StandIn {
             recovered: Value::Null,
             second: false,
             expired: false,
+            refresh_says: None,
+            sync_says: None,
             remembered: false,
             checkups: 0,
             not_me: json!({"signedOut":"Phone","mustChangePassword":true,"newPasswordSet":false}),
@@ -101,7 +107,12 @@ impl StandIn {
             "/identity/connect/token" => {
                 if self.expired {
                     assert!(text.contains("grant_type=refresh_token"));
-                    return (400, "{}".into());
+                    return (400, json!({"error":"invalid_grant"}).to_string());
+                }
+                if text.contains("grant_type=refresh_token") {
+                    if let Some(says) = &self.refresh_says {
+                        return says.clone();
+                    }
                 }
                 if self.second && text.contains("grant_type=password") {
                     return (
@@ -114,7 +125,10 @@ impl StandIn {
                     && text.contains("twoFactorToken=remembered");
                 json!({"access_token":"a.b.c","expires_in":3600,"refresh_token":"next","TwoFactorToken":"remembered","Key":self.sync["profile"]["key"],"KeykeeperRecovered":self.recovered})
             }
-            "/api/sync" => self.sync.clone(),
+            "/api/sync" => match self.sync_says.take() {
+                Some(says) => return says,
+                None => self.sync.clone(),
+            },
             _ if self.refusal.is_some() => {
                 let (status, v) = self.refusal.take().unwrap();
                 return (status, v.to_string());
@@ -132,6 +146,9 @@ impl StandIn {
                 json!({"data":data,"recent":recent,"waits":settings()["waits"],"notice":null,"serverDate":"now","locationSource":self.location_source})
             }
             "/api/auth-requests/pending" => json!({"data":[]}),
+            "/api/keykeeper/organizations/two-step-needed" => {
+                json!({"data":[{"organizationId":"o1","name":"Contoso"}]})
+            }
             "/api/keykeeper/recovery/requests/request-1/cancel" => {
                 json!({"id":"request-1","canceled":true,"kind":"code","device":null,"afterRelease":true})
             }
@@ -166,8 +183,8 @@ impl StandIn {
         (200, answer.to_string())
     }
 }
-type StateOfServer = Arc<Mutex<StandIn>>;
-fn server(test: impl FnOnce(StateOfServer, &Folder)) {
+pub(super) type StateOfServer = Arc<Mutex<StandIn>>;
+pub(super) fn server(test: impl FnOnce(StateOfServer, &Folder)) {
     let folder = Folder::new();
     let state = Arc::new(Mutex::new(StandIn::new()));
     let answering_state = state.clone();
@@ -177,7 +194,7 @@ fn server(test: impl FnOnce(StateOfServer, &Folder)) {
     );
 }
 
-fn sample(test: impl FnOnce(&mut App, &str, StateOfServer)) {
+pub(super) fn sample(test: impl FnOnce(&mut App, &str, StateOfServer)) {
     server(|state, folder| {
         let v = vectors();
         let mut app = App::open(
@@ -505,7 +522,7 @@ fn locked_flags_notices_waiting_and_history() {
         let mut app = open();
         assert_eq!(
             app.recovery_flags().unwrap(),
-            json!({"mustChangePassword":true,"recoveryCode":true,"strict":false,"emailStopped":true,"masterPassword":false})
+            json!({"mustChangePassword":true,"recoveryCode":true,"strict":false,"emailStopped":true,"masterPassword":false,"policyLine":null})
         );
         assert_eq!(
             app.recovered_notice()["notice"],
@@ -564,7 +581,7 @@ fn checkup_has_its_own_challenge() {
     });
 }
 
-const NEW: &str = "Seven mallards fly west past 25 yellow boats!";
+pub(super) const NEW: &str = "Seven mallards fly west past 25 yellow boats!";
 #[test]
 fn changing_a_password_rewraps_the_same_key_and_remembers_the_device() {
     sample(|app, password, state| {

@@ -283,6 +283,10 @@ class Core {
   late final _pinSet = _lib.lookupFunction<_Str3, _Str3>('pb_pin_set');
   late final _pinUnlock = _lib.lookupFunction<_Str2, _Str2>('pb_pin_unlock');
   late final _pinRemove = _lib.lookupFunction<_Str1, _Str1>('pb_pin_remove');
+  late final _accessLost = _lib.lookupFunction<_Str1, _Str1>('pb_access_lost');
+  late final _accessLostSaid = _lib.lookupFunction<_Str1, _Str1>(
+    'pb_access_lost_said',
+  );
   late final _pinTurnedOffSaid = _lib.lookupFunction<_Str1, _Str1>(
     'pb_pin_turned_off_said',
   );
@@ -893,12 +897,19 @@ class Core {
     dynamic Function(Core core, String account) call,
   ) async {
     final account = Core.account;
-    return Answer(
+    final answer = Answer(
       Map<String, dynamic>.from(
         await Isolate.run(() => call(Core(), account) as Map),
       ),
     );
+    if (answer.signedOut) signedOutSaid.value++;
+    return answer;
   }
+
+  /// Counts the answers that said a session is over, whichever call and
+  /// account they were for: the vault looks whether it's the one it shows
+  /// (vault.dart, `sessionMayBeOver`).
+  static final signedOutSaid = ValueNotifier<int>(0);
 
   /// The account the screens show, by its id on this device: every call
   /// about an account is for this one, as it is when the call is made. Empty
@@ -1511,12 +1522,15 @@ class Core {
 
   /// What the account's kept sync says about getting back in, read even while
   /// it's locked: `{ok, mustChangePassword, recoveryCode, strict,
-  /// emailStopped, masterPassword}`. `mustChangePassword`: "This wasn't me"
-  /// was used, and the next unlock asks for a new master password before the
+  /// emailStopped, masterPassword, policyLine}`. `mustChangePassword`: "This
+  /// wasn't me" was used, and the next unlock asks for a new master password before the
   /// vault opens; `emailStopped`: say once on this device that the server
   /// stopped sending email; `masterPassword`: the account has one (not a
-  /// member who signs in only with single sign-on). A flag the sync doesn't
-  /// have is false. Nothing is sent.
+  /// member who signs in only with single sign-on); `policyLine`: null, or
+  /// why the master password it was unlocked with here has to be changed
+  /// before the vault opens, naming the organizations whose policy it doesn't
+  /// meet and what's missing. A flag the sync doesn't have is false. Nothing
+  /// is sent.
   static Future<Answer> recoveryFlags(String account) =>
     _background(
       (c, _) => c._with(
@@ -2639,8 +2653,11 @@ class Core {
   /// second week after skipping the second step at sign-up here,
   /// `twoStepSkipped`, the skip's line in its server's form ("withEmail",
   /// "checkOff", "noEmail"); `twoStepCheckup`, the second step's check-up
-  /// while it's due, as [twoStepCheckup] answers it, or null; and offline,
-  /// `keptSecondsAgo`.
+  /// while it's due, as [twoStepCheckup] answers it, or null;
+  /// `twoStepNeeded`, the organizations that can't let the person in until
+  /// they turn on two-step login, by name; offline, `keptSecondsAgo`; and
+  /// signed out, `sharedGone`, whether what organizations shared left this
+  /// device with the session.
   static Future<Answer> sync() =>
       _background((c, a) => c._with([a], (p) => c._answer(c._sync(p[0]))));
 
@@ -2924,6 +2941,33 @@ class Core {
   static Future<Answer> pinTurnedOffSaid(String id) => _background(
     (c, _) => c._with([id], (p) => c._answer(c._pinTurnedOffSaid(p[0]))),
   );
+
+  /// What the person can no longer reach in their organizations, since a
+  /// sync found it and until [accessLostSaid] (core/src/app/access.rs):
+  /// `lines`, one for each organization; `twoStep`, a line about two-step
+  /// login where having none may be why, or null; and `withoutSession`,
+  /// whether the open vault has no session now.
+  Map<String, dynamic> accessLost() =>
+      _with([account], (p) => _answer(_accessLost(p[0])))
+          as Map<String, dynamic>;
+
+  /// The person closed those lines.
+  Answer accessLostSaid() => Answer(
+    _with([account], (p) => _answer(_accessLostSaid(p[0])))
+        as Map<String, dynamic>,
+  );
+
+  /// Phones: a secret copied from PassBundle leaves the clipboard now, if
+  /// it's still there, instead of when its 30 seconds are up: what it was
+  /// copied from is gone. A computer's core does it itself (clipboard.rs).
+  static Future<void> forgetCopied() async {
+    if (!isPhone) return;
+    try {
+      await platform.invokeMethod<void>('forgetCopied');
+    } on Exception {
+      // Its 30 seconds still end it.
+    }
+  }
 
   /// Turns the account's PIN off. Answers as [pinStatus].
   static Future<Answer> removePin() =>

@@ -396,6 +396,9 @@ class PhoneStandIn {
         case 'copy':
           copied.add(Map<String, dynamic>.from(call.arguments as Map));
           return true;
+        case 'forgetCopied':
+          forgotCopied++;
+          return null;
         // The phone's picker: each pick answers what [picks] has next
         // (null: the person chose none).
         case 'pickFile':
@@ -486,6 +489,9 @@ class PhoneStandIn {
 
   /// What was copied, as the phone's code was asked: `{account, id, what}`.
   final copied = <Map<String, dynamic>>[];
+
+  /// How many times a copied secret was told to leave the clipboard.
+  int forgotCopied = 0;
 
   /// What the phone's picker answers, in turn, and what it was asked with
   /// (`{limit, send}`); how many times its copies were deleted.

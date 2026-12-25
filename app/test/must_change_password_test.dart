@@ -11,6 +11,10 @@
 // vault, and its vault opens once a sync says the mark is gone; a vault
 // already open isn't interrupted, and asks at its next unlock; and a mark
 // the kept sync doesn't have yet, but the unlock's sync does, still asks.
+// And an organization's master password policy enforced at sign-in, which
+// holds the vault the same way: it names the organization and what's missing,
+// a new one that doesn't meet it isn't sent, and turning the policy off opens
+// the vault.
 import 'dart:convert';
 import 'dart:io';
 
@@ -53,6 +57,18 @@ class _Server {
 
   bool get marked => profile['keykeeperMustChangePassword'] == true;
   set marked(bool on) => profile['keykeeperMustChangePassword'] = on;
+
+  /// Contoso's master password policy, or none.
+  set policy(Map<String, dynamic>? data) => sync['policies'] = [
+    if (data != null)
+      {
+        'id': 'policy-1',
+        'organizationId': (profile['organizations'] as List).first['id'],
+        'type': 1,
+        'enabled': true,
+        'data': data,
+      },
+  ];
 
   /// The password changes it took.
   var changes = 0;
@@ -191,6 +207,48 @@ Future<void> _lockFromScreen(WidgetTester t) async {
 Future<void> _unlockWithPassword(WidgetTester t) async {
   await t.enterText(find.byType(TextField).first, samplePassword);
   await t.tap(find.text('Unlock'));
+}
+
+/// What the policy below asks that the sample master password doesn't have.
+const _policy = {'minLength': 40, 'enforceOnLogin': true};
+const _policyLine =
+    'Contoso asks more of your master password: it needs at least 40 '
+    'characters. Set a new one before you go on.';
+
+/// [_asked], for the policy: said on the screen, and over the change.
+Future<void> _askedByPolicy(WidgetTester t, [String line = _policyLine]) async {
+  await pumpUntil(t, _screen);
+  await pumpUntil(t, _change);
+  expect(
+    find.descendant(of: _screen, matching: find.text(line)),
+    findsOneWidget,
+  );
+  expect(
+    find.descendant(of: _change, matching: find.text(line)),
+    findsOneWidget,
+  );
+  expect(find.text(mustChangeLine), findsNothing);
+  expect(find.text('Example Mail'), findsNothing);
+  await pumpUntilGone(
+    t,
+    find.descendant(
+      of: _change,
+      matching: find.byType(LinearProgressIndicator),
+    ),
+    step: _step,
+  );
+}
+
+Future<void> _typeChange(WidgetTester t, String typed) async {
+  for (final (key, text) in [
+    ('account-current-password', samplePassword),
+    ('new-master-password', typed),
+    ('new-master-password-again', typed),
+  ]) {
+    await t.enterText(find.byKey(ValueKey(key)), text);
+  }
+  await t.pump();
+  await _tap(t, find.byKey(const ValueKey('account-password-change')));
 }
 
 void main() {
@@ -600,6 +658,82 @@ void main() {
         ),
         findsOneWidget,
       );
+    },
+  );
+
+  testWidgets(
+    'a master password an organization\'s policy asks more of: signed in, then why and the change, and the vault once it\'s met',
+    (t) async {
+      final s = await _signedIn(t, setup: (s) => s.policy = _policy);
+      await _askedByPolicy(t);
+      // One that doesn't meet it either isn't sent.
+      await _typeChange(t, 'Six purple marsupials share');
+      await pumpUntil(
+        t,
+        find.text('Your organization requires at least 40 characters.'),
+      );
+      expect(s.changes, 0);
+      await _typeChange(t, _new);
+      await pumpUntil(
+        t,
+        find.text('Example Mail'),
+        timeout: const Duration(seconds: 40),
+      );
+      await pumpUntil(t, find.text(passwordChanged));
+      expect(s.changes, 1);
+      expect(_screen, findsNothing);
+    },
+  );
+
+  testWidgets(
+    'every unlock asks for a master password that meets the policy, a PIN\'s too, until the policy is off',
+    (t) async {
+      final s = await _signedIn(
+        t,
+        setup: (s) => s.policy = _policy,
+        seals: true,
+      );
+      await _askedByPolicy(t);
+      final set = await t.runAsync(() => Core.setPin(samplePassword, _pin));
+      expect(set?.ok, isTrue, reason: set?.error);
+      await _lockFromScreen(t);
+      await pumpUntil(t, find.byKey(const ValueKey('unlock-pin')));
+      await t.enterText(find.byKey(const ValueKey('unlock-pin')), _pin);
+      await t.tap(find.text('Unlock'));
+      // No master password was typed, so it says all the policy asks.
+      await _askedByPolicy(
+        t,
+        'Contoso asks more of your master password. A new one needs at least '
+        '40 characters. Set a new one before you go on.',
+      );
+      await _lockFromScreen(t);
+      // Off again: the screen's own sync says so, and the vault opens.
+      s.policy = null;
+      await pumpUntil(t, find.byKey(const ValueKey('pin-or-password')));
+      await _tap(t, find.byKey(const ValueKey('pin-or-password')));
+      await _unlockWithPassword(t);
+      await pumpUntil(t, find.text('Example Mail'));
+      expect(_screen, findsNothing);
+    },
+  );
+
+  testWidgets(
+    'a policy turned on while the vault is open waits for the next unlock, and its sync',
+    (t) async {
+      final s = await _signedIn(t);
+      await pumpUntil(t, find.text('Example Mail'));
+      s.policy = _policy;
+      expect((await t.runAsync(Core.sync))?.ok, isTrue);
+      await t.pump(_step);
+      expect(_screen, findsNothing);
+      // Off when the vault locked, on when its next unlock syncs.
+      s.policy = null;
+      expect((await t.runAsync(Core.sync))?.ok, isTrue);
+      s.policy = _policy;
+      Core().lock();
+      await pumpUntil(t, find.text('Unlock PassBundle'), step: askedIfLocked);
+      await _unlockWithPassword(t);
+      await _askedByPolicy(t);
     },
   );
 }

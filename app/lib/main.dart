@@ -267,15 +267,15 @@ class _PassBundleAppState extends State<PassBundleApp> {
   /// that was open already ([noteUnlocks]).
   Set<String> unlockedBefore = const {};
 
-  /// The accounts "This wasn't me" marked, as each unlocked or as the
-  /// unlock's sync said, each with whether it has a master password: their
-  /// vault waits for a new one (must_change_password.dart). An account that
-  /// locks or signs out is asked again at its next unlock; a vault already
-  /// open isn't interrupted.
-  final mustChange = <String, bool>{};
+  /// The accounts whose vault waits for a new master password, and why, as
+  /// each unlocked or as the unlock's sync said: "This wasn't me" marked it,
+  /// or the one it was unlocked with doesn't meet an organization's policy
+  /// (must_change_password.dart). An account that locks or signs out is asked
+  /// again at its next unlock; a vault already open isn't interrupted.
+  final mustChange = <String, MustChange>{};
 
   /// Each account that unlocked since the last look, whatever unlocked it,
-  /// is marked as its kept sync says ([markIfMustChange]).
+  /// is marked as the core says ([markIfMustChange]).
   void noteUnlocks() {
     final now = {
       for (final a in (accounts['accounts'] as List? ?? const []).cast<Map>())
@@ -288,14 +288,12 @@ class _PassBundleAppState extends State<PassBundleApp> {
     unlockedBefore = now;
   }
 
-  /// Whether the account's kept sync says "This wasn't me" marked it, kept
-  /// in [mustChange] when it does.
+  /// Whether the account needs a new master password before its vault opens,
+  /// kept in [mustChange] when it does.
   bool markIfMustChange(String id) {
-    final flags = core.recoveryFlagsNow(id);
-    if (flags['ok'] != true || flags['mustChangePassword'] != true) {
-      return false;
-    }
-    mustChange[id] = flags['masterPassword'] != false;
+    final why = MustChange.of(core.recoveryFlagsNow(id));
+    if (why == null) return false;
+    mustChange[id] = why;
     return true;
   }
 
@@ -309,7 +307,7 @@ class _PassBundleAppState extends State<PassBundleApp> {
     return true;
   }
 
-  /// A sync says the mark is gone: the vault.
+  /// A sync says nothing asks for a new one any more: the vault.
   void mustChangeCleared(String account) {
     if (!mounted) return;
     setState(() => mustChange.remove(account));
@@ -803,14 +801,14 @@ class _PassBundleAppState extends State<PassBundleApp> {
         server: server ?? '',
         onLeave: () => setState(() => resettingFor = null),
       );
-    } else if (mustChange[Core.account] case final masterPassword?
+    } else if (mustChange[Core.account] case final why?
         when state['state'] == 'unlocked') {
-      // "This wasn't me" marked it: a new master password first.
+      // A new master password first.
       home = MustChangePasswordScreen(
         account: Core.account,
         email: email ?? '',
         server: server ?? '',
-        masterPassword: masterPassword,
+        why: why,
         menu: menu,
         onCleared: () => mustChangeCleared(Core.account),
         onLock: () {
@@ -838,7 +836,7 @@ class _PassBundleAppState extends State<PassBundleApp> {
           refresh();
         },
         onSignInAgain: () => setState(() => signingInAgain = true),
-        // "This wasn't me" as the unlock's sync says it.
+        // What the unlock's sync says asks for a new master password.
         onUnlockSynced: afterUnlockSync,
         // What the gate holds stays out of All accounts too.
         held: {...mustChange.keys},
@@ -878,7 +876,8 @@ class _PassBundleAppState extends State<PassBundleApp> {
             ? 'restoring'
             : screenName(
                 adding ? 'adding' : Core.account,
-                // A screen of its own while "This wasn't me" holds the vault.
+                // A screen of its own while the vault waits for a new
+                // master password.
                 !adding &&
                         state['state'] == 'unlocked' &&
                         mustChange.containsKey(Core.account)

@@ -354,6 +354,7 @@ impl Accounts {
             getting_back,
         };
         accounts.list = kept.iter().map(|id| accounts.app_for(id)).collect();
+        accounts.list.iter().for_each(App::finish_ended_session);
         accounts.find_locals();
         // The local vault the screens showed last, if it's still here.
         let listed = crate::local::listed::read(dir);
@@ -2006,6 +2007,15 @@ impl Accounts {
         }
         self.sweep();
         any
+    }
+
+    /// Each account whose server said its session is over since this was
+    /// last asked: what organizations shared leaves it now (app/access.rs).
+    #[cfg(feature = "ffi")]
+    pub(crate) fn settle_sessions(&mut self) {
+        for app in &mut self.list {
+            app.settle_session();
+        }
     }
 
     /// The computer is about to sleep (or a phone's screen went off): each

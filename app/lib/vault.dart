@@ -33,6 +33,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'access_lost.dart';
 import 'accounts.dart';
 import 'attaching.dart';
 import 'autofill_offer.dart';
@@ -192,13 +193,13 @@ class VaultScreen extends StatefulWidget {
   /// picked from another account is opened in its own account.
   final void Function(String account, VaultStart start)? onOpenIn;
 
-  /// The unlock's sync of this account is done: true when "This wasn't me"
-  /// marks it now, and the vault gives way to a new master password
-  /// (main.dart, must_change_password.dart).
+  /// The unlock's sync of this account is done: true when it asks for a new
+  /// master password now ("This wasn't me", or an organization's policy), and
+  /// the vault gives way to that (main.dart, must_change_password.dart).
   final bool Function(String account)? onUnlockSynced;
 
-  /// The accounts "This wasn't me" marks that are unlocked here (main.dart's
-  /// gate holds each behind a new master password): their items stay out of
+  /// The accounts unlocked here that main.dart's gate holds behind a new
+  /// master password: their items stay out of
   /// "All accounts" and its bulk actions until it's set (the review, RA-R3).
   final Set<String> held;
 
@@ -304,6 +305,18 @@ class VaultScreenState extends State<VaultScreen> {
   /// In the nudge's place while it's due: the check-up the last sync
   /// answered (`providers`, `securityKey`), or null.
   Map<String, dynamic>? twoStepCheckup;
+
+  /// The organizations that can't let the person in until they turn on
+  /// two-step login, by name, as the last sync answered.
+  List<String> twoStepNeeded = const [];
+
+  /// What the person can no longer reach (access_lost.dart), until they
+  /// close it, and the line about two-step login that may go with it.
+  List<String> accessLost = const [];
+  String? accessLostTwoStep;
+
+  /// Signed out, whether what organizations shared went with the session.
+  bool sharedGone = false;
 
   /// Set it up opened the web vault's two-step settings in the browser:
   /// coming back to the app syncs, so a method just set up there ends the
@@ -462,10 +475,66 @@ class VaultScreenState extends State<VaultScreen> {
     );
   }
 
+  /// What the core has to say about access the person lost, now.
+  void checkAccessLost() {
+    if (widget.local) return;
+    final lost = widget.core.accessLost();
+    accessLost = ((lost['lines'] as List?) ?? const []).cast<String>();
+    accessLostTwoStep = lost['twoStep'] as String?;
+  }
+
+  Widget? get accessLostBanner {
+    if (accessLost.isEmpty) return null;
+    void said() {
+      widget.core.accessLostSaid();
+      setState(checkAccessLost);
+    }
+
+    return AccessLostBanner(
+      lines: accessLost,
+      twoStep: accessLostTwoStep,
+      onClose: said,
+      onSetUp: () {
+        said();
+        unawaited(setUpTwoStep());
+      },
+    );
+  }
+
+  /// The two-step login an organization waits for: this account's, as the
+  /// nudge is.
+  Widget? get twoStepNeededBanner =>
+      twoStepNeeded.isEmpty || filter == Filter.everyAccount
+      ? null
+      : TwoStepNeededBanner(names: twoStepNeeded, onSetUp: setUpTwoStep);
+
+  /// A call said its session is over: if it's this vault's, a sync says so
+  /// here (without asking the server: there's no session to ask with), and
+  /// what went with it leaves the screens. Once the call is done with the
+  /// core.
+  bool _askOnceIdle = false;
+  void sessionMayBeOver() {
+    if (!mounted || widget.local || syncing || signedOut) return;
+    if (busy.value) {
+      _askOnceIdle = true;
+      return;
+    }
+    if (widget.core.accessLost()['withoutSession'] == true) unawaited(sync());
+  }
+
+  void _idleAgain() {
+    if (busy.value || !_askOnceIdle) return;
+    _askOnceIdle = false;
+    sessionMayBeOver();
+  }
+
   @override
   void initState() {
     super.initState();
     if (widget.start case final start?) filter = start.filter;
+    checkAccessLost();
+    Core.signedOutSaid.addListener(sessionMayBeOver);
+    busy.addListener(_idleAgain);
     reload();
     lifecycle;
     updates?.addListener(updateFound);
@@ -622,6 +691,8 @@ class VaultScreenState extends State<VaultScreen> {
     settingsAsked.removeListener(openSettings);
     expiringAsked.removeListener(showExpiringIfAsked);
     vaultChanged.removeListener(reload);
+    Core.signedOutSaid.removeListener(sessionMayBeOver);
+    busy.removeListener(_idleAgain);
     lifecycle.dispose();
     search.dispose();
     // The vault closed (it locked, or the person signed out): its websites'
@@ -754,11 +825,18 @@ class VaultScreenState extends State<VaultScreen> {
       twoStepNudge = answer.ok ? twoStepNudgeOf(answer.body) : null;
       twoStepSkipped = answer.ok ? twoStepSkippedOf(answer.body) : null;
       twoStepCheckup = answer.ok ? twoStepCheckupOf(answer.body) : null;
+      twoStepNeeded = ((answer.body['twoStepNeeded'] as List?) ?? const [])
+          .cast<String>();
+      sharedGone = answer.body['sharedGone'] == true;
     });
     if (!answer.ok && !answer.signedOut && !answer.offline) {
       showMessage(context, answer.error ?? 'Couldn\'t sync.');
     }
     reload();
+    final told = accessLost.length;
+    setState(checkAccessLost);
+    if (answer.ok || sharedGone) closeWhatsGone();
+    if (sharedGone || accessLost.length > told) unawaited(Core.forgetCopied());
     // iOS's suggestions above the keyboard, from what's in the vault now.
     Core.suggest();
     // A new master password the sync brought may have turned the PIN off.
@@ -1322,6 +1400,7 @@ class VaultScreenState extends State<VaultScreen> {
     final id = keptOut ? null : editId;
     if (id == null && nowhereToAdd()) return;
     final wide = isWide(context);
+    final name = id == null ? null : widget.core.item(id)?['name'] as String?;
     // An item that asks for the master password gets it before its editor
     // opens, so the editor shows its secrets, not blanks (Android's "Save
     // to PassBundle" opens the editor straight away).
@@ -1346,6 +1425,10 @@ class VaultScreenState extends State<VaultScreen> {
       asDialog: wide,
     );
     if (saved == null || !mounted) return;
+    if (saved.gone) {
+      showMessage(context, notSavedWords(name ?? 'It'), seconds: 8);
+      return;
+    }
     reload();
     setState(() => selected = saved.id.isEmpty ? selected : saved.id);
     // Saved either way; without the sync after it, the rest of the vault
@@ -1662,33 +1745,37 @@ class VaultScreenState extends State<VaultScreen> {
   /// On a phone, an item opens on its own page.
   void open(String id) => Navigator.of(context).push(
     MaterialPageRoute<void>(
-      builder: (_) => ItemPane(
+      builder: (_) => ShowsItem<void>(
         core: widget.core,
         id: id,
-        places: places,
-        server: widget.server,
-        readOnly: readOnly,
-        phone: true,
-        atRisk: atRisk(health[id]),
-        onEdit: () => edit(id),
-        onSaveAsTemplate: () => saveAsTemplate(id),
-        onChanged: reload,
-        onTrash: (name) async {
-          if (await trash(id, name) && mounted) Navigator.of(context).pop();
-        },
-        onArchive: (name, on) async {
-          if (await archive(id, name, on) && mounted) {
-            Navigator.of(context).pop();
-          }
-        },
-        onRestore: (name) async {
-          if (await restore(id, name) && mounted) Navigator.of(context).pop();
-        },
-        onDeleteForever: (name) async {
-          if (await deleteForever(id, name) && mounted) {
-            Navigator.of(context).pop();
-          }
-        },
+        child: ItemPane(
+          core: widget.core,
+          id: id,
+          places: places,
+          server: widget.server,
+          readOnly: readOnly,
+          phone: true,
+          atRisk: atRisk(health[id]),
+          onEdit: () => edit(id),
+          onSaveAsTemplate: () => saveAsTemplate(id),
+          onChanged: reload,
+          onTrash: (name) async {
+            if (await trash(id, name) && mounted) Navigator.of(context).pop();
+          },
+          onArchive: (name, on) async {
+            if (await archive(id, name, on) && mounted) {
+              Navigator.of(context).pop();
+            }
+          },
+          onRestore: (name) async {
+            if (await restore(id, name) && mounted) Navigator.of(context).pop();
+          },
+          onDeleteForever: (name) async {
+            if (await deleteForever(id, name) && mounted) {
+              Navigator.of(context).pop();
+            }
+          },
+        ),
       ),
     ),
   );
@@ -1819,8 +1906,10 @@ class VaultScreenState extends State<VaultScreen> {
       ?pinTurnedOffBanner,
       ?backupBanner,
       ?signedOutBanner,
+      ?accessLostBanner,
       ?offlineBanner,
       ?reminderBanner,
+      ?twoStepNeededBanner,
       ?twoStepNudgeBanner,
     ];
     if (showing.isEmpty) return null;
@@ -1853,9 +1942,7 @@ class VaultScreenState extends State<VaultScreen> {
 
   Widget? get signedOutBanner => signedOut
       ? MaterialBanner(
-          content: const Text(
-            'You\'ve been signed out on the server. Sign in again to get changes.',
-          ),
+          content: Text(sharedGone ? signedOutSharedGoneWords : signedOutWords),
           leading: const Icon(Icons.cloud_off_outlined),
           actions: [
             TextButton(
@@ -2042,6 +2129,7 @@ class VaultScreenState extends State<VaultScreen> {
               ?recoveryBanner,
               ?backupBanner,
               ?signedOutBanner,
+              ?accessLostBanner,
               ?offlineBanner,
               ?reminderBanner,
               Expanded(
@@ -2271,6 +2359,7 @@ class VaultScreenState extends State<VaultScreen> {
         ),
         // The nudge about two-step login, above the list (on the Items tab
         // only).
+        ?twoStepNeededBanner,
         ?twoStepNudgeBanner,
         Expanded(
           child: widget.local
