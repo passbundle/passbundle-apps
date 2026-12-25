@@ -311,6 +311,21 @@ fn stopped_halfway_it_finishes_at_the_next_start() {
 }
 
 #[test]
+fn a_new_sync_reads_whole_whatever_the_last_session_left() {
+    let dir = super::personal_tests::Folder::new();
+    let store = Store::new(&dir.0);
+    let sync = vectors()["sync"].to_string();
+    store.save_sync(&sync).unwrap();
+    // Marked, and never rewritten: a disk that took nothing until now.
+    store.write(MARK, "").unwrap();
+    assert!(!store.sync().unwrap().contains(SHARED));
+    store.save_sync(&sync).unwrap();
+    assert_eq!(store.sync().as_deref(), Some(sync.as_str()));
+    store.finish_ended_session().unwrap();
+    assert_eq!(store.sync().as_deref(), Some(sync.as_str()));
+}
+
+#[test]
 fn every_account_finishes_it_as_the_app_opens_and_a_reader_beside_it_changes_nothing() {
     let dir = super::personal_tests::Folder::new();
     let id = "8d1f0a526f0b4b8e9c551f2e3d4c5b6a";

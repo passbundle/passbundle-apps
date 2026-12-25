@@ -644,6 +644,10 @@ fn no_request_an_account_makes_follows_a_redirect() {
         "health seen",
         server.own_health_seen_by(&mut session).map(|_| ()),
     );
+    redirected(
+        "two-step login needed",
+        server.two_step_needed(&mut session).map(|_| ()),
+    );
     let counts = OwnCounts {
         logins: 1,
         weak: 0,
