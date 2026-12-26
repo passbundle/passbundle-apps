@@ -6,6 +6,7 @@
 // editor closing, with what was typed said to be lost; a server in trouble
 // changing none of it; and someone an organization can't let in without
 // two-step login told so.
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -51,6 +52,9 @@ class _Server {
   /// The organizations that wait for two-step login, by name.
   List<String> waiting = const [];
 
+  /// A sync it was asked for ([asked]) and answers once told to ([answers]).
+  ({Completer<void> asked, Completer<void> answers})? held;
+
   /// The person is out of Contoso.
   void removed({bool twoStep = true}) {
     profile['organizations'] = <dynamic>[];
@@ -62,7 +66,7 @@ class _Server {
     ];
   }
 
-  (int, Object?) reply(String method, String path) {
+  (int, Object?) reply(String method, String path, String body) {
     if (trouble) {
       return (503, {'message': 'The server can\'t do this just now'});
     }
@@ -72,6 +76,16 @@ class _Server {
           : (401, null);
     }
     switch (path) {
+      // The Wi-Fi's login, saved.
+      case '/api/ciphers/$_wifi' when method == 'PUT':
+        final ciphers = sync['ciphers'] as List;
+        final at = ciphers.indexWhere((c) => (c as Map)['id'] == _wifi);
+        ciphers[at] = {
+          ...ciphers[at] as Map<String, dynamic>,
+          ...jsonDecode(body) as Map<String, dynamic>,
+          'revisionDate': '2026-12-25T10:00:00.000Z',
+        };
+        return (200, ciphers[at]);
       case '/api/config':
         return (200, {'version': '2026.6.0'});
       case '/identity/accounts/prelogin':
@@ -105,8 +119,12 @@ class _Server {
   }
 
   Future<void> answer(HttpRequest request) async {
-    await request.drain<void>();
-    final (status, value) = reply(request.method, request.uri.path);
+    final body = await utf8.decodeStream(request);
+    if (held case final held? when request.uri.path == '/api/sync') {
+      held.asked.complete();
+      await held.answers.future;
+    }
+    final (status, value) = reply(request.method, request.uri.path, body);
     request.response
       ..statusCode = status
       ..headers.contentType = ContentType.json;
@@ -344,6 +362,97 @@ void main() {
       'saved.',
     );
   });
+
+  for (final (size, where) in [(_computer, 'a computer'), (_phone, 'a phone')]) {
+    testWidgets(
+      'on $where, what\'s typed in the editor stays through a slow sync and leaving the app twice meanwhile, and saves',
+      (t) async {
+        if (size == _phone) PhoneStandIn(t);
+        final s = await _open(t, size: size);
+        // As on a computer with someone at it, whatever this one says.
+        Core().testOsQuiet(true);
+        addTearDown(() => Core().testOsQuiet(false));
+        final chosen = Core().setPreferences({
+          'lockAfterMinutes': 15,
+          'lockOnSleep': false,
+        });
+        expect(chosen.ok, isTrue, reason: chosen.error);
+        await t.tap(find.text('Office Wi-Fi'));
+        await t.pumpAndSettle();
+        await t.tap(find.widgetWithText(OutlinedButton, 'Edit'));
+        await t.pumpAndSettle();
+        await t.enterText(find.widgetWithText(TextField, 'Office Wi-Fi'), 'Ha');
+        await t.pump();
+
+        // Its server takes its time: the core is busy until it answers.
+        final held = (await t.runAsync(
+          () async => (asked: Completer<void>(), answers: Completer<void>()),
+        ))!;
+        s.held = held;
+        final vault = t.state<VaultScreenState>(
+          find.byType(VaultScreen, skipOffstage: false),
+        );
+        late final Future<void> synced;
+        await t.runAsync(() {
+          synced = vault.sync();
+          return held.asked.future;
+        });
+
+        void through(List<AppLifecycleState> states) =>
+            states.forEach(t.binding.handleAppLifecycleStateChanged);
+        Future<void> leaveAndComeBack() async {
+          through([
+            AppLifecycleState.inactive,
+            AppLifecycleState.hidden,
+            if (size == _phone) AppLifecycleState.paused,
+          ]);
+          await t.pump(const Duration(seconds: 5));
+          through([
+            if (size == _phone) AppLifecycleState.hidden,
+            AppLifecycleState.inactive,
+            AppLifecycleState.resumed,
+          ]);
+          // The server hasn't answered: the same sync still has the core.
+          expect(
+            Core().accountsNow(),
+            isNull,
+            reason: 'coming back waited until the sync gave up',
+          );
+          await t.pump();
+          // Longer than the app waits before it looks at the core again.
+          await t.pump(const Duration(seconds: 3));
+        }
+
+        await leaveAndComeBack();
+        expect(find.text('Edit login'), findsOneWidget);
+        await t.enterText(find.widgetWithText(TextField, 'Ha'), 'Hall');
+        await leaveAndComeBack();
+        expect(find.text('Edit login'), findsOneWidget);
+        expect(find.widgetWithText(TextField, 'Hall'), findsOneWidget);
+        // Nor did anything after coming back wait for it.
+        expect(Core().accountsNow(), isNull);
+
+        s.held = null;
+        await t.runAsync(() {
+          held.answers.complete();
+          return synced;
+        });
+        expect(vault.signedOut, isFalse);
+        expect(Core().accountsNow(), isNotNull);
+        await t.pump(const Duration(seconds: 3));
+        expect(find.text('Edit login'), findsOneWidget);
+        expect(find.widgetWithText(TextField, 'Hall'), findsOneWidget);
+
+        await t.tap(find.widgetWithText(FilledButton, 'Save'));
+        await pumpUntilGone(
+          t,
+          find.text('Edit login'),
+          step: const Duration(milliseconds: 300),
+        );
+        expect(Core().item(_wifi)?['name'], 'Hall');
+      },
+    );
+  }
 }
 
 /// The vault's own sync, as pulling the list down or its button starts it.

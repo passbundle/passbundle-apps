@@ -205,6 +205,17 @@ impl LockWatch {
                 .is_some_and(|(by, by_wall)| now >= by || wall >= by_wall);
         checked.is_some() || unpicked
     }
+
+    /// Whether it locks because the app left the screen (`App::left`).
+    pub fn locks_on_leaving(&self) -> bool {
+        self.held.immediately()
+    }
+
+    /// Whether it locks because the computer sleeps, or a phone's screen went
+    /// off (`App::sleeping`).
+    pub fn locks_on_sleep(&self) -> bool {
+        self.held.lock_on_sleep
+    }
 }
 
 /// What this computer's OS says right now.

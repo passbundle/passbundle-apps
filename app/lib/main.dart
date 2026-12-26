@@ -42,7 +42,7 @@ import 'theme.dart';
 import 'unlocked_reset.dart';
 import 'updates.dart';
 import 'vault.dart';
-import 'widgets.dart' show whileBusy;
+import 'widgets.dart' show WhenFree, whileBusy;
 import 'window_chrome.dart';
 
 final measuring = testSetting('PB_MEASURE') == '1';
@@ -442,21 +442,62 @@ class _PassBundleAppState extends State<PassBundleApp> {
       // "Immediately" locks as the app leaves the screen: each account whose
       // choice, or policy, that is.
       onHide: () {
-        if (anyUnlocked && core.left()['locked'] == true) refresh();
+        whenBack.stop();
+        if (anyUnlocked) lockIfSaid(core.left());
       },
-      // Back: check at once, before the vault is in front of anyone. Android's
-      // autofill may have unlocked an account meanwhile (it runs in this
-      // process), and then the vault shows, if its time isn't up.
-      onShow: () {
-        if (seen(core.accounts()) != seen(accounts)) refresh();
-        if (anyUnlocked) tick();
-        // Back locked: the phone's lock screen asks for the biometric.
-        if (!adding && core.state()['state'] == 'locked') {
-          setState(() => biometricAsks = biometricAsksTaken + 1);
-        }
-      },
+      onShow: cameBack,
     );
     watch();
+  }
+
+  /// The app is back in front, and the core hasn't answered yet: what waits
+  /// until it's free ([cameBack]).
+  late final whenBack = WhenFree(lookBack);
+
+  /// Back in front: whether to lock is checked at once, before the vault is
+  /// in front of anyone, also while the core is busy with a slower call (a
+  /// sync, say), which nothing here waits for ([tick]).
+  void cameBack() {
+    if (anyUnlocked) tick();
+    // Back locked: the phone's lock screen asks for the biometric.
+    askBiometric();
+    if (!lookBack()) whenBack.start();
+  }
+
+  /// The accounts as they are now that the app is back, once the core is
+  /// free: whether it was. Android's autofill may have unlocked an account
+  /// meanwhile (it runs in this process), and then the vault shows, if its
+  /// time isn't up.
+  bool lookBack() {
+    final locked = state['state'] == 'locked';
+    if (!look()) return false;
+    if (anyUnlocked) tick();
+    if (!locked) askBiometric();
+    return true;
+  }
+
+  void askBiometric() {
+    if (adding || state['state'] != 'locked') return;
+    setState(() => biometricAsks = biometricAsksTaken + 1);
+  }
+
+  /// Shows the accounts as the core has them now, if anything changed:
+  /// false, and nothing is shown, while the core is busy with a slower call,
+  /// which this doesn't wait for.
+  bool look() {
+    final now = core.accountsNow();
+    if (now?['accounts'] is! List) return false;
+    final waited = pendingLocks.isNotEmpty;
+    pendingLocks.clear();
+    if (waited || seen(now!) != seen(accounts)) refresh(read: now);
+    return true;
+  }
+
+  /// What the core said to leaving the screen, or to going to sleep: an
+  /// account that locks for it shows locked at once, also when the core is
+  /// busy and locks it only as soon as it isn't.
+  void lockIfSaid(Map<String, dynamic> said) {
+    if (said['locked'] == true || said['busy'] == true) tick();
   }
 
   /// Whether any account is unlocked: then the core is asked whether to lock.
@@ -479,16 +520,19 @@ class _PassBundleAppState extends State<PassBundleApp> {
     lockedRecoveries.removeListener(lockedChanged);
     lockedRecoveries.stop();
     lifecycle.dispose();
+    whenBack.stop();
     ticker?.cancel();
     HardwareKeyboard.instance.removeHandler(keyPressed);
     computer.setMethodCallHandler(null);
     super.dispose();
   }
 
-  void refresh({bool withPassword = false}) {
+  /// Shows the accounts as they are now: as the core says, or as it just did
+  /// ([read], from [Core.accountsNow]).
+  void refresh({bool withPassword = false, Map<String, dynamic>? read}) {
     final before = signedIn;
     setState(() {
-      accounts = core.accounts();
+      accounts = read ?? core.accounts();
       noteUnlocks();
       if (setupScreen != null) {
         final stillOpen = (accounts['accounts'] as List).cast<Map>().any(
@@ -500,7 +544,12 @@ class _PassBundleAppState extends State<PassBundleApp> {
       }
       // The one the core shows, unless another is being added.
       if (!adding) Core.account = accounts['active'] as String? ?? '';
-      state = core.state();
+      // The accounts' answer has the state of the one it shows.
+      if (read == null) {
+        state = core.state();
+      } else if (!adding) {
+        state = read;
+      }
       if (localVaultsHere) localAllowed = core.localVaultsAllowed();
       signingInAgain = false;
       if (signingInAfterChange?.account != Core.account) {
@@ -747,30 +796,34 @@ class _PassBundleAppState extends State<PassBundleApp> {
   /// shows as it is.
   void tick() {
     final ticked = core.tick();
-    if (ticked['busy'] == true) {
-      // Their time was up while the core was busy: they lock as soon as it
-      // isn't, and show locked now.
-      final now = {
-        for (final id in (ticked['lockedNow'] as List? ?? const []))
-          id as String,
-      };
-      if (now.isNotEmpty) showLocked(now);
-      return;
+    final waits = ticked['busy'] == true;
+    if (!waits) {
+      final same =
+          pendingLocks.isEmpty &&
+          ticked['locked'] != true &&
+          seen(ticked) == seen(accounts);
+      if (same || look()) return;
     }
-    if (pendingLocks.isNotEmpty) {
-      pendingLocks.clear();
-      refresh();
-      return;
-    }
-    if (ticked['locked'] == true || seen(ticked) != seen(accounts)) refresh();
+    // The core is busy: an account whose time is up locks as soon as it
+    // isn't, and one that isn't open is locked already. Both show locked
+    // now: that the core can't say more yet never means "still unlocked".
+    final open = {
+      if (waits)
+        ...(ticked['open'] as List? ?? const []).cast<String>()
+      else
+        for (final a in (ticked['accounts'] as List? ?? const []).cast<Map>())
+          if (a['state'] == 'unlocked') a['id'] as String,
+    };
+    final now = {
+      for (final a in (accounts['accounts'] as List? ?? const []).cast<Map>())
+        if (a['state'] == 'unlocked' && !open.contains(a['id']))
+          a['id'] as String,
+    };
+    if (now.isNotEmpty) showLocked(now);
   }
 
   Future<void> fromComputer(MethodCall call) async {
-    if (call.method == 'sleeping' &&
-        anyUnlocked &&
-        core.sleeping()['locked'] == true) {
-      refresh();
-    }
+    if (call.method == 'sleeping' && anyUnlocked) lockIfSaid(core.sleeping());
     // The Mac's PassBundle menu, Settings… (Command-comma): the vault
     // shown opens them; locked, there's nothing to set yet.
     if (call.method == 'settings' && state['state'] == 'unlocked') {

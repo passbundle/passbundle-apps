@@ -89,7 +89,7 @@ void main() {
   );
 
   testWidgets(
-    'locked while a slow call has the core, the app shows it the next time it asks',
+    'locked while a slow call has the core, the app shows it the next time it asks, during that call',
     (tester) async {
       await unlockSample(tester);
       // A server that takes its time to answer.
@@ -122,21 +122,23 @@ void main() {
         );
         return asked.future;
       });
+      // The app asks, and hears which accounts are open: not this one.
+      await tester.pump(askedIfLocked);
+      await tester.pump();
+      expect(find.text('Unlock PassBundle'), findsOneWidget);
+      expect(find.text('Backup service'), findsNothing);
+      // That call hasn't ended yet.
       expect(Core().tick()['busy'], isTrue);
-      // The app asks, and isn't told.
-      await tester.pump(const Duration(seconds: 3));
-      expect(find.text('Unlock PassBundle'), findsNothing);
       await tester.runAsync(() {
         answer.complete();
         return slow;
       });
       busy.value = false;
-      // Free again: the app's next question has its answer.
-      await pumpUntil(
-        tester,
-        find.text('Unlock PassBundle'),
-        step: askedIfLocked,
-      );
+      // Free again: it's still locked.
+      await tester.pump(askedIfLocked);
+      await tester.pump();
+      expect(Core().state()['state'], 'locked');
+      expect(find.text('Unlock PassBundle'), findsOneWidget);
       expect(find.text('Backup service'), findsNothing);
     },
   );

@@ -5355,9 +5355,13 @@ fn any_unlocked(accounts: &Accounts) -> bool {
 /// (`active`, `accounts`, as `pb_accounts`), so the screens see one that
 /// locked or unlocked some other way (autofill, say). While the app is busy
 /// with a slower call, `busy` is true, and each account whose time is up by
-/// what the accounts last said (and any use since) is in `lockedNow`: it
-/// locks, or signs out where its policy says so, as soon as that call is
-/// done, before anything can read it, and the screens show it locked now.
+/// what the accounts last said (and any use since), or that locks because
+/// the app left the screen or the computer slept meanwhile, is in
+/// `lockedNow`: it locks, or signs out where its policy says so, as soon as
+/// that call is done, before anything can read it, and the screens show it
+/// locked now. `open` has the others that were unlocked as that call began:
+/// one the screens show unlocked that isn't among them locked some other way
+/// before it, and they show it locked too.
 #[no_mangle]
 pub extern "C" fn pb_tick() -> *mut c_char {
     // Asked outside the app's lock: on Linux it's a D-Bus call.
@@ -5376,15 +5380,19 @@ pub extern "C" fn pb_tick() -> *mut c_char {
         // and with any use since, locks as soon as the slower call is done
         // (`notices`); the screens show it locked now (`lockedNow`).
         let (now, wall) = (Instant::now(), SystemTime::now());
-        let mut due = Vec::new();
+        // The app left the screen, or the computer slept, meanwhile: those
+        // that lock for it do so as that call ends, too.
+        let left = LEFT_NOTICE.load(Ordering::SeqCst);
+        let slept = SLEEP_NOTICE.load(Ordering::SeqCst);
+        let (mut due, mut open) = (Vec::new(), Vec::new());
         WATCHES
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .retain(|(id, watch)| {
-                let up = watch.due(&readings, now, wall);
-                if up {
-                    due.push(id.clone());
-                }
+                let up = watch.due(&readings, now, wall)
+                    || left && watch.locks_on_leaving()
+                    || slept && watch.locks_on_sleep();
+                if up { &mut due } else { &mut open }.push(id.clone());
                 !up
             });
         for id in &due {
@@ -5394,6 +5402,7 @@ pub extern "C" fn pb_tick() -> *mut c_char {
             "busy": true,
             "locked": !due.is_empty(),
             "lockedNow": due,
+            "open": open,
             "unlocked": true,
         }))
     })

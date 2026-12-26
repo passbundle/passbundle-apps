@@ -68,7 +68,14 @@ fn folder(name: &str) -> PathBuf {
 /// server, which answers a refresh of the session `late` seconds late (0: at
 /// once). Its id on this device, and its master password.
 fn signed_in(name: &str, late: Arc<AtomicU64>) -> (String, String) {
+    signed_in_under(name, late, json!([]))
+}
+
+/// `signed_in`, to a server whose organizations have these policies.
+fn signed_in_under(name: &str, late: Arc<AtomicU64>, policies: Value) -> (String, String) {
     let v = core_vectors();
+    let mut sync = v["sync"].clone();
+    sync["policies"] = policies;
     let email = v["account"]["salt"].as_str().unwrap().to_owned();
     let password = v["account"]["password"].as_str().unwrap().to_owned();
     let account = v["account"]["pbkdf2"].clone();
@@ -85,6 +92,7 @@ fn signed_in(name: &str, late: Arc<AtomicU64>) -> (String, String) {
                     }),
                 ))
             }
+            ("GET", path) if path.starts_with("/api/sync") => Some((200, sync.clone())),
             _ => None,
         });
     let dir = folder(name);
@@ -336,6 +344,86 @@ fn auto_lock_while_the_app_is_busy_is_decided_on_time_and_use_meanwhile_counts()
     }
     assert_eq!(state(&local), "locked");
     answer(pb_test_os_quiet(false));
+}
+
+/// The app left the screen, or the computer went to sleep, during a slower
+/// call: the next tick says at once which accounts lock for it, and which stay
+/// open, so the screens never take "busy" for "still unlocked".
+#[test]
+fn leaving_or_sleep_while_the_app_is_busy_says_at_once_who_locks_and_who_stays_open() {
+    let _bridge = bridge();
+    // Its organization has it lock as the app leaves the screen.
+    let immediately = json!([{
+        "id": "p-lock", "organizationId": "o", "type": 9, "enabled": true,
+        "data": { "type": "immediately", "action": "lock" }, "object": "policy",
+    }]);
+    let (id, password) = signed_in_under("left", Arc::default(), immediately);
+    let account = c(&id);
+    let typed = "correct horse battery staple, kept here";
+    unsafe {
+        answer(pb_test_os_quiet(true));
+        let name = c("Stays");
+        let made = answer(pb_local_make(name.as_ptr(), typed.as_ptr(), typed.len()));
+        assert_eq!(made["ok"], true, "{made}");
+        let local_id = made["id"].as_str().unwrap().to_owned();
+        let local = c(&local_id);
+        let prefer = |id: &CString, choices: &str| {
+            let choices = c(choices);
+            let set = answer(pb_set_preferences(id.as_ptr(), choices.as_ptr()));
+            assert_eq!(set["ok"], true, "{set}");
+        };
+        let most = 20_000;
+
+        // One locks as the app leaves the screen, the other after a while.
+        prefer(&account, r#"{"lockAfterMinutes":15,"lockOnSleep":false}"#);
+        prefer(&local, r#"{"lockAfterMinutes":15,"lockOnSleep":false}"#);
+        answer(pb_test_hold(most));
+        let ticked = answer(pb_tick());
+        assert_eq!(ticked["lockedNow"], json!([]), "{ticked}");
+        assert_eq!(ticked["open"].as_array().unwrap().len(), 2, "{ticked}");
+        assert_eq!(answer(pb_left())["busy"], true);
+        let ticked = answer(pb_tick());
+        assert_eq!(ticked["lockedNow"], json!([id]), "{ticked}");
+        assert_eq!(ticked["open"], json!([local_id]), "{ticked}");
+        // Said once, and never open again while the app is busy.
+        let ticked = answer(pb_tick());
+        assert_eq!(ticked["lockedNow"], json!([]), "{ticked}");
+        assert_eq!(ticked["open"], json!([local_id]), "{ticked}");
+        answer(pb_test_let_go());
+        assert_eq!(state(&account), "locked");
+        assert_eq!(state(&local), "unlocked");
+
+        // Sleep locks the one that chose it. The one locked before isn't open.
+        prefer(&local, r#"{"lockAfterMinutes":15,"lockOnSleep":true}"#);
+        answer(pb_test_hold(most));
+        assert_eq!(answer(pb_sleeping())["busy"], true);
+        let ticked = answer(pb_tick());
+        assert_eq!(ticked["lockedNow"], json!([local_id]), "{ticked}");
+        assert_eq!(ticked["open"], json!([]), "{ticked}");
+        answer(pb_test_let_go());
+        assert_eq!(state(&local), "locked");
+
+        // What left the screen then is done with: the next busy call locks
+        // nobody for it.
+        let typed = c(&password);
+        let unlocked = answer(pb_unlock(account.as_ptr(), typed.as_ptr()));
+        assert_eq!(unlocked["ok"], true, "{unlocked}");
+        answer(pb_test_hold(most));
+        let ticked = answer(pb_tick());
+        assert_eq!(ticked["open"], json!([id]), "{ticked}");
+        answer(pb_test_let_go());
+        assert_eq!(state(&account), "unlocked");
+
+        // Sleep locks nobody who didn't choose it.
+        answer(pb_test_hold(most));
+        assert_eq!(answer(pb_sleeping())["busy"], true);
+        let ticked = answer(pb_tick());
+        assert_eq!(ticked["lockedNow"], json!([]), "{ticked}");
+        assert_eq!(ticked["open"], json!([id]), "{ticked}");
+        answer(pb_test_let_go());
+        assert_eq!(state(&account), "unlocked");
+        answer(pb_test_os_quiet(false));
+    }
 }
 
 /// What the app's tests of a slow connection stand on: the core is held until
