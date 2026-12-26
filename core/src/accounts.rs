@@ -42,7 +42,7 @@ use std::time::{Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
-use crate::app::{App, Prepared, SsoStart, SsoWait, State, Step};
+use crate::app::{App, NotChanged, Prepared, SsoStart, SsoWait, State, Step};
 use crate::autolock::{Readings, Reason};
 use crate::crypto::SymmetricKey;
 use crate::error::{Error, Result};
@@ -146,6 +146,13 @@ pub struct Summary {
     pub unlocked: bool,
     pub name: Option<String>,
     pub tone: String,
+    /// The sign-in to it that waits for what comes after the master password
+    /// (`App::waiting_sign_in`).
+    pub signing_in: Option<u32>,
+    /// Locking ended one that waited (`App::sign_in_ended`).
+    pub sign_in_ended: bool,
+    /// `App::locks`.
+    pub locks: u32,
 }
 
 pub struct Accounts {
@@ -1072,6 +1079,9 @@ impl Accounts {
                     unlocked: app.vault().is_some(),
                     name: label.name,
                     tone: label.tone,
+                    signing_in: app.waiting_sign_in(),
+                    sign_in_ended: app.sign_in_ended(),
+                    locks: app.locks(),
                 }
             })
             .collect()
@@ -1448,6 +1458,12 @@ impl Accounts {
         self.after(&id, asked)
     }
 
+    /// The sign-in that waits for what comes after the master password, by
+    /// its account's count (`App::waiting_sign_in`): one at most does.
+    pub fn waiting_sign_in(&self) -> Option<u32> {
+        self.get(self.signing_in.as_deref()?)?.waiting_sign_in()
+    }
+
     /// Whether a request to sign in with a device waits for its answer, for
     /// the account being signed in to.
     pub fn asking_device(&self) -> bool {
@@ -1567,17 +1583,18 @@ impl Accounts {
         result
     }
 
-    pub fn change_master_password(&mut self, id: &str, current: &str, new: &str) -> Result<Step> {
+    pub fn change_master_password(
+        &mut self,
+        id: &str,
+        current: &str,
+        new: &str,
+    ) -> std::result::Result<Step, NotChanged> {
         let step = self
             .app_kept(id)
             .ok_or(Error::SignedOut)?
-            .change_master_password(current, new);
-        if step.is_ok() {
-            self.give_up_others(id);
-            self.after(id, step)
-        } else {
-            step
-        }
+            .change_master_password(current, new)?;
+        self.give_up_others(id);
+        self.after(id, Ok(step)).map_err(NotChanged::after)
     }
 
     /// A save of a new master password from a device that still unlocks
@@ -1860,7 +1877,37 @@ impl Accounts {
         if let Some(vault) = self.local(id) {
             vault.lock();
         } else if let Some(app) = self.app_kept(id) {
-            app.lock();
+            app.lock_for_good();
+        }
+        self.settle_sign_in();
+    }
+
+    /// An account whose time was up while a call asked for before that still
+    /// waited, as that call ends: locked again if the call opened it. A
+    /// sign-in the call left waiting for its code goes on
+    /// (`App::lock_by_time`).
+    pub fn lock_by_time(&mut self, id: &str) {
+        if let Some(vault) = self.local(id) {
+            vault.lock();
+        } else if self.is_unlocked(id) {
+            self.getting_back.leave();
+            if let Some(app) = self.app_kept(id) {
+                app.lock_by_time();
+            }
+        }
+    }
+
+    /// After locking: a sign-in that ended with it is no longer the one
+    /// under way.
+    fn settle_sign_in(&mut self) {
+        let ended = |app: &App| !app.signing_in();
+        let Some(id) = self.signing_in.clone() else {
+            return;
+        };
+        if self.list.iter().any(|app| app.id() == id && ended(app)) {
+            self.signing_in = None;
+            // A lost second step's steps go with the sign-in they're on.
+            self.getting_back.sign_in_given_up(&id);
         }
     }
 
@@ -1971,6 +2018,7 @@ impl Accounts {
                 locked.push((vault.id().as_str().to_owned(), reason));
             }
         }
+        self.settle_sign_in();
         self.sweep();
         locked
     }
@@ -2031,6 +2079,7 @@ impl Accounts {
         for vault in &mut self.locals {
             any |= vault.sleeping();
         }
+        self.settle_sign_in();
         self.sweep();
         any
     }
@@ -2070,8 +2119,9 @@ impl Accounts {
         }
     }
 
-    /// What deciding each open account's time takes (`App::watch`), by its
-    /// id, for while the app is busy.
+    /// What deciding each open account's time takes, or that of one with a
+    /// sign-in waiting for its code (`App::watch`), by its id, for while the
+    /// app is busy.
     pub fn watches(&self) -> Vec<(String, crate::autolock::LockWatch)> {
         let accounts = self
             .list
@@ -2085,14 +2135,15 @@ impl Accounts {
         accounts.chain(locals).collect()
     }
 
-    /// An account whose time was up while the app was busy: it locks, or
-    /// signs out where its policy says so (`App::time_up_now`).
-    pub fn time_up(&mut self, id: &str) {
+    /// An account that was to lock while the app was busy, and why: it does,
+    /// or signs out where its policy says so (`App::time_up_now`).
+    pub fn time_up(&mut self, id: &str, why: Reason) {
         if let Some(vault) = self.local(id) {
             vault.time_up_now();
         } else if let Some(app) = self.app_kept(id) {
-            app.time_up_now();
+            app.time_up_now(why);
         }
+        self.settle_sign_in();
         self.sweep();
     }
 

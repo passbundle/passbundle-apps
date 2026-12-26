@@ -438,7 +438,17 @@ void main() {
           return synced;
         });
         expect(vault.signedOut, isFalse);
-        expect(Core().accountsNow(), isNotNull);
+        // The core is free again. Not at that very moment: the app asks it a
+        // few short things as a sync ends.
+        final free = await t.runAsync(() async {
+          final end = DateTime.now().add(const Duration(seconds: 25));
+          while (Core().accountsNow() == null) {
+            if (DateTime.now().isAfter(end)) return false;
+            await Future<void>.delayed(const Duration(milliseconds: 5));
+          }
+          return true;
+        });
+        expect(free, isTrue);
         await t.pump(const Duration(seconds: 3));
         expect(find.text('Edit login'), findsOneWidget);
         expect(find.widgetWithText(TextField, 'Hall'), findsOneWidget);

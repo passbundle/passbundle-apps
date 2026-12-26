@@ -935,7 +935,11 @@ impl App {
 
     /// Once the server accepts the change the old session and password
     /// must stop working here, even if the next sign-in needs a second step.
-    pub fn change_master_password(&mut self, current: &str, new: &str) -> Result<Step> {
+    pub fn change_master_password(
+        &mut self,
+        current: &str,
+        new: &str,
+    ) -> std::result::Result<Step, NotChanged> {
         let hash = self.checked_hash(current)?;
         let mut sync = self.kept_profile()?;
         let settings = self.settings.as_ref().ok_or(Error::SignedOut)?;
@@ -963,7 +967,8 @@ impl App {
             current: &hash,
             new: &new_hash,
             key: &key,
-        })?;
+        })
+        .map_err(NotChanged::sent)?;
         self.lock();
         if let Some(settings) = &self.settings {
             super::forget_refresh_token(&*self.secrets, &self.store, settings);
@@ -984,6 +989,82 @@ impl App {
             &RememberCheck::started(SystemTime::now()).text(),
         );
         self.sign_in(&server, &email, new)
+            .map_err(NotChanged::after)
+    }
+}
+
+/// Whether the server took a new master password, for what the person is
+/// told when they can't go on with it at once (docs/core.md, "A new master
+/// password's answer").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Took {
+    Yes,
+    No,
+    /// It may have: nothing says.
+    Unsure,
+}
+
+impl Took {
+    pub fn name(self) -> &'static str {
+        match self {
+            Took::Yes => "yes",
+            Took::No => "no",
+            Took::Unsure => "unsure",
+        }
+    }
+
+    /// What an error of the request itself says. No: nothing was sent (this
+    /// device refused it, or found no server to send it to), or the server
+    /// refused it. A connection that dropped, no answer in time, a server or
+    /// a gateway in trouble (5xx, or a 408), and an answer that can't be read
+    /// say nothing: the server may have it.
+    pub fn of(error: &Error) -> Took {
+        use crate::error::Unreached;
+        match error {
+            Error::Status(status) if *status >= 500 || *status == 408 => Took::Unsure,
+            Error::Malformed(_) | Error::Redirected(_) => Took::Unsure,
+            Error::Network { why, .. } => match why {
+                Unreached::NotFound | Unreached::Certificate => Took::No,
+                Unreached::NoAnswer | Unreached::TimedOut => Took::Unsure,
+            },
+            _ => Took::No,
+        }
+    }
+}
+
+/// A change of the master password that didn't finish: whether the server
+/// has the new one, and why.
+#[derive(Debug, PartialEq)]
+pub struct NotChanged {
+    pub took: Took,
+    pub why: Error,
+}
+
+impl NotChanged {
+    /// The request with the new one failed.
+    fn sent(why: Error) -> NotChanged {
+        NotChanged {
+            took: Took::of(&why),
+            why,
+        }
+    }
+
+    /// The server has it: signing in with it is what failed.
+    pub(crate) fn after(why: Error) -> NotChanged {
+        NotChanged {
+            took: Took::Yes,
+            why,
+        }
+    }
+}
+
+/// Before anything was sent.
+impl From<Error> for NotChanged {
+    fn from(why: Error) -> NotChanged {
+        NotChanged {
+            took: Took::No,
+            why,
+        }
     }
 }
 

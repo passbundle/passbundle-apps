@@ -21,13 +21,21 @@
 // opens the vault, signed in again (main.dart, [AccountPasswordChanged]).
 // The master password and the PIN go to the core and their fields are
 // cleared at once; what the core keeps for the reset goes when it's saved or
-// left, or the account locks.
+// left, or the account locks. A save's answer that comes when the account
+// locked meanwhile, and these pages are gone, goes to main.dart
+// (account_password.dart, [latePasswordAnswers]).
 import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import 'account_password.dart' show AccountPasswordChanged;
+import 'account_password.dart'
+    show
+        AccountPasswordChanged,
+        LatePasswordAnswer,
+        latePasswordAnswers,
+        movedOn,
+        passwordDidntChange;
 import 'core.dart';
 import 'getting_back.dart'
     show
@@ -48,6 +56,14 @@ const setNewHere = 'Set a new master password on this device';
 const resetTitle = 'Set a new master password';
 const dontRemember = "I don't remember it";
 const passwordWasChanged = 'Your master password was changed.';
+
+/// The save went out, and its answer never came, or can't be read: this
+/// device unlocks as it did, and the server signs it out if it has the new
+/// one. Whoever is here forgot the old one, so it isn't mentioned.
+const cantTellPasswordSet =
+    "PassBundle lost the connection while setting your new master password, "
+    "so it can't tell whether it was set. Unlock the way you did before. If "
+    "you're then asked to sign in, try the new one.";
 const _anyDevice =
     'Until then your old one still works, and any of your devices can cancel this.';
 
@@ -603,11 +619,41 @@ class UnlockedResetScreenState extends State<UnlockedResetScreen> {
       return;
     }
     setState(() => working = true);
-    took(
-      _ResetSecondStepCalls.stage(
-        await whileBusy(() => Core.resetSave(account)),
-      ),
-    );
+    took(await save(() => whileBusy(() => Core.resetSave(account))));
+  }
+
+  /// A save, and where it got to ([_ResetSecondStepCalls.stage]). These
+  /// pages go when the account locks: main.dart hears it then.
+  Future<Answer> save(Future<Answer> Function() asks) async {
+    final asked = movedOn;
+    final answer = _ResetSecondStepCalls.stage(await asks());
+    if (!mounted) savedLate(answer, asked);
+    return answer;
+  }
+
+  /// A save's answer ([stage]'s) once these pages are gone.
+  void savedLate(Answer answer, int asked) {
+    final body = answer.body;
+    final stage = answer.ok ? body['stage'] : null;
+    if (stage == 'waiting') resetsWaiting.value++;
+    latePasswordAnswers.value = stage == 'done'
+        ? LatePasswordAnswer.changed(changed(body), asked)
+        : LatePasswordAnswer.words(
+            account,
+            (context) => stage == 'waiting'
+                ? waits(context, body)
+                : body['changed'] == 'unsure'
+                ? cantTellPasswordSet
+                : [passwordDidntChange, ?answer.error].join(' '),
+            asked,
+          );
+  }
+
+  /// Why the new master password waits, and until when: a save's answer.
+  static String waits(BuildContext context, Map<String, dynamic> saved) {
+    final ends = DateTime.tryParse('${saved['endsAt']}');
+    final when = ends == null ? '${saved['endsAt']}' : waitEnds(context, ends);
+    return whyItWaits(saved['unlockedWith'] as String?, when);
   }
 
   /// Where a save got to ([_ResetSecondStepCalls.stage]): waiting, the
@@ -660,7 +706,10 @@ class UnlockedResetScreenState extends State<UnlockedResetScreen> {
   /// in again with the new master password. main.dart opens the vault, or
   /// the sign-in screen at the step that sign-in waits on, or why it didn't
   /// finish.
-  void done(Map<String, dynamic> body) {
+  void done(Map<String, dynamic> body) => changed(body).dispatch(context);
+
+  /// What main.dart hears of it.
+  AccountPasswordChanged changed(Map<String, dynamic> body) {
     final why = body['signInError'] as String?;
     final answer = why == null
         ? Answer(body)
@@ -673,11 +722,7 @@ class UnlockedResetScreenState extends State<UnlockedResetScreen> {
               if (why.isNotEmpty) why,
             ].join(' '),
           });
-    AccountPasswordChanged(
-      account,
-      answer,
-      said: passwordWasChanged,
-    ).dispatch(context);
+    return AccountPasswordChanged(account, answer, said: passwordWasChanged);
   }
 
   Widget _quiet(String label, VoidCallback? onPressed) => TextButton(
@@ -798,28 +843,21 @@ class UnlockedResetScreenState extends State<UnlockedResetScreen> {
     ],
   );
 
-  Widget _waiting(BuildContext context) {
-    final ends = DateTime.tryParse('${saved['endsAt']}');
-    final when = ends == null ? '${saved['endsAt']}' : waitEnds(context, ends);
-    return Centered(
-      children: [
-        heading(context, resetTitle, widget.email, detail: _host),
-        Semantics(
-          liveRegion: true,
-          child: Text(
-            whyItWaits(saved['unlockedWith'] as String?, when),
-            key: const ValueKey('reset-waits'),
-          ),
-        ),
-        const SizedBox(height: 16),
-        FilledButton(
-          key: const ValueKey('reset-waiting-done'),
-          onPressed: widget.onLeave,
-          child: const Text('Done'),
-        ),
-      ],
-    );
-  }
+  Widget _waiting(BuildContext context) => Centered(
+    children: [
+      heading(context, resetTitle, widget.email, detail: _host),
+      Semantics(
+        liveRegion: true,
+        child: Text(waits(context, saved), key: const ValueKey('reset-waits')),
+      ),
+      const SizedBox(height: 16),
+      FilledButton(
+        key: const ValueKey('reset-waiting-done'),
+        onPressed: widget.onLeave,
+        child: const Text('Done'),
+      ),
+    ],
+  );
 
   @override
   Widget build(BuildContext context) => PopScope(
@@ -833,7 +871,7 @@ class UnlockedResetScreenState extends State<UnlockedResetScreen> {
         key: ObjectKey(offer),
         offer: offer,
         recovery: true,
-        calls: _ResetSecondStepCalls(account),
+        calls: _ResetSecondStepCalls(account, save),
         onSignedIn: () {},
         onStage: took,
         onStartOver: start,
@@ -848,15 +886,17 @@ class UnlockedResetScreenState extends State<UnlockedResetScreen> {
 /// reset's own), and nothing is remembered. An email method's code goes to
 /// its own address through the challenge.
 class _ResetSecondStepCalls extends TwoStepCalls {
-  const _ResetSecondStepCalls(this.account);
+  const _ResetSecondStepCalls(this.account, this.save);
 
   final String account;
 
+  /// [UnlockedResetScreenState.save], for each answer that saves.
+  final Future<Answer> Function(Future<Answer> Function() asks) save;
+
   @override
-  Future<Answer> finish(Method method, String code, bool remember) async =>
-      stage(
-        await Core.resetSave(account, provider: method.provider, token: code),
-      );
+  Future<Answer> finish(Method method, String code, bool remember) => save(
+    () => Core.resetSave(account, provider: method.provider, token: code),
+  );
 
   @override
   Future<Answer> sendEmail() => Core.resetChallenge(account, provider: 1);
@@ -872,20 +912,21 @@ class _ResetSecondStepCalls extends TwoStepCalls {
   Future<Answer> duoStart() => Core.resetDuoAddress(account);
 
   @override
-  Future<Answer> duoFinish(String link, bool remember) async =>
-      stage(await Core.resetDuoFinish(account, link));
+  Future<Answer> duoFinish(String link, bool remember) =>
+      save(() => Core.resetDuoFinish(account, link));
 
-  Future<Answer> _key(String pin, bool lastTry) async {
+  Future<Answer> _key(String pin, bool lastTry) => save(() async {
     final asked = await Core.resetKeyRequest(account);
     if (!asked.ok) return asked;
-    return stage(await Core.resetKeyAnswer(account, pin, lastTry));
-  }
+    return Core.resetKeyAnswer(account, pin, lastTry);
+  });
 
   /// A save's answer, as [UnlockedResetScreenState.took] reads it: a
   /// refusal about the email's code or the new master password is a stage
   /// that goes back to its page, and a save that went through whose sign-in
-  /// again didn't finish is "done", with why (`signInError`). The rest as
-  /// it is: [TwoStepScreen] shows a second step's refusal itself.
+  /// again didn't finish is "done", with why (`signInError`), and one that
+  /// nobody can tell got there says so. The rest as it is: [TwoStepScreen]
+  /// shows a second step's refusal itself.
   static Answer stage(Answer answer) {
     if (answer.ok) return answer;
     final field = answer.body['field'];
@@ -898,6 +939,9 @@ class _ResetSecondStepCalls extends TwoStepCalls {
         'ok': true,
         'signInError': answer.error ?? '',
       });
+    }
+    if (answer.body['changed'] == 'unsure') {
+      return Answer({...answer.body, 'error': cantTellPasswordSet});
     }
     return answer;
   }

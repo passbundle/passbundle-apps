@@ -1336,6 +1336,15 @@ impl Server {
                 return Err(Error::WrongCode);
             }
         }
+        // The server says a master password changed with nothing at all, or
+        // with JSON. A page in its place (a sign-in page of the network's, a
+        // proxy's own) says nothing about it.
+        if matches!(request, Password { .. }) && (200..300).contains(&status) && body.is_string() {
+            wipe_json(&mut body);
+            return Err(Error::Malformed(
+                "the answer to a new master password".into(),
+            ));
+        }
         // Check refusals before handing them to the screens, including
         // when a server quotes a value it could not accept.
         let mut secrets = [access, "", "", "", ""];

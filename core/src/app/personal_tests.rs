@@ -51,6 +51,10 @@ pub(super) struct StandIn {
     pub(super) refresh_says: Option<(u16, String)>,
     /// What a sync is answered instead, once.
     pub(super) sync_says: Option<(u16, String)>,
+    /// What a new master password is answered instead, once the server has
+    /// it (0: the connection drops), and a sign-in with it.
+    password_says: Option<(u16, String)>,
+    sign_in_says: Option<(u16, String)>,
     remembered: bool,
     checkups: usize,
     /// `GET /api/emergency-access/trusted`'s answer, or None for a server
@@ -77,6 +81,8 @@ impl StandIn {
             expired: false,
             refresh_says: None,
             sync_says: None,
+            password_says: None,
+            sign_in_says: None,
             remembered: false,
             checkups: 0,
             not_me: json!({"signedOut":"Phone","mustChangePassword":true,"newPasswordSet":false}),
@@ -116,6 +122,11 @@ impl StandIn {
                 if text.contains("grant_type=refresh_token") {
                     if let Some(says) = &self.refresh_says {
                         return says.clone();
+                    }
+                }
+                if text.contains("grant_type=password") {
+                    if let Some(says) = self.sign_in_says.take() {
+                        return says;
                     }
                 }
                 if self.second && text.contains("grant_type=password") {
@@ -167,6 +178,9 @@ impl StandIn {
             _ if path.ends_with("/sign-out") => json!({"signedOut":"Phone"}),
             _ if path.starts_with(SETTINGS) => settings(),
             "/api/accounts/password" => {
+                if let Some(says) = self.password_says.take() {
+                    return says;
+                }
                 self.sync["profile"]["key"] = body["key"].clone();
                 Value::Null
             }
@@ -672,7 +686,7 @@ fn changing_a_password_rewraps_the_same_key_and_remembers_the_device() {
         let email = app.account().unwrap().1.to_string();
         assert_eq!(
             app.change_master_password("wrong", NEW),
-            Err(Error::WrongPassword)
+            Err(NotChanged::from(Error::WrongPassword))
         );
         assert!(app.change_master_password(password, "short").is_err());
         assert!(state.lock().unwrap().sent.is_empty());
@@ -705,6 +719,96 @@ fn changing_a_password_rewraps_the_same_key_and_remembers_the_device() {
         assert!(s.remembered);
         assert!(app.master_password_to_check().is_some());
     });
+}
+
+/// How a change of a master password was answered, where it wasn't taken for
+/// sure, and whether that says the server has the new one.
+const ANSWERS: [(u16, &str, Took); 9] = [
+    (400, r#"{"message":"That can't be used."}"#, Took::No),
+    (401, "", Took::No),
+    (429, "", Took::No),
+    (408, "", Took::Unsure),
+    (500, r#"{"message":"Something went wrong."}"#, Took::Unsure),
+    (502, "<html>Bad gateway</html>", Took::Unsure),
+    (302, "", Took::Unsure),
+    // A page in the answer's place, as a hotel's Wi-Fi gives.
+    (200, "<html>Welcome</html>", Took::Unsure),
+    // The connection drops, or is refused.
+    (0, "", Took::Unsure),
+];
+
+#[test]
+fn only_a_refusal_says_the_master_password_didnt_change_and_this_device_keeps_the_old_one() {
+    for (status, body, took) in ANSWERS {
+        sample(|app, password, state| {
+            app.set_pin(password, "2580").unwrap();
+            state.lock().unwrap().password_says = Some((status, body.into()));
+            let failed = app.change_master_password(password, NEW).unwrap_err();
+            assert_eq!(failed.took, took, "{status} {body}: {failed:?}");
+            // Sent once: what comes of it is this one answer's to say.
+            let sent = &state.lock().unwrap().sent;
+            let changes = sent
+                .iter()
+                .filter(|(_, p, _)| p == "/api/accounts/password");
+            assert_eq!(changes.count(), 1, "{status}");
+            // What this device accepts, whatever the server did with it.
+            assert!(app.vault().is_some(), "{status}: the form is still open");
+            app.lock();
+            assert_eq!(app.unlock(NEW), Err(Error::WrongPassword), "{status}");
+            app.unlock(password).unwrap();
+            app.lock();
+            app.unlock_with_pin("2580").unwrap();
+        });
+    }
+}
+
+#[test]
+fn what_never_left_this_device_didnt_change_the_master_password() {
+    use crate::error::Unreached;
+    let unreached = |why| Error::Network {
+        host: "vault.example.test".into(),
+        why,
+    };
+    for (error, took) in [
+        (unreached(Unreached::NotFound), Took::No),
+        (unreached(Unreached::Certificate), Took::No),
+        (
+            Error::Proxy {
+                setting: "HTTPS_PROXY",
+                socks: true,
+            },
+            Took::No,
+        ),
+        (Error::WrongPassword, Took::No),
+        (Error::SignedOut, Took::No),
+        (unreached(Unreached::NoAnswer), Took::Unsure),
+        (unreached(Unreached::TimedOut), Took::Unsure),
+    ] {
+        assert_eq!(Took::of(&error), took, "{error:?}");
+    }
+    sample(|app, password, state| {
+        for (current, new) in [("wrong", NEW), (password, "short")] {
+            let refused = app.change_master_password(current, new).unwrap_err();
+            assert_eq!(refused.took, Took::No);
+        }
+        assert!(state.lock().unwrap().sent.is_empty());
+    });
+}
+
+#[test]
+fn once_the_server_took_it_only_the_new_one_opens_the_vault_here_whatever_the_sign_in_said() {
+    for (status, body) in [(503, ""), (0, ""), (400, r#"{"error":"invalid_grant"}"#)] {
+        sample(|app, password, state| {
+            app.set_pin(password, "2580").unwrap();
+            state.lock().unwrap().sign_in_says = Some((status, body.into()));
+            let failed = app.change_master_password(password, NEW).unwrap_err();
+            assert_eq!(failed.took, Took::Yes, "{status}: {failed:?}");
+            assert!(app.vault().is_none());
+            assert_eq!(app.pin_status(), crate::app::PinStatus::Off);
+            assert_eq!(app.unlock(password), Err(Error::WrongPassword));
+            app.unlock(NEW).unwrap();
+        });
+    }
 }
 
 #[test]

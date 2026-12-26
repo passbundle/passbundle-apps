@@ -76,9 +76,9 @@ fn a_weak_master_password_signs_in_and_is_then_asked_to_change() {
             state.lock().unwrap().sent.clear();
             assert_eq!(
                 app.change_master_password(password, "Six purple marsupials share"),
-                Err(Error::Recovery(
+                Err(NotChanged::from(Error::Recovery(
                     "Your organization requires at least 40 characters.".into()
-                ))
+                )))
             );
             assert!(state.lock().unwrap().sent.is_empty());
             // One that does ends it, here and at the next unlock.

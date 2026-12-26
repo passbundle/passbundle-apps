@@ -582,6 +582,38 @@ fn a_wait_of_none_signs_in_again_with_the_new_master_password() {
 }
 
 #[test]
+fn a_save_whose_answer_says_nothing_leaves_every_way_in_on_this_device() {
+    use crate::app::Took;
+    for (status, body, took) in [
+        (400, refusal("Start again."), Took::No),
+        (429, Value::Null, Took::No),
+        (408, Value::Null, Took::Unsure),
+        (503, refusal("Something went wrong."), Took::Unsure),
+        (302, Value::Null, Took::Unsure),
+        (0, Value::Null, Took::Unsure),
+    ] {
+        signed_in(
+            |s| {
+                s.providers = json!([]);
+                s.saves = vec![(status, body)];
+            },
+            |app, password, state| {
+                unlocked_with_pin(app, password);
+                ready(app);
+                let failed = app.reset_save(None, "").err().unwrap();
+                assert_eq!(Took::of(&failed), took, "{status}: {failed:?}");
+                assert_eq!(state.lock().unwrap().bodies(RESET).len(), 1, "{status}");
+                app.lock();
+                assert_eq!(app.unlock(NEW), Err(Error::WrongPassword), "{status}");
+                app.unlock_with_pin(PIN).unwrap();
+                app.lock();
+                app.unlock(password).unwrap();
+            },
+        );
+    }
+}
+
+#[test]
 fn the_second_step_asked_again_is_its_offer_again_and_a_wrong_one_says_the_methods_words() {
     signed_in(
         |s| {

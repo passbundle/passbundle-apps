@@ -15,7 +15,10 @@
 // a new master password on this device", whose pages show in front of the
 // vault it unlocks for that (unlocked_reset.dart). A new master
 // password set in Settings (account_password.dart) signs in again, through
-// the sign-in screen's two-step login where it asks. After "This wasn't me",
+// the sign-in screen's two-step login where it asks. Signing in again over a
+// vault that's open here stays on screen while the core locks it for that, or
+// its time to lock comes, until it's done, left, or a lock ends it; the
+// screens under it go when it opens. After "This wasn't me",
 // an account's vault waits for a new master password at each unlock,
 // whatever unlocked it (must_change_password.dart). While an account is
 // locked on Windows, Linux, or Android, its lock screen says when someone is
@@ -148,8 +151,12 @@ class _PassBundleAppState extends State<PassBundleApp> {
   /// The shown account's state (or, with none, the sign-in screen's).
   late Map<String, dynamic> state;
 
-  /// Signing in again while a vault is kept here (the server signed this device out).
-  bool signingInAgain = false;
+  /// Signing in again to this account (by its id) while its vault is kept
+  /// here (the server signed this device out): until it's done or left, a
+  /// lock ends it ([endedByLock]), or another account shows. Signing in
+  /// locks the vault, and its time to lock may come while the person gets
+  /// their code: neither takes the screen away.
+  String? signingInAgain;
 
   /// Settings' "Change master password" for the account shown went through
   /// (account_password.dart), and the core locked the account to sign in
@@ -157,6 +164,52 @@ class _PassBundleAppState extends State<PassBundleApp> {
   /// login), or didn't finish, the sign-in screen shows it until it's done
   /// or left, or the account shown changes.
   AccountPasswordChanged? signingInAfterChange;
+
+  /// Whether the sign-in screen shows in place of the vault kept here for
+  /// the account shown.
+  bool get signingInOver =>
+      signingInAgain != null || signingInAfterChange != null;
+
+  /// Whether a sign-in to the account shown is on screen, which a lock can
+  /// end: the core is asked about it too ([watch], [fromComputer]).
+  bool get signingInHere => signingInOver || gettingBackFor != null;
+
+  /// What an account's lock screen says of a new master password whose
+  /// answer came when no screen could show it, by the account's id, until it
+  /// unlocks: that the server has it (`changed`, [passwordChanged] or a
+  /// reset's words), or anything else (`words`).
+  final lockWords =
+      <String, ({String? changed, String Function(BuildContext)? words})>{};
+
+  /// Whether its lock screen has something to say ([lockNotice]): then no
+  /// biometric prompt comes over it by itself.
+  bool get saysSomething =>
+      lockWords.containsKey(Core.account) ||
+      account(Core.account)?['signInEnded'] == true;
+
+  /// [lockWords] for the account shown, and whether a lock ended a sign-in
+  /// to it that wasn't done.
+  String? lockNotice(BuildContext context) {
+    final ended = account(Core.account)?['signInEnded'] == true;
+    final kept = lockWords[Core.account];
+    if (kept?.words case final words?) return words(context);
+    return switch ((kept?.changed, ended)) {
+      (final changed?, true) =>
+        '$changed PassBundle locked before you finished signing in. '
+            'Unlock with the new one, then sign in again.',
+      (final changed?, false) => '$changed Unlock with the new one.',
+      (null, true) =>
+        'PassBundle locked before you finished signing in. '
+            'Unlock, then sign in again.',
+      (null, false) => null,
+    };
+  }
+
+  /// An account as [accounts] has it, by its id.
+  Map? account(String id) => (accounts['accounts'] as List? ?? const [])
+      .cast<Map>()
+      .where((a) => a['id'] == id)
+      .firstOrNull;
 
   /// The new master passwords set here, counted so the vault after one is
   /// a screen of its own ([screenName]), as after an unlock: Settings and
@@ -179,6 +232,7 @@ class _PassBundleAppState extends State<PassBundleApp> {
     }
     mustChange.remove(change.account);
     resettingFor = null;
+    signingInAgain = null;
     if (change.answer.ok && change.answer.body['step'] == 'done') {
       showVaultAfterChange(change.said);
     } else {
@@ -188,6 +242,70 @@ class _PassBundleAppState extends State<PassBundleApp> {
     return true;
   }
 
+  /// Answers to a new master password that came too late for the screen that
+  /// asked ([latePasswordAnswers]), until the core is free to say how things
+  /// stand.
+  final lateAnswers = <LatePasswordAnswer>[];
+  late final whenHeard = WhenFree(hearLate);
+
+  void heardLate() {
+    if (latePasswordAnswers.value case final answer?) lateAnswers.add(answer);
+    if (!hearLate()) whenHeard.start();
+  }
+
+  /// Shows what the late answers say, once the core is free: whether it was.
+  bool hearLate() {
+    if (!mounted || lateAnswers.isEmpty) return true;
+    if (!look(always: true)) return false;
+    final heard = [...lateAnswers];
+    lateAnswers.clear();
+    heard.forEach(settle);
+    return true;
+  }
+
+  /// Where a late answer leaves the person: at the step the sign-in with the
+  /// new master password waits on, or in the vault, if its account still
+  /// shows and they've done nothing newer; otherwise the account's lock
+  /// screen says what happened. Nothing for an account that's gone.
+  void settle(LatePasswordAnswer answer) {
+    final id = answer.account;
+    final now = account(id);
+    if (now == null) return;
+    final open = now['state'] == 'unlocked';
+    final here = !adding && Core.account == id && answer.asked == movedOn;
+    if (answer.change case final change?) {
+      final done = change.answer.body['step'] == 'done';
+      final asks = change.answer.body['signingIn'];
+      final waits = asks != null && asks == now['signingIn'];
+      if (here && change.answer.ok && done && open) {
+        return showVaultAfterChange(change.said);
+      }
+      if (here && !done && (change.answer.ok ? waits : !open)) {
+        heardPasswordChanged(change);
+        return;
+      }
+      // Nobody will type its code: the core lets go of that sign-in.
+      if (waits) core.cancelSignIn();
+    } else if (here && open) {
+      return say(answer.words!);
+    }
+    setState(
+      () => lockWords[id] = (changed: answer.change?.said, words: answer.words),
+    );
+  }
+
+  /// Says it once, over what shows for this account.
+  void say(String Function(BuildContext) words) {
+    final account = Core.account;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final context = shownContext;
+      if (!mounted || Core.account != account || context == null) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(words(context))));
+    });
+  }
+
   /// The vault, signed in with the new master password, saying so ([said]:
   /// Settings' words, or a reset's).
   void showVaultAfterChange([String said = passwordChanged]) {
@@ -195,11 +313,12 @@ class _PassBundleAppState extends State<PassBundleApp> {
     signingInAfterChange = null;
     newPasswords++;
     enterVault();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      final context = shownContext;
-      if (!mounted || Core.account != account || context == null) return;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(said)));
-    });
+    if (state['state'] == 'locked') {
+      // Its time to lock came first: the lock screen says it.
+      setState(() => lockWords[account] = (changed: said, words: null));
+      return;
+    }
+    say((_) => said);
   }
 
   /// "Forgot your master password?" on this account's lock screen (by its
@@ -234,6 +353,8 @@ class _PassBundleAppState extends State<PassBundleApp> {
   void enterVault() {
     setupScreen = null;
     adding = false;
+    signingInAgain = null;
+    lockWords.remove(Core.account);
     refresh(withPassword: true);
   }
 
@@ -298,6 +419,7 @@ class _PassBundleAppState extends State<PassBundleApp> {
         if (a['state'] == 'unlocked' && a['local'] != true) a['id'] as String,
     };
     for (final id in now.difference(unlockedBefore)) {
+      lockWords.remove(id);
       if (markIfMustChange(id) == null) readFlagsLater(id);
     }
     mustChange.removeWhere((id, _) => !now.contains(id));
@@ -396,7 +518,8 @@ class _PassBundleAppState extends State<PassBundleApp> {
     if (mounted) setState(() {});
   }
 
-  /// While unlocked, asks the core every two seconds whether to lock by itself.
+  /// While unlocked, or with a sign-in on screen that a lock can end, asks
+  /// the core every two seconds whether to lock by itself.
   Timer? ticker;
   DateTime lastUsed = DateTime(0);
 
@@ -434,6 +557,7 @@ class _PassBundleAppState extends State<PassBundleApp> {
     HardwareKeyboard.instance.addHandler(keyPressed);
     // An account's name or color changed (Settings): the menus show it.
     accountsChanged.addListener(refresh);
+    latePasswordAnswers.addListener(heardLate);
     // Opened unlocked (Android's autofill): that was an unlock too.
     noteUnlocks();
     lockedRecoveries.addListener(lockedChanged);
@@ -484,12 +608,13 @@ class _PassBundleAppState extends State<PassBundleApp> {
   /// Shows the accounts as the core has them now, if anything changed:
   /// false, and nothing is shown, while the core is busy with a slower call,
   /// which this doesn't wait for.
-  bool look() {
+  /// [always]: also where nothing did.
+  bool look({bool always = false}) {
     final now = core.accountsNow();
     if (now?['accounts'] is! List) return false;
     final waited = pendingLocks.isNotEmpty;
     pendingLocks.clear();
-    if (waited || seen(now!) != seen(accounts)) refresh(read: now);
+    if (always || waited || seen(now!) != seen(accounts)) refresh(read: now);
     return true;
   }
 
@@ -507,16 +632,19 @@ class _PassBundleAppState extends State<PassBundleApp> {
 
   /// The accounts and their states, to tell whether anything changed: a
   /// local vault's being read-only too, which an administrator can change
-  /// while the app runs.
+  /// while the app runs, and a sign-in that a lock ended.
   static String seen(Map<String, dynamic> accounts) => [
     accounts['active'],
     for (final a in (accounts['accounts'] as List? ?? const []))
-      '${(a as Map)['id']} ${a['state']} ${a['readOnly']}',
+      '${(a as Map)['id']} ${a['state']} ${a['readOnly']} '
+          '${a['locks']} ${a['signInEnded']}',
   ].join(',');
 
   @override
   void dispose() {
     accountsChanged.removeListener(refresh);
+    latePasswordAnswers.removeListener(heardLate);
+    whenHeard.stop();
     lockedRecoveries.removeListener(lockedChanged);
     lockedRecoveries.stop();
     lifecycle.dispose();
@@ -531,6 +659,8 @@ class _PassBundleAppState extends State<PassBundleApp> {
   /// ([read], from [Core.accountsNow]).
   void refresh({bool withPassword = false, Map<String, dynamic>? read}) {
     final before = signedIn;
+    final shownBefore = Core.account;
+    final locksBefore = account(shownBefore)?['locks'];
     setState(() {
       accounts = read ?? core.accounts();
       noteUnlocks();
@@ -542,6 +672,8 @@ class _PassBundleAppState extends State<PassBundleApp> {
         setupScreen = null;
         adding = false;
       }
+      final now = account(shownBefore);
+      if (now != null && now['locks'] != locksBefore) endedByLock(shownBefore);
       // The one the core shows, unless another is being added.
       if (!adding) Core.account = accounts['active'] as String? ?? '';
       // The accounts' answer has the state of the one it shows.
@@ -551,7 +683,8 @@ class _PassBundleAppState extends State<PassBundleApp> {
         state = read;
       }
       if (localVaultsHere) localAllowed = core.localVaultsAllowed();
-      signingInAgain = false;
+      lockWords.removeWhere((id, _) => account(id) == null);
+      if (signingInAgain != Core.account) signingInAgain = null;
       if (signingInAfterChange?.account != Core.account) {
         signingInAfterChange = null;
       }
@@ -574,6 +707,20 @@ class _PassBundleAppState extends State<PassBundleApp> {
     tellPush();
     watch();
     watchLocked();
+  }
+
+  /// The account shown locked, by the person, or by the computer sleeping or
+  /// its screen locking, not by its time: that ends a sign-in to it, so its
+  /// screen goes, and what was asked for before brings none up. Inside
+  /// setState.
+  void endedByLock(String id) {
+    movedOn++;
+    if (signingInAfterChange case final change? when change.account == id) {
+      lockWords[id] = (changed: change.said, words: null);
+    }
+    signingInAgain = null;
+    signingInAfterChange = null;
+    gettingBackFor = null;
   }
 
   /// Android's push for sign-in requests while closed (push.dart): which
@@ -603,6 +750,7 @@ class _PassBundleAppState extends State<PassBundleApp> {
 
   /// Shows another account, unlocked or not; the one shown stays as it is.
   void switchTo(String id) {
+    movedOn++;
     core.switchTo(id);
     start = null;
     refresh();
@@ -611,6 +759,7 @@ class _PassBundleAppState extends State<PassBundleApp> {
   /// Shows another account's vault, opening what was picked from it there
   /// (an item from "All accounts", a new item in the account chosen for it).
   void openIn(String id, VaultStart where) {
+    movedOn++;
     if (core.switchTo(id).ok) {
       start = where;
       startScreen = screenName(id, 'unlocked');
@@ -620,6 +769,7 @@ class _PassBundleAppState extends State<PassBundleApp> {
 
   /// Adding another account: the sign-in screen, with the way back.
   void add() {
+    movedOn++;
     setState(() {
       adding = true;
       Core.account = '';
@@ -629,9 +779,27 @@ class _PassBundleAppState extends State<PassBundleApp> {
 
   /// Back from adding an account (or signing in again) to the one shown.
   void cancelSigningIn() {
+    movedOn++;
     core.cancelSignIn();
     adding = false;
+    signingInAgain = null;
     refresh();
+  }
+
+  /// The vault's "Sign in", once the server signed this device out: over it,
+  /// with nothing of the vault left under it.
+  void signInAgain() {
+    movedOn++;
+    setState(() => signingInAgain = Core.account);
+    watch();
+  }
+
+  /// "Forgot your master password?" on the lock screen shown: getting back
+  /// into its account.
+  void getBackIn() {
+    movedOn++;
+    setState(() => gettingBackFor = Core.account);
+    watch();
   }
 
   /// "Sign in" or "Create account" on the first screen: the sign-in screen,
@@ -660,10 +828,16 @@ class _PassBundleAppState extends State<PassBundleApp> {
 
   /// The account menu's "New vault on this device", and the first screen's
   /// "Use PassBundle without an account".
-  void newVault() => setState(() => makingVault = true);
+  void newVault() {
+    movedOn++;
+    setState(() => makingVault = true);
+  }
 
   /// "Restore a backup": its page, over whatever was shown.
-  void restore() => setState(() => restoring = true);
+  void restore() {
+    movedOn++;
+    setState(() => restoring = true);
+  }
 
   /// Deletes the local vault shown, once the person says so (with its
   /// master password, or its name and "delete"); the next account or vault
@@ -713,6 +887,7 @@ class _PassBundleAppState extends State<PassBundleApp> {
   /// Covers the account shown with "Signing out...", over anything opened
   /// from it.
   void coverForSignOut() {
+    movedOn++;
     pages[screen]?.navigator?.popUntil((route) => route.isFirst);
     setState(() => signingOut = Core.account);
   }
@@ -742,6 +917,7 @@ class _PassBundleAppState extends State<PassBundleApp> {
 
   /// Locks the account shown, as its Lock button does.
   void lockShown() {
+    movedOn++;
     final locked = core.lock();
     // Locked by the person: the lock screen waits for them.
     biometricAsksTaken = biometricAsks;
@@ -782,8 +958,7 @@ class _PassBundleAppState extends State<PassBundleApp> {
 
   void watch() {
     // Until the core isn't busy, it's asked about accounts locked meanwhile.
-    final unlocked = anyUnlocked || pendingLocks.isNotEmpty;
-    if (unlocked) {
+    if (anyUnlocked || pendingLocks.isNotEmpty || signingInHere) {
       ticker ??= Timer.periodic(const Duration(seconds: 2), (_) => tick());
     } else {
       ticker?.cancel();
@@ -823,7 +998,11 @@ class _PassBundleAppState extends State<PassBundleApp> {
   }
 
   Future<void> fromComputer(MethodCall call) async {
-    if (call.method == 'sleeping' && anyUnlocked) lockIfSaid(core.sleeping());
+    if (call.method == 'sleeping' && (anyUnlocked || signingInHere)) {
+      final said = core.sleeping();
+      // It may have ended a sign-in to an account that's locked for it.
+      signingInHere ? tick() : lockIfSaid(said);
+    }
     // The Mac's PassBundle menu, Settings… (Command-comma): the vault
     // shown opens them; locked, there's nothing to set yet.
     if (call.method == 'settings' && state['state'] == 'unlocked') {
@@ -944,10 +1123,11 @@ class _PassBundleAppState extends State<PassBundleApp> {
         onSignedIn: () => showVaultAfterChange(change.said),
         onCancel: () {
           signingInAfterChange = null;
+          lockWords[Core.account] = (changed: change.said, words: null);
           cancelSigningIn();
         },
       );
-    } else if (firstScreen && !started && !signingInAgain) {
+    } else if (firstScreen && !started && signingInAgain == null) {
       home = FirstScreen(
         onSignIn: () => pickAccounts(creating: false),
         onCreate: () => pickAccounts(creating: true),
@@ -955,8 +1135,8 @@ class _PassBundleAppState extends State<PassBundleApp> {
         onRestore: restore,
         onGoToKept: resume,
       );
-    } else if (state['state'] == 'signedOut' || signingInAgain) {
-      final fromFirst = firstScreen && !signingInAgain;
+    } else if (state['state'] == 'signedOut' || signingInAgain != null) {
+      final fromFirst = firstScreen && signingInAgain == null;
       home = SignInScreen(
         server: server,
         email: email,
@@ -965,7 +1145,7 @@ class _PassBundleAppState extends State<PassBundleApp> {
         backLabel: fromFirst ? 'Back' : null,
         onSetup: beginSetup,
         onSignedIn: enterVault,
-        onCancel: signingInAgain
+        onCancel: signingInAgain != null
             ? cancelSigningIn
             : fromFirst
             ? backToFirstScreen
@@ -1007,14 +1187,16 @@ class _PassBundleAppState extends State<PassBundleApp> {
         email: email!,
         server: server!,
         menu: menu,
-        onForgot: () => setState(() => gettingBackFor = Core.account),
+        notice: lockNotice,
+        onForgot: getBackIn,
         // Unlocked for a new master password: the reset's pages, then the
         // vault.
         onReset: () {
+          movedOn++;
           resettingFor = Core.account;
           refresh();
         },
-        promptBiometric: promptBiometric,
+        promptBiometric: promptBiometric && !saysSomething,
         onPrompted: () => setState(() => biometricAsksTaken = biometricAsks),
         recoveryWaiting: lockedRecoveries.waiting.contains(Core.account),
         onUnlocked: (ms) {
@@ -1091,7 +1273,7 @@ class _PassBundleAppState extends State<PassBundleApp> {
         mode: mode,
         onMode: (m) => setState(() => mode = m),
         onLock: lockShown,
-        onSignInAgain: () => setState(() => signingInAgain = true),
+        onSignInAgain: signInAgain,
         // What the unlock's sync says asks for a new master password.
         onUnlockSynced: afterUnlockSync,
         // What the gate holds stays out of All accounts too.
@@ -1122,6 +1304,9 @@ class _PassBundleAppState extends State<PassBundleApp> {
     }
     // Each account's each state has its own: switching accounts closes
     // whatever was open over the one shown, as locking does.
+    // Signing in over a vault kept here has a screen of its own through
+    // whatever its account's state does meanwhile: the vault's go at once,
+    // and the code it asks for stays asked while the account locks for it.
     // Making a vault keeps its page while the vault it made shows behind
     // it (the core shows a vault as it's made), and restoring one its own.
     screen =
@@ -1130,6 +1315,8 @@ class _PassBundleAppState extends State<PassBundleApp> {
             ? 'making'
             : restoring
             ? 'restoring'
+            : !adding && signingInOver
+            ? screenName(Core.account, 'signingIn')
             : screenName(
                 adding ? 'adding' : Core.account,
                 // A screen of its own while the vault waits for a new

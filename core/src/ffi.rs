@@ -38,8 +38,8 @@ use zeroize::Zeroizing;
 
 use crate::accounts::Accounts;
 use crate::agent::Status;
-use crate::app::{App, Prepared, State, Step};
-use crate::autolock::{self, Preferences};
+use crate::app::{App, Prepared, State, Step, Took};
+use crate::autolock::{self, Preferences, Reason};
 use crate::error::Error;
 use crate::expiration;
 use crate::generator;
@@ -67,9 +67,9 @@ enum Asked {
     Used { id: String, wall: SystemTime },
     /// The person locked it (`pb_lock`).
     Lock(String),
-    /// Its time was up (`pb_tick`): it locks, or signs out where its policy
-    /// says so.
-    TimeUp(String),
+    /// It was to lock then, and why (`pb_tick`): it does, or signs out where
+    /// its policy says so.
+    TimeUp(String, Reason),
 }
 
 /// What was asked, each with when.
@@ -81,8 +81,8 @@ static WAITING: Mutex<Vec<Instant>> = Mutex::new(Vec::new());
 /// Each account the person locked, or whose time was up, while the app was
 /// busy, with when: a call asked for before then that opens it again (an
 /// unlock waiting its turn) has it locked again as that call ends
-/// (`relock`).
-static LOCKED_AT: Mutex<Vec<(String, Instant)>> = Mutex::new(Vec::new());
+/// (`relock`). And whether it was only because its time was up.
+static LOCKED_AT: Mutex<Vec<(String, Instant, bool)>> = Mutex::new(Vec::new());
 
 /// One call waiting for the accounts, from when it was asked for until it
 /// has them, however it ends.
@@ -127,8 +127,9 @@ fn take_accounts() -> (MutexGuard<'static, Option<Accounts>>, Instant) {
     (guard, waiting.0)
 }
 
-/// Each open account's lock watch as the accounts last had it (`notices`):
-/// how `pb_tick` decides an account's time while the app is busy.
+/// Each open account's lock watch, and each one's with a sign-in waiting for
+/// its code, as the accounts last had it (`notices`): how `pb_tick` decides
+/// an account's time while the app is busy.
 static WATCHES: Mutex<Vec<(String, crate::autolock::LockWatch)>> = Mutex::new(Vec::new());
 
 fn ask(asked: Asked) {
@@ -653,11 +654,11 @@ fn notices(accounts: &mut Accounts) {
             Asked::Used { id, wall } => accounts.used_at(&id, at, wall),
             Asked::Lock(id) => {
                 accounts.lock(&id);
-                locked_at(id, at);
+                locked_at(id, at, false);
             }
-            Asked::TimeUp(id) => {
-                accounts.time_up(&id);
-                locked_at(id, at);
+            Asked::TimeUp(id, why) => {
+                accounts.time_up(&id, why);
+                locked_at(id, at, !why.away());
             }
         }
     }
@@ -666,19 +667,21 @@ fn notices(accounts: &mut Accounts) {
         .unwrap_or_else(|poisoned| poisoned.into_inner()) = accounts.watches();
 }
 
-fn locked_at(id: String, at: Instant) {
+/// The account locked at `at`, because its time was up (`by_time`) or not.
+fn locked_at(id: String, at: Instant, by_time: bool) {
     LOCKED_AT
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .push((id, at));
+        .push((id, at, by_time));
 }
 
 /// As a call asked for at `asked` ends: an account locked while the app was
 /// busy, after that call was asked for, is locked again, so a call asked
 /// for before the lock (an unlock waiting its turn) never leaves it open
 /// after it. One opened again by a call asked for after the lock stays open:
-/// that was the person's last word. Kept only while a call asked for before
-/// the lock still waits.
+/// that was the person's last word. A sign-in such a call left waiting for
+/// its code goes on when it was only the time (`Accounts::lock_by_time`).
+/// Kept only while a call asked for before the lock still waits.
 fn relock(accounts: &mut Accounts, asked: Instant) {
     let first_waiting = WAITING
         .lock()
@@ -689,8 +692,10 @@ fn relock(accounts: &mut Accounts, asked: Instant) {
     LOCKED_AT
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .retain(|(id, at)| {
-            if *at > asked {
+        .retain(|(id, at, by_time)| {
+            if *at > asked && *by_time {
+                accounts.lock_by_time(id);
+            } else if *at > asked {
                 accounts.lock(id);
             } else if accounts.is_unlocked(id) {
                 return false;
@@ -966,6 +971,9 @@ fn accounts_json(accounts: &Accounts) -> Value {
                 "state": if a.unlocked { "unlocked" } else { "locked" },
                 "name": a.name,
                 "tone": a.tone,
+                "signingIn": a.signing_in,
+                "signInEnded": a.sign_in_ended,
+                "locks": a.locks,
             })
         })
         .collect();
@@ -1998,13 +2006,16 @@ fn local_state(accounts: &Accounts, vault: &LocalVault) -> Value {
     })
 }
 
-/// Where signing in got to (`step`), and on its way the account signed in
-/// to, which the screens show now (`account`).
+/// Where signing in got to (`step`): done, with the account signed in to,
+/// which the screens show now (`account`); or a step it waits on, with which
+/// sign-in that is (`signingIn`, as `pb_accounts` has it).
 fn signed_in(accounts: &Accounts, result: crate::Result<Step>) -> Value {
     let done = matches!(result, Ok(Step::Done));
     let mut answer = step(result);
     if done {
         answer["account"] = json!(accounts.active());
+    } else if let Some(waits) = accounts.waiting_sign_in() {
+        answer["signingIn"] = waits.into();
     }
     answer
 }
@@ -3032,7 +3043,8 @@ pub unsafe extern "C" fn pb_qr(input: *const c_char) -> *mut c_char {
 /// under the new master key, with the account's KDF settings. Once the
 /// server has it, the account locks, its refresh token and PIN go, and it
 /// signs in again with the new one: the same answer as `pb_sign_in`
-/// (two-step login may follow).
+/// (two-step login may follow), and `changed`: whether the server has the
+/// new one, "yes", "no", or "unsure" (`Took`).
 ///
 /// # Safety
 /// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
@@ -3049,8 +3061,18 @@ pub unsafe extern "C" fn pb_change_master_password(
         if a.is_local(&account) {
             return NotLocal::Account.refused();
         }
-        let result = a.change_master_password(&account, &current, &new);
-        signed_in(a, result)
+        match a.change_master_password(&account, &current, &new) {
+            Ok(step) => {
+                let mut answer = signed_in(a, Ok(step));
+                answer["changed"] = Took::Yes.name().into();
+                answer
+            }
+            Err(not) => {
+                let mut answer = failed(not.why);
+                answer["changed"] = not.took.name().into();
+                answer
+            }
+        }
     })
 }
 
@@ -3101,6 +3123,8 @@ fn reset_done(result: crate::Result<()>) -> Value {
 /// asks for the second step again; or "done", saved at once, with where
 /// signing in again with the new master password got to, as `pb_sign_in`
 /// answers (`ok` false with its `error` when that sign-in didn't finish).
+/// A save that failed says in `changed` whether the server may have it all
+/// the same: "no" or "unsure" (`Took`).
 fn reset_answer(accounts: &Accounts, result: crate::Result<crate::app::ResetSaved>) -> Value {
     use crate::app::ResetSaved;
     match result {
@@ -3112,7 +3136,12 @@ fn reset_answer(accounts: &Accounts, result: crate::Result<crate::app::ResetSave
             }
             answer
         }
-        Err(e) => reset_failed(e),
+        Err(e) => {
+            let took = Took::of(&e);
+            let mut answer = reset_failed(e);
+            answer["changed"] = took.name().into();
+            answer
+        }
     }
 }
 
@@ -4544,7 +4573,7 @@ pub unsafe extern "C" fn pb_lock(account: *const c_char) -> *mut c_char {
         accounts.lock(&account);
         // A call asked for before it that's still on its way (an unlock
         // waiting its turn) locks it again as it ends (`relock`).
-        locked_at(account.clone(), Instant::now());
+        locked_at(account.clone(), Instant::now(), false);
         state_json(accounts, &account)
     })
     .unwrap_or_else(|| {
@@ -5388,16 +5417,24 @@ pub extern "C" fn pb_tick() -> *mut c_char {
         WATCHES
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .retain(|(id, watch)| {
-                let up = watch.due(&readings, now, wall)
-                    || left && watch.locks_on_leaving()
-                    || slept && watch.locks_on_sleep();
-                if up { &mut due } else { &mut open }.push(id.clone());
-                !up
+            .retain_mut(|(id, watch)| {
+                let why = (slept && watch.locks_on_sleep())
+                    .then_some(Reason::Slept)
+                    .or_else(|| watch.due(&readings, now, wall))
+                    .or((left && watch.locks_on_leaving()).then_some(Reason::Idle));
+                match why {
+                    Some(why) => {
+                        ask(Asked::TimeUp(id.clone(), why));
+                        due.push(id.clone());
+                        // Locked by its time, the computer may still sleep
+                        // before the call is done, which ends more.
+                        watch.close();
+                    }
+                    None if !watch.is_closed() => open.push(id.clone()),
+                    None => {}
+                }
+                !why.is_some_and(Reason::away)
             });
-        for id in &due {
-            ask(Asked::TimeUp(id.clone()));
-        }
         out(json!({
             "busy": true,
             "locked": !due.is_empty(),

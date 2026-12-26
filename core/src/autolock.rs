@@ -78,6 +78,13 @@ impl Reason {
             Reason::Slept => "slept",
         }
     }
+
+    /// The computer slept, or its screen locked: that also ends a sign-in
+    /// waiting for its code, which its time being up never does (docs/core.md,
+    /// "Signing in while it locks").
+    pub fn away(self) -> bool {
+        matches!(self, Reason::ScreenLocked | Reason::Slept)
+    }
 }
 
 /// Anything longer asleep between two checks counts as the computer having
@@ -169,12 +176,15 @@ impl AutoLock {
 
 /// What deciding whether an open vault's time is up takes, copied out of its
 /// app (`App::watch`), so it can be decided while the app is busy with a
-/// slower call (ffi.rs, `pb_tick`), and used as that app would be.
+/// slower call (ffi.rs, `pb_tick`), and used as that app would be. Of a vault
+/// that's `closed` already, it watches a sign-in waiting for its code, which
+/// only the computer sleeping or its screen locking ends (`Reason::away`).
 #[derive(Clone, Debug)]
 pub struct LockWatch {
     autolock: AutoLock,
     held: Preferences,
     pick_by: Option<(Instant, SystemTime)>,
+    closed: bool,
 }
 
 impl LockWatch {
@@ -182,12 +192,23 @@ impl LockWatch {
         autolock: AutoLock,
         held: Preferences,
         pick_by: Option<(Instant, SystemTime)>,
+        closed: bool,
     ) -> LockWatch {
         LockWatch {
             autolock,
             held,
             pick_by,
+            closed,
         }
+    }
+
+    /// It's locked now: its time was up.
+    pub fn close(&mut self) {
+        self.closed = true;
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.closed
     }
 
     /// The app was used at `now` (`App::used`).
@@ -196,19 +217,21 @@ impl LockWatch {
         self.pick_by = None;
     }
 
-    /// Whether its time is up now, as `App::tick` would decide it.
-    pub fn due(&self, readings: &Readings, now: Instant, wall: SystemTime) -> bool {
+    /// Whether it's to lock now, and why, as `App::tick` would decide it.
+    pub fn due(&self, readings: &Readings, now: Instant, wall: SystemTime) -> Option<Reason> {
         let checked = self.autolock.clone().check(&self.held, readings, now, wall);
         let unpicked = self.held.immediately()
             && self
                 .pick_by
                 .is_some_and(|(by, by_wall)| now >= by || wall >= by_wall);
-        checked.is_some() || unpicked
+        checked
+            .or(unpicked.then_some(Reason::Idle))
+            .filter(|why| !self.closed || why.away())
     }
 
     /// Whether it locks because the app left the screen (`App::left`).
     pub fn locks_on_leaving(&self) -> bool {
-        self.held.immediately()
+        self.held.immediately() && !self.closed
     }
 
     /// Whether it locks because the computer sleeps, or a phone's screen went

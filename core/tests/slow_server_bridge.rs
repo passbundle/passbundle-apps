@@ -426,6 +426,372 @@ fn leaving_or_sleep_while_the_app_is_busy_says_at_once_who_locks_and_who_stays_o
     }
 }
 
+/// An account that's signed in to again over its open vault, at a server that
+/// asks for an authenticator app's code after the master password.
+struct SigningInAgain {
+    id: String,
+    server: String,
+    email: String,
+    password: String,
+    /// The server asks for the code, instead of taking the sign-in.
+    asks: Arc<AtomicBool>,
+    /// A sign-in's answer is held until this is false.
+    held: Arc<AtomicBool>,
+}
+
+impl SigningInAgain {
+    /// Its organizations have these policies, and the person these choices.
+    fn new(name: &str, policies: Value, choices: &str) -> SigningInAgain {
+        let v = core_vectors();
+        let mut sync = v["sync"].clone();
+        sync["policies"] = policies;
+        let account = v["account"]["pbkdf2"].clone();
+        let (asks, held) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let (code, holds) = (asks.clone(), held.clone());
+        let (server, _log) = stand_in::stand_in_answering(vec![], &[], move |method, path| match (
+            method, path,
+        ) {
+            ("POST", "/identity/accounts/prelogin") => Some((200, account["prelogin"].clone())),
+            ("POST", TOKEN) => {
+                while holds.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Some(if code.load(Ordering::SeqCst) {
+                    (
+                        400,
+                        json!({
+                            "error": "invalid_grant", "error_description": "Two factor required.",
+                            "TwoFactorProviders": ["0"], "TwoFactorProviders2": { "0": null },
+                        }),
+                    )
+                } else {
+                    (
+                        200,
+                        json!({
+                            "access_token": "a.b.c", "expires_in": 3600, "refresh_token": "next",
+                            "token_type": "Bearer", "Key": account["protectedUserKey"],
+                        }),
+                    )
+                })
+            }
+            ("GET", path) if path.starts_with("/api/sync") => Some((200, sync.clone())),
+            _ => None,
+        });
+        let dir = folder(name);
+        let app = c(dir.to_str().unwrap());
+        answer(unsafe { pb_open(app.as_ptr(), true) });
+        answer(pb_test_os_quiet(true));
+        let mut it = SigningInAgain {
+            id: String::new(),
+            server,
+            email: v["account"]["salt"].as_str().unwrap().to_owned(),
+            password: v["account"]["password"].as_str().unwrap().to_owned(),
+            asks,
+            held,
+        };
+        let signed_in = it.master_password();
+        assert_eq!(signed_in["step"], "done", "{signed_in}");
+        it.id = signed_in["account"].as_str().unwrap().to_owned();
+        let (account, choices) = (c(&it.id), c(choices));
+        let set = answer(unsafe { pb_set_preferences(account.as_ptr(), choices.as_ptr()) });
+        assert_eq!(set["ok"], true, "{set}");
+        it.asks.store(true, Ordering::SeqCst);
+        it
+    }
+
+    fn master_password(&self) -> Value {
+        let (server, mail, typed) = (c(&self.server), c(&self.email), c(&self.password));
+        answer(unsafe { pb_sign_in(server.as_ptr(), mail.as_ptr(), typed.as_ptr()) })
+    }
+
+    /// The master password, and `meanwhile` while the server has it.
+    fn master_password_while(&self, meanwhile: impl FnOnce()) -> Value {
+        self.held.store(true, Ordering::SeqCst);
+        std::thread::scope(|scope| {
+            let signing_in = scope.spawn(|| self.master_password());
+            let since = Instant::now();
+            while answer(pb_tick())["busy"] != true {
+                assert!(since.elapsed() < Duration::from_secs(10));
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            meanwhile();
+            self.held.store(false, Ordering::SeqCst);
+            signing_in.join().unwrap()
+        })
+    }
+
+    /// The code, right. Whether it finished the sign-in.
+    fn code(&self) -> Value {
+        self.asks.store(false, Ordering::SeqCst);
+        let typed = c("123456");
+        answer(unsafe { pb_finish_sign_in(0, typed.as_ptr(), false) })
+    }
+
+    fn state(&self) -> Value {
+        state(&c(&self.id))
+    }
+
+    /// The account, as the list of them has it.
+    fn account(&self) -> Value {
+        answer(pb_accounts())["accounts"][0].clone()
+    }
+}
+
+/// Signing in again over an open vault locks the account until the code is
+/// in. The time to lock coming meanwhile, or the app leaving the screen for
+/// the code, takes nothing from it: the code still works.
+#[test]
+fn the_time_to_lock_leaves_a_sign_in_waiting_for_its_code() {
+    let _bridge = bridge();
+    let it = SigningInAgain::new(
+        "code-time",
+        json!([]),
+        r#"{"lockAfterMinutes":1,"lockOnSleep":true}"#,
+    );
+    // While the code is asked for.
+    let locks = it.account()["locks"].clone();
+    let asked = it.master_password();
+    assert_eq!(asked["step"], "twoFactor");
+    assert!(asked["signingIn"].is_u64(), "{asked}");
+    assert_eq!(it.state(), "locked");
+    let account = c(&it.id);
+    answer(unsafe { pb_test_used_ago(account.as_ptr(), 120) });
+    answer(pb_left());
+    answer(pb_tick());
+    // Also while the core is busy with a slower call.
+    answer(pb_test_hold(30_000));
+    assert_eq!(answer(pb_left())["busy"], true);
+    let ticked = answer(pb_tick());
+    assert_eq!(
+        (&ticked["open"], &ticked["lockedNow"]),
+        (&json!([]), &json!([]))
+    );
+    answer(pb_test_let_go());
+    let now = it.account();
+    assert_eq!(now["signingIn"], asked["signingIn"], "{now}");
+    assert_eq!(now["signInEnded"], false, "{now}");
+    assert_eq!(now["locks"], locks, "{now}");
+    let done = it.code();
+    assert_eq!(done["step"], "done", "{done}");
+    assert_eq!(it.state(), "unlocked");
+    // Its time starts again with it.
+    assert_eq!(answer(pb_tick())["locked"], false);
+    assert_eq!(it.state(), "unlocked");
+
+    // While the server still has the master password.
+    it.asks.store(true, Ordering::SeqCst);
+    answer(unsafe { pb_test_used_ago(account.as_ptr(), 120) });
+    let asked = it.master_password_while(|| {
+        assert_eq!(answer(pb_tick())["busy"], true);
+    });
+    assert_eq!(asked["step"], "twoFactor", "{asked}");
+    assert_eq!(it.state(), "locked");
+    let done = it.code();
+    assert_eq!(done["step"], "done", "{done}");
+    answer(pb_test_os_quiet(false));
+}
+
+/// The same where the organization locks as the app leaves the screen, which
+/// is where the person has to go for the code.
+#[test]
+fn leaving_for_the_code_while_the_server_has_the_master_password_doesnt_lose_the_sign_in() {
+    let _bridge = bridge();
+    let it = SigningInAgain::new(
+        "code-left",
+        json!([{
+            "id": "p-lock", "organizationId": "o", "type": 9, "enabled": true,
+            "data": { "type": "immediately", "action": "lock" }, "object": "policy",
+        }]),
+        r#"{"lockAfterMinutes":15,"lockOnSleep":true}"#,
+    );
+    let id = json!([it.id]);
+    let asked = it.master_password_while(|| {
+        assert_eq!(answer(pb_left())["busy"], true);
+        assert_eq!(answer(pb_tick())["lockedNow"], id);
+    });
+    assert_eq!(asked["step"], "twoFactor", "{asked}");
+    let done = it.code();
+    assert_eq!(done["step"], "done", "{done}");
+    answer(pb_test_os_quiet(false));
+}
+
+/// Lock, and the computer sleeping where the person chose that it locks, end
+/// it: the code finishes nothing after them, and the account stays locked.
+#[test]
+fn lock_and_sleep_end_a_sign_in_waiting_for_its_code() {
+    let _bridge = bridge();
+    let it = SigningInAgain::new(
+        "code-lock",
+        json!([]),
+        r#"{"lockAfterMinutes":15,"lockOnSleep":true}"#,
+    );
+    let account = c(&it.id);
+    let lock = || answer(unsafe { pb_lock(account.as_ptr()) });
+    let sleep = || answer(pb_sleeping());
+    let ways: [(&str, &dyn Fn() -> Value); 2] = [("Lock", &lock), ("sleep", &sleep)];
+    let mut wrong = vec![];
+    for (what, real) in ways {
+        for during in [false, true] {
+            it.asks.store(true, Ordering::SeqCst);
+            let asked = if during {
+                it.master_password_while(|| {
+                    real();
+                })
+            } else {
+                let asked = it.master_password();
+                real();
+                asked
+            };
+            assert_eq!(asked["step"], "twoFactor", "{asked}");
+            // What the screens go by: over, by a lock that ends it.
+            let now = it.account();
+            assert_eq!(now["signingIn"], json!(null), "{what}, {during}: {now}");
+            assert_eq!(now["signInEnded"], true, "{what}, {during}: {now}");
+            let done = it.code();
+            if done["ok"] == true || it.state() != "locked" {
+                wrong.push(format!("{what}, while the server has it: {during}"));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "the code still opened the vault after: {wrong:#?}"
+    );
+    answer(pb_test_os_quiet(false));
+}
+
+/// The computer sleeping ends it as well while the core is busy with another
+/// call: as soon as that's done.
+#[test]
+fn sleep_while_the_core_is_busy_ends_a_sign_in_waiting_for_its_code() {
+    let _bridge = bridge();
+    let it = SigningInAgain::new(
+        "code-busy",
+        json!([]),
+        r#"{"lockAfterMinutes":15,"lockOnSleep":true}"#,
+    );
+    assert_eq!(it.master_password()["step"], "twoFactor");
+    answer(pb_test_hold(30_000));
+    assert_eq!(answer(pb_sleeping())["busy"], true);
+    assert_eq!(answer(pb_tick())["lockedNow"], json!([it.id]));
+    answer(pb_test_let_go());
+    let now = it.account();
+    assert_eq!(
+        (&now["signingIn"], &now["signInEnded"]),
+        (&json!(null), &json!(true))
+    );
+    assert_eq!(it.code()["ok"], false);
+    answer(pb_test_os_quiet(false));
+}
+
+/// A sign-in asked for before the vault was to lock, which only gets its turn
+/// after it: the time to lock leaves it waiting for its code, and the computer
+/// sleeping ends it.
+#[test]
+fn a_sign_in_still_waiting_its_turn_goes_on_after_the_time_to_lock_and_not_after_sleep() {
+    let _bridge = bridge();
+    let it = SigningInAgain::new(
+        "code-turn",
+        json!([]),
+        r#"{"lockAfterMinutes":1,"lockOnSleep":true}"#,
+    );
+    let account = c(&it.id);
+    for sleeps in [false, true] {
+        it.asks.store(true, Ordering::SeqCst);
+        if !sleeps {
+            answer(unsafe { pb_test_used_ago(account.as_ptr(), 120) });
+        }
+        answer(pb_test_hold(30_000));
+        let asked = std::thread::scope(|scope| {
+            let signing_in = scope.spawn(|| it.master_password());
+            // It's asked for by now, and the core is still held.
+            std::thread::sleep(Duration::from_millis(500));
+            if sleeps {
+                assert_eq!(answer(pb_sleeping())["busy"], true);
+            }
+            assert_eq!(answer(pb_tick())["lockedNow"], json!([it.id]));
+            assert_eq!(answer(pb_test_let_go())["held"], true);
+            signing_in.join().unwrap()
+        });
+        assert_eq!(asked["step"], "twoFactor", "{asked}");
+        let now = it.account();
+        assert_eq!(now["signingIn"].is_null(), sleeps, "{now}");
+        assert_eq!(now["signInEnded"], sleeps, "{now}");
+        assert_eq!(it.code()["ok"], !sleeps);
+        assert_eq!(it.state(), if sleeps { "locked" } else { "unlocked" });
+    }
+    answer(pb_test_os_quiet(false));
+}
+
+/// The server takes a change of the master password, and the connection drops
+/// before its answer, or a proxy answers in its place: the bridge says nobody
+/// can tell, and the change was sent once. A request that's sent again by
+/// itself one day would need more than its last answer to say so.
+#[test]
+fn a_change_whose_answer_is_lost_was_sent_once_and_says_nobody_can_tell() {
+    let _bridge = bridge();
+    let v = core_vectors();
+    let account = v["account"]["pbkdf2"].clone();
+    let (url, log) =
+        stand_in::stand_in_answering(vec![], &[], move |method, path| match (method, path) {
+            ("POST", "/identity/accounts/prelogin") => Some((200, account["prelogin"].clone())),
+            ("POST", TOKEN) => Some((
+                200,
+                json!({
+                    "access_token": "a.b.c", "expires_in": 3600, "refresh_token": "next",
+                    "token_type": "Bearer", "Key": account["protectedUserKey"],
+                }),
+            )),
+            ("POST", CHANGE) => Some((200, Value::Null)),
+            _ => None,
+        });
+    let proxy = LosingProxy::to(&url);
+    let email = v["account"]["salt"].as_str().unwrap();
+    let password = v["account"]["password"].as_str().unwrap();
+    for (n, lose) in [Lose::Answer, Lose::AnswerAs502, Lose::Request]
+        .into_iter()
+        .enumerate()
+    {
+        let dir = folder("lost-answer");
+        let (app, server) = (c(dir.to_str().unwrap()), c(&proxy.url));
+        let (mail, typed, new) = (
+            c(email),
+            c(password),
+            c("Seven mallards fly west past 25 yellow boats!"),
+        );
+        // Nobody asks about leaked passwords from here.
+        let nowhere = c("http://127.0.0.1:9/range/");
+        let sent = || {
+            let log = log.lock().unwrap();
+            log.iter()
+                .filter(|(asked, _)| asked.contains(CHANGE))
+                .count()
+        };
+        unsafe {
+            answer(pb_open(app.as_ptr(), true));
+            answer(pb_test_pwned_passwords(nowhere.as_ptr()));
+            let signed_in = answer(pb_sign_in(server.as_ptr(), mail.as_ptr(), typed.as_ptr()));
+            assert_eq!(signed_in["step"], "done", "{signed_in}");
+            let id = c(signed_in["account"].as_str().unwrap());
+            let before = sent();
+            proxy.lose(CHANGE, lose);
+            let failed = answer(pb_change_master_password(
+                id.as_ptr(),
+                typed.as_ptr(),
+                new.as_ptr(),
+            ));
+            assert_eq!(failed["ok"], false, "{lose:?}: {failed}");
+            assert_eq!(failed["changed"], "unsure", "{lose:?}: {failed}");
+            assert!(proxy.lost_all());
+            assert_eq!(sent() - before, usize::from(n < 2), "{lose:?}");
+            assert_eq!(state(&id), "unlocked");
+        }
+    }
+}
+
 /// What the app's tests of a slow connection stand on: the core is held until
 /// the test lets go, a call that waits for it finds the hold over, and a hold
 /// nobody lets go of doesn't last.
@@ -517,6 +883,7 @@ struct NeedsRefresh {
 }
 
 const TOKEN: &str = "/identity/connect/token";
+const CHANGE: &str = "/api/accounts/password";
 
 impl NeedsRefresh {
     fn new(name: &str) -> NeedsRefresh {

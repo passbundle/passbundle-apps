@@ -1564,10 +1564,16 @@ class UnlockScreen extends StatefulWidget {
     this.onForgot,
     this.onReset,
     this.recoveryWaiting = false,
+    this.notice,
   });
 
   final String email;
   final String server;
+
+  /// What happened to the account while nobody could see it, said over the
+  /// field: whether its master password changed, or that locking ended a
+  /// sign-in to it (main.dart).
+  final String? Function(BuildContext)? notice;
 
   /// Someone is getting back into this account (recovery_notices.dart,
   /// `LockedRecoveries`): one line says so, with nothing about the request
@@ -1892,6 +1898,18 @@ class _UnlockScreenState extends State<UnlockScreen> {
         lockedRecoveryLine(context),
         const SizedBox(height: 16),
       ],
+      if (widget.notice?.call(context) case final said?)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 16),
+          child: Semantics(
+            liveRegion: true,
+            child: Text(
+              said,
+              key: const ValueKey('lock-screen-notice'),
+              textAlign: TextAlign.center,
+            ),
+          ),
+        ),
       if (checking)
         Padding(
           padding: const EdgeInsets.only(bottom: 14),

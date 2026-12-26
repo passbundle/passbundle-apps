@@ -48,6 +48,7 @@ impl LocalVault {
             self.autolock.clone(),
             self.preferences,
             None,
+            false,
         ))
     }
 

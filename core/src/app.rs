@@ -53,6 +53,7 @@ pub use activity::{ActivityCall, SEND_EVERY as ACTIVITY_SEND_EVERY};
 pub use bulk::{Bulk, Outcome, Plan, Skip};
 mod files;
 pub use files::{attach, too_large, Adding, Attached, FileUse, Phase, Progress, Reach, MAX_FILE};
+pub use personal::{NotChanged, Took};
 pub use pin::PinStatus;
 pub use unlocked_reset::{ResetSaved, Unlocked, EMAIL_CODE_REFUSALS};
 mod send_files;
@@ -223,6 +224,11 @@ pub struct App {
     server: Option<Server>,
     session: Option<Session>,
     pending: Option<PendingSignIn>,
+    /// How many sign-ins started, since the app did.
+    sign_ins: u32,
+    /// Locking ended the sign-in that waited (`lock_for_good`).
+    sign_in_ended: bool,
+    locks: u32,
     /// A request to sign in with a device, waiting for another device's
     /// approval (device_signin.rs): its private key and access code, in
     /// memory only, until it ends.
@@ -492,6 +498,9 @@ impl App {
             server,
             session: None,
             pending: None,
+            sign_ins: 0,
+            sign_in_ended: false,
+            locks: 0,
             asking: None,
             sso: None,
             sso_for: None,
@@ -586,6 +595,12 @@ impl App {
             || self.asking.is_some()
             || self.sso.is_some()
             || self.sso_signed_in.is_some()
+    }
+
+    /// The sign-in that waits, by its number among those started: how the
+    /// screens tell the one an answer is about from a newer one.
+    pub fn waiting_sign_in(&self) -> Option<u32> {
+        self.signing_in().then_some(self.sign_ins)
     }
 
     /// Whether a request to sign in with a device waits for its answer
@@ -720,7 +735,7 @@ impl App {
         email: &str,
         password: &str,
     ) -> Result<Step> {
-        self.lock();
+        self.start_signing_in();
         // Kept only once the first step goes through.
         let entering = Entering::of(password, email);
         let (kept_server, kept_email) = (
@@ -770,7 +785,7 @@ impl App {
         if !server.known_device(email)? {
             return Err(device_signin::NOT_KNOWN_HERE);
         }
-        self.lock();
+        self.start_signing_in();
         let asking = device_signin::Asking::start(&server, email)?;
         let request = asking.request(Instant::now());
         self.asking = Some(AskingHere {
@@ -968,8 +983,7 @@ impl App {
         email: &str,
         started: sso::Started,
     ) -> Result<SsoStart> {
-        self.lock();
-        self.forget_sso();
+        self.start_signing_in();
         let start = SsoStart {
             url: started.authorize_url(server.base(), server.client_id()),
             listens: started.listens(),
@@ -1563,6 +1577,7 @@ impl App {
             .map(crate::send::SendPolicy::from_sync)
             .unwrap_or_default();
         self.autolock = AutoLock::new(Instant::now(), SystemTime::now());
+        self.sign_in_ended = false;
         // Whatever opened it; unlocking with a PIN says so afterwards.
         self.opened_with_pin = false;
         // A PIN the organization no longer allows goes at the next unlock,
@@ -2154,13 +2169,23 @@ impl App {
         self.policy.apply(&self.preferences)
     }
 
-    /// It's time: locks, or signs out if the policy says so.
-    fn time_up(&mut self) {
+    /// It's to lock: does, or signs out if the policy says so. A sign-in
+    /// waiting for its code ends with it when the computer is `away`, not
+    /// when it's the time.
+    fn time_up(&mut self, away: bool) {
         if self.policy.sign_out {
             self.sign_out();
+        } else if away {
+            self.lock_for_good();
         } else {
-            self.lock();
+            self.lock_by_time();
         }
+    }
+
+    /// Locked already, with a sign-in waiting for its code: the computer
+    /// sleeping, or its screen locking, ends that, where it locks the vault.
+    fn waits_for_code(&self) -> bool {
+        self.vault.is_none() && self.signing_in()
     }
 
     /// The generator's last choices, kept on this device, held to the
@@ -2282,21 +2307,29 @@ impl App {
     }
 
     /// What deciding whether this vault's time is up takes, while it's open
-    /// (`LockWatch`), for while the app is busy.
+    /// or a sign-in waits for its code (`LockWatch`), for while the app is
+    /// busy.
     pub fn watch(&self) -> Option<crate::autolock::LockWatch> {
-        self.vault.as_ref()?;
+        let closed = self.vault.is_none();
+        if closed && !self.waits_for_code() {
+            return None;
+        }
         Some(crate::autolock::LockWatch::new(
             self.autolock.clone(),
             self.held(),
             self.pick_by,
+            closed,
         ))
     }
 
-    /// Its time was up while the app was busy (`LockWatch::due`): it locks,
-    /// or signs out where the policy says so, as `tick` does, if it's open.
-    pub fn time_up_now(&mut self) {
+    /// It was to lock while the app was busy (`LockWatch::due`), and why: it
+    /// does, or signs out where the policy says so, as `tick` does, if it's
+    /// open.
+    pub fn time_up_now(&mut self, why: Reason) {
         if self.vault.is_some() {
-            self.time_up();
+            self.time_up(why.away());
+        } else if why.away() && self.waits_for_code() {
+            self.lock_for_good();
         }
     }
 
@@ -2330,9 +2363,17 @@ impl App {
         now: Instant,
         wall: SystemTime,
     ) -> Option<Reason> {
-        self.vault.as_ref()?;
+        let waits = self.waits_for_code();
+        if self.vault.is_none() && !waits {
+            return None;
+        }
         let held = self.held();
         let checked = self.autolock.check(&held, readings, now, wall);
+        if waits {
+            let reason = checked.filter(|reason| reason.away())?;
+            self.lock_for_good();
+            return Some(reason);
+        }
         // "Immediately", and a list autofill or a passkey showed that nothing
         // was picked from in time (`offered`).
         let unpicked = held.immediately()
@@ -2340,7 +2381,7 @@ impl App {
                 .pick_by
                 .is_some_and(|(by, by_wall)| now >= by || wall >= by_wall);
         let reason = checked.or(unpicked.then_some(Reason::Idle))?;
-        self.time_up();
+        self.time_up(reason.away());
         Some(reason)
     }
 
@@ -2352,22 +2393,82 @@ impl App {
         if self.vault.is_none() || !self.held().immediately() {
             return false;
         }
-        self.time_up();
+        self.time_up(false);
         true
     }
 
-    /// The OS says the computer is about to sleep: locks if the person chose
-    /// that, or the policy says so. Returns whether it locked.
+    /// The OS says the computer is about to sleep (or a phone's screen went
+    /// off): locks if the person chose that, or the policy says so, and ends
+    /// a sign-in waiting for its code. Returns whether it did either.
     pub fn sleeping(&mut self) -> bool {
-        if self.vault.is_none() || !self.held().lock_on_sleep {
+        if !self.held().lock_on_sleep || self.vault.is_none() && !self.waits_for_code() {
             return false;
         }
-        self.time_up();
+        if self.vault.is_some() {
+            self.time_up(true);
+        } else {
+            self.lock_for_good();
+        }
         true
     }
 
-    /// Drops every key and everything decrypted.
+    /// Drops every key and everything decrypted, and a sign-in waiting for
+    /// what comes after the master password, with all it kept.
     pub fn lock(&mut self) {
+        self.close();
+        self.pending = None;
+        self.asking = None;
+        self.forget_sso();
+        self.entering_with = None;
+        self.sign_in_ended = false;
+    }
+
+    /// Its time is up: `lock`, except for a sign-in waiting for its code,
+    /// which goes on (docs/core.md, "Signing in while it locks").
+    pub fn lock_by_time(&mut self) {
+        if self.vault.is_some() {
+            self.close();
+        }
+    }
+
+    /// `lock` by the person, or because the computer sleeps or its screen
+    /// locked: a sign-in that waited is over, and the lock screen says so
+    /// (`sign_in_ended`).
+    pub fn lock_for_good(&mut self) {
+        let waited = self.signing_in();
+        let ended = waited || self.sign_in_ended;
+        self.lock();
+        self.locks += 1;
+        if waited {
+            // Its server and email as this device keeps them.
+            self.cancel_sign_in();
+        }
+        self.sign_in_ended = ended;
+    }
+
+    /// Whether locking ended a sign-in that waited for its code, since the
+    /// last one started or the vault opened.
+    pub fn sign_in_ended(&self) -> bool {
+        self.sign_in_ended
+    }
+
+    /// How often it was locked by the person, or because the computer slept
+    /// or its screen locked (`lock_for_good`), since the app started: the
+    /// screens leave a sign-in screen when it changes.
+    pub fn locks(&self) -> u32 {
+        self.locks
+    }
+
+    /// A sign-in starts: locked, and counting anew what the computer does
+    /// from here on, for one that waits (`tick`).
+    fn start_signing_in(&mut self) {
+        self.lock();
+        self.sign_ins += 1;
+        self.autolock = AutoLock::new(Instant::now(), SystemTime::now());
+    }
+
+    /// Drops the vault's keys and everything decrypted.
+    fn close(&mut self) {
         self.personal = Default::default();
         self.own_health = None;
         self.own_health_unheard = false;
@@ -2385,15 +2486,11 @@ impl App {
         self.forget_icons();
         self.vault = None;
         self.session = None;
-        self.pending = None;
-        self.asking = None;
-        self.forget_sso();
         self.opened_with_pin = false;
         self.export_confirmed = None;
         self.pending_import = None;
         self.recovery_tried = false;
         self.unchecked_master_password = None;
-        self.entering_with = None;
         self.measured = None;
         self.policy_line = None;
         self.activity_tried = None;

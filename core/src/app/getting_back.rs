@@ -81,7 +81,7 @@ impl App {
     ) -> Result<Lost> {
         let server = Server::new(server_url, crate::server::Device::this_one(identifier))?;
         let prelogin = server.prelogin(email)?;
-        self.lock();
+        self.start_signing_in();
         let entering = super::Entering::of(password, email);
         let signed_in = server.sign_in_past_lost_second_step(&prelogin, email, password, fields)?;
         let signed_in = match signed_in {

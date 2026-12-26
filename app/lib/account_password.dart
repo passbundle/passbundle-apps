@@ -18,7 +18,9 @@
 // step the sign-in waits on (two-step login), as a sign-in does. The same
 // dialog is what "This wasn't me" asks for at the next unlock
 // (must_change_password.dart), and a fix after a Cancel over the vault
-// (recovery_notices.dart). Where the account's PIN or biometrics are on
+// (recovery_notices.dart). An answer that comes when the account locked
+// meanwhile, and the dialog is gone, goes to main.dart as well
+// ([latePasswordAnswers]). Where the account's PIN or biometrics are on
 // here, "I don't remember it" under the current one sets a new master
 // password from this device instead ("A device that still unlocks (D47.5)",
 // unlocked_reset.dart).
@@ -41,6 +43,18 @@ const passwordChanged = 'Changed your master password.';
 const changeCancelsRequests =
     "Changing your master password cancels every request to get back into "
     "your account that's waiting now.";
+
+/// Whether the server has the new master password, when it didn't take it,
+/// said before why where the dialog is gone.
+const passwordDidntChange = "Your master password didn't change.";
+
+/// The same, when nobody can tell: the change went out, and its answer never
+/// came, or can't be read. This device keeps the old one until it knows, so
+/// that one unlocks it, and the server signs it out if it has the new one.
+const cantTellPasswordChanged =
+    "PassBundle lost the connection while changing your master password, so "
+    "it can't tell whether it changed. Unlock with your old one. If you're "
+    'then asked to sign in, try the new one first.';
 
 /// The core's words for a current master password that isn't the vault's
 /// (core/src/error.rs, `WrongPassword`): said under its field.
@@ -72,6 +86,42 @@ class AccountPasswordChanged extends Notification {
   /// "Your master password was changed." (unlocked_reset.dart).
   final String said;
 }
+
+/// How many times the person went on to something else that ends what was
+/// under way for the account shown: showing another one, adding one, signing
+/// in again, signing out, locking it (main.dart). An answer that's asked for
+/// before that brings up no screen after it ([LatePasswordAnswer.asked]).
+int movedOn = 0;
+
+/// The answer to a new master password, or to a reset's save, that came when
+/// the screen that asked for it was gone: the account locked meanwhile, or
+/// another one shows. main.dart shows where the sign-in after it got to, or
+/// what the lock screen says.
+class LatePasswordAnswer {
+  /// The server has it.
+  LatePasswordAnswer.changed(AccountPasswordChanged this.change, this.asked)
+    : account = change.account,
+      words = null;
+
+  /// It didn't, it can't tell, or it waits to take effect.
+  LatePasswordAnswer.words(
+    this.account,
+    String Function(BuildContext) this.words,
+    this.asked,
+  ) : change = null;
+
+  final String account;
+  final AccountPasswordChanged? change;
+
+  /// What the person reads, in this device's language for dates.
+  final String Function(BuildContext)? words;
+
+  /// [movedOn] when it was asked for.
+  final int asked;
+}
+
+/// The last answer that came too late for the screen that asked for it.
+final latePasswordAnswers = ValueNotifier<LatePasswordAnswer?>(null);
 
 /// Settings' "Change master password" for the account [account], whose
 /// email is [email] (the rules keep it out of a new one): a dialog that
@@ -239,37 +289,51 @@ class _AccountPasswordDialogState extends State<AccountPasswordDialog> {
       strength = null;
       currentError = passwordError = againError = error = null;
     });
+    final asked = movedOn;
     final answer = await whileBusy(
       () => Core.changeMasterPassword(widget.account, now, typed),
     );
-    if (!mounted) return;
-    if (answer.ok) {
-      AccountPasswordChanged(widget.account, answer).dispatch(context);
+    final why = answer.error;
+    // Once the server has it, a sign-in with it that didn't finish says so.
+    final changed = answer.ok
+        ? AccountPasswordChanged(widget.account, answer)
+        : answer.body['changed'] == 'yes'
+        ? AccountPasswordChanged(
+            widget.account,
+            Answer({
+              ...answer.body,
+              'error': [
+                passwordChanged,
+                'Sign in with the new one.',
+                ?why,
+              ].join(' '),
+            }),
+          )
+        : null;
+    final unsure = answer.body['changed'] == 'unsure';
+    if (!mounted) {
+      // The account locked meanwhile, and this dialog went with its vault.
+      latePasswordAnswers.value = changed != null
+          ? LatePasswordAnswer.changed(changed, asked)
+          : LatePasswordAnswer.words(
+              widget.account,
+              (_) => unsure
+                  ? cantTellPasswordChanged
+                  : [passwordDidntChange, ?why].join(' '),
+              asked,
+            );
       return;
     }
-    // The core locks the account only once the server has the new master
-    // password, to sign in with it: that sign-in is what didn't finish.
-    if (!answer.signedOut &&
-        Core().state(widget.account)['state'] != 'unlocked') {
-      final why = answer.error;
-      AccountPasswordChanged(
-        widget.account,
-        Answer({
-          ...answer.body,
-          'error': [
-            passwordChanged,
-            'Sign in with the new one.',
-            ?why,
-          ].join(' '),
-        }),
-      ).dispatch(context);
+    if (changed != null) {
+      changed.dispatch(context);
       return;
     }
     setState(() {
       working = false;
-      final words =
-          answer.error ??
-          'PassBundle couldn\'t change your master password. Try again.';
+      final words = unsure
+          ? cantTellPasswordChanged
+          : why ??
+                'PassBundle couldn\'t change your master password. Try again.';
       if (words == _wrongPassword) {
         currentError = words;
       } else if (answer.body['field'] == 'password' ||

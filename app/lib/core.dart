@@ -1008,9 +1008,12 @@ class Core {
 
   /// The accounts signed in here: `active` (the one the screens show, or
   /// null), `accounts` (each `{id, server, email, state}`, in the order they
-  /// were added), `most` (how many may be), and `last` (`{server, email}`
-  /// last signed in to or out of); with the state of the active one
-  /// (`state`, `server`, `email`).
+  /// were added; with `signingIn`, the number of the sign-in to it that waits
+  /// for its second step, or null, which [signIn] answers too; `signInEnded`
+  /// once a lock ended one, until it unlocks or signs in again; and `locks`,
+  /// how many times it locked other than by its time), `most` (how many may
+  /// be), and `last` (`{server, email}` last signed in to or out of); with
+  /// the state of the active one (`state`, `server`, `email`).
   Map<String, dynamic> accounts() =>
       _listed(_answer(_accounts()) as Map<String, dynamic>);
 
@@ -2067,14 +2070,18 @@ class Core {
   /// under the new master key, with the account's KDF settings. Once the
   /// server has it, the account locks, its refresh token and PIN go, and it
   /// signs in again with the new one: the same answer as [signIn]
-  /// (two-step login may follow).
+  /// (two-step login may follow). `changed` says whether the server has the
+  /// new one: "yes" (also where the sign-in after it failed), "no", or
+  /// "unsure" when nobody can tell (the connection dropped, say). The
+  /// screens may have moved on by the time it comes, so it doesn't say
+  /// which account they show, as a sign-in's does (main.dart).
   static Future<Answer> changeMasterPassword(String account, String current, String newPassword) =>
-    _signedIn(_background(
+    _background(
       (c, _) => c._with(
         [account, whole(current), whole(newPassword)],
         (p) => c._answer(c._changeMasterPassword(p[0], p[1], p[2])),
       ),
-    ));
+    );
 
   // A new master password from a device that still unlocks
   // (core/src/app/unlocked_reset.rs; DESIGN.md in the meta repo, "A device
@@ -2143,13 +2150,15 @@ class Core {
   /// `stage` "waiting" with the request (`id`, `kind`, `startedAt`,
   /// `endsAt`, `unlockedWith`), "secondStep" with the offer again, or
   /// "done", saved at once, with the sign-in again as [signIn] answers it.
+  /// One that failed says whether the server has the new master password,
+  /// as [changeMasterPassword]'s `changed`.
   static Future<Answer> resetSave(String account, {int? provider, String token = ''}) =>
-    _signedIn(_background(
+    _background(
       (c, _) => c._with(
         [account, token],
         (p) => c._answer(c._resetSave(p[0], provider ?? -1, p[1])),
       ),
-    ));
+    );
 
   /// Prepares the reset's security key check, over a fresh challenge whose
   /// WebAuthn request is the reset's own. `{ok}`.
@@ -2165,12 +2174,12 @@ class Core {
   /// its PIN where it asked for one), then saves with its answer at once,
   /// as [resetSave] answers; `securityKeyPin` when the key asks for its PIN.
   static Future<Answer> resetKeyAnswer(String account, String pin, bool lastTry) =>
-    _signedIn(_background(
+    _background(
       (c, _) => c._with(
         [account, pin],
         (p) => c._answer(c._resetKeyAnswer(p[0], p[1], lastTry)),
       ),
-    ));
+    );
 
   /// Duo's Universal Prompt address for the reset, for the browser:
   /// `{ok, url}`.
@@ -2185,12 +2194,12 @@ class Core {
   /// The reset's save with Duo's answer, the link the browser handed back,
   /// as [resetSave] answers.
   static Future<Answer> resetDuoFinish(String account, String link) =>
-    _signedIn(_background(
+    _background(
       (c, _) => c._with(
         [account, link],
         (p) => c._answer(c._resetDuoFinish(p[0], p[1])),
       ),
-    ));
+    );
 
   /// The screens left the reset: what the core kept for it goes.
   static Future<Answer> resetLeave(String account) => _background(
