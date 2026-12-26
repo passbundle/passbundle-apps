@@ -79,6 +79,11 @@ class _Held {
   final asked = Completer<void>();
   final answers = Completer<void>();
   final answered = Completer<void>();
+
+  /// Answered so that this isolate can't hear what the core makes of it yet
+  /// ([_answeredUnheard]), and whether it could have since.
+  bool unheard = false;
+  bool turned = false;
 }
 
 /// What a request is answered instead: a status and a body, or no answer at
@@ -264,6 +269,21 @@ class _Server {
     final (status, value) = instead?.answer ?? reply(path, text);
     if (instead != null && instead.answer == null) {
       (await request.response.detachSocket(writeHeaders: false)).destroy();
+    } else if (held != null && held.unheard) {
+      final body = utf8.encode(value == null ? '' : jsonEncode(value));
+      final socket = await request.response.detachSocket(writeHeaders: false);
+      // From here on, no turn of the event loop: closing a response takes some.
+      Timer.run(() => held.turned = true);
+      socket.add([
+        ...ascii.encode(
+          'HTTP/1.1 $status Answered\r\n'
+          'content-type: application/json\r\n'
+          'content-length: ${body.length}\r\n'
+          'connection: close\r\n\r\n',
+        ),
+        ...body,
+      ]);
+      await socket.flush();
     } else {
       request.response
         ..statusCode = status
@@ -536,11 +556,16 @@ Future<void> _sent(WidgetTester t, _Held held) async {
 /// What the test's server was asked, in order ([_Server.asked]).
 var _asked = <String>[];
 
-/// Waits until the core is done with a slower call, and no longer: this
-/// isolate, which stands still for it, hasn't heard that call's answer yet.
-/// What runs on a timer (main.dart, `tick`), and what the person taps, can
-/// fall between the two.
-void _coreDoneUnheard() {
+/// Has the server answer [held], and waits until the core is done with the
+/// call it's for, and no longer: this isolate, which stands still for it from
+/// the answer on, hasn't heard that call's answer yet. What runs on a timer
+/// (main.dart, `tick`), and what the person taps, can fall between the two.
+Future<void> _answeredUnheard(WidgetTester t, _Held held) async {
+  held.unheard = true;
+  await _soon(t, () {
+    held.answers.complete();
+    return held.answered.future;
+  });
   final end = DateTime.now().add(const Duration(seconds: 25));
   while (Core().accountsNow() == null) {
     if (DateTime.now().isAfter(end)) {
@@ -548,6 +573,7 @@ void _coreDoneUnheard() {
     }
     sleep(const Duration(milliseconds: 5));
   }
+  expect(held.turned, isFalse, reason: 'It may have been heard already.');
 }
 
 /// A request for [path] the server keeps from now on.
@@ -1054,11 +1080,7 @@ void main() {
     await _sendChange(t);
     await _sent(t, held);
     expect(s.changed, isTrue);
-    await _soon(t, () {
-      held.answers.complete();
-      return held.answered.future;
-    });
-    _coreDoneUnheard();
+    await _answeredUnheard(t, held);
     expect(_account()['state'], 'locked');
     await t.pump(askedIfLocked);
     await t.pump();
@@ -1206,11 +1228,7 @@ void main() {
     await _sent(t, held);
     await _away(t);
     expect(find.byType(UnlockScreen), findsOneWidget);
-    await _soon(t, () {
-      held.answers.complete();
-      return held.answered.future;
-    });
-    _coreDoneUnheard();
+    await _answeredUnheard(t, held);
     expect(_account()['state'], 'locked');
   }
 
@@ -1399,11 +1417,7 @@ void main() {
       final held = await _hold(t, s, _token);
       await _sendReset(t);
       await _sent(t, held);
-      await _soon(t, () {
-        held.answers.complete();
-        return held.answered.future;
-      });
-      _coreDoneUnheard();
+      await _answeredUnheard(t, held);
       expect(_account()['state'], 'locked');
       await t.pump(askedIfLocked);
       await t.pump();
