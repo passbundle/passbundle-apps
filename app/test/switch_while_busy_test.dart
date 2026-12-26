@@ -459,49 +459,71 @@ void main() {
     },
   );
 
-  testWidgets(
-    'back from Add account, another account asked for instead: that one shows, and the sign-in that waited for its code is given up',
-    (tester) async {
-      // A server that asks for an authenticator app's code.
-      final asked = <String>[];
-      final server = await answering(tester, asked: asked, {
-        '/identity/accounts/prelogin': (
-          200,
-          {'kdf': 0, 'kdfIterations': 600000},
-        ),
-        '/identity/connect/token': (
-          400,
-          {
-            'error': 'invalid_grant',
-            'error_description': 'Two factor required.',
-            'TwoFactorProviders': ['0'],
-            'TwoFactorProviders2': {'0': null},
-          },
-        ),
-      });
-      final [_, p] = await _atWork(tester);
-      await _pick(tester, 'add-account');
-      final step = await tester.runAsync(
-        () => Core.signIn(server, 'new@example.test', 'anything at all'),
-      );
-      expect(step?.body['step'], 'twoFactor', reason: step?.error);
-      await holdCore(tester);
-      await tester.tap(find.text('Cancel'));
-      await tester.pump();
-      await _pick(tester, 'account-$p');
-      expectNoWait();
-      await _letGo(tester);
-      await opened(tester, 'Gate code');
-      expect(Core.account, p);
-      // A code now has no sign-in to finish: the server isn't even asked.
-      asked.clear();
-      final late = await tester.runAsync(
-        () => Core.finishSignIn(0, '123456', false),
-      );
-      expect(late?.ok, isFalse);
-      expect(asked, isEmpty);
-    },
-  );
+  for (final (then, shows) in [
+    ('another account asked for instead', 'that one shows'),
+    ('Lock', 'the lock screen'),
+    ('Add account again', 'an empty form'),
+  ]) {
+    testWidgets(
+      'back from Add account, $then: $shows, and the sign-in that waited for its code is given up',
+      (tester) async {
+        // A server that asks for an authenticator app's code.
+        final asked = <String>[];
+        final server = await answering(tester, asked: asked, {
+          '/identity/accounts/prelogin': (
+            200,
+            {'kdf': 0, 'kdfIterations': 600000},
+          ),
+          '/identity/connect/token': (
+            400,
+            {
+              'error': 'invalid_grant',
+              'error_description': 'Two factor required.',
+              'TwoFactorProviders': ['0'],
+              'TwoFactorProviders2': {'0': null},
+            },
+          ),
+        });
+        final [w, p] = await _atWork(tester);
+        await _pick(tester, 'add-account');
+        final step = await tester.runAsync(
+          () => Core.signIn(server, 'new@example.test', 'anything at all'),
+        );
+        expect(step?.body['step'], 'twoFactor', reason: step?.error);
+        await holdCore(tester);
+        await tester.tap(find.text('Cancel'));
+        await tester.pump();
+        expect(find.text(goingBack), findsOneWidget);
+        if (then == 'Lock') {
+          await tester.tap(find.text('Lock'));
+          await tester.pump();
+          expectNoWait();
+          expect(find.text('Unlock PassBundle'), findsOneWidget);
+          await _letGo(tester);
+          expect(states(), {w: 'locked', p: 'unlocked'});
+        } else if (then == 'Add account again') {
+          await _pick(tester, 'add-account');
+          expectNoWait();
+          expect(find.text('Add an account'), findsOneWidget);
+          await _letGo(tester);
+          expect(states(), {w: 'unlocked', p: 'unlocked'});
+        } else {
+          await _pick(tester, 'account-$p');
+          expectNoWait();
+          await _letGo(tester);
+          await opened(tester, 'Gate code');
+          expect(Core.account, p);
+        }
+        // A code now has no sign-in to finish: the server isn't even asked.
+        asked.clear();
+        final late = await tester.runAsync(
+          () => Core.finishSignIn(0, '123456', false),
+        );
+        expect(late?.ok, isFalse);
+        expect(asked, isEmpty);
+      },
+    );
+  }
 
   testWidgets(
     'Sign out asks at once, without naming biometrics it can\'t know of',

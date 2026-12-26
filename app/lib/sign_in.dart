@@ -878,7 +878,10 @@ class _SignInScreenState extends State<SignInScreen> {
     });
   }
 
+  /// Start over, or Back, from what a sign-in waits for: the core lets go of
+  /// it and what it kept of the master password, at once.
   void abandonChallenge() {
+    Core().leaveSignIn();
     registeredStrict = null;
     recoveryConfig = null;
     secondStepAfter = null;

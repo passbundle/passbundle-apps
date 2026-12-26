@@ -39,7 +39,8 @@ void setSize(WidgetTester tester, Size size) {
 /// code signs in to the sample vault's account (test/sample), unless
 /// [refuse] says why not; and a password sign-in is answered that an
 /// organization requires single sign-on ([linked] false: and the account
-/// isn't linked to it yet). [tokens] has each token request's form.
+/// isn't linked to it yet). With [asksForCode], the code redeemed is answered
+/// with two-step login, until 123456. [tokens] has each token request's form.
 class SsoServer {
   SsoServer._(this._server);
 
@@ -47,6 +48,7 @@ class SsoServer {
   final tokens = <Map<String, String>>[];
   String? refuse;
   bool linked = true;
+  bool asksForCode = false;
   final Map<String, dynamic> sync =
       jsonDecode(File('test/sample/sync.json').readAsStringSync())
           as Map<String, dynamic>;
@@ -134,6 +136,17 @@ class SsoServer {
           'error': 'invalid_grant',
           'error_description': message,
           'ErrorModel': {'Message': message, 'Object': 'error'},
+        },
+      );
+    }
+    if (asksForCode && form['twoFactorToken'] != '123456') {
+      return (
+        400,
+        {
+          'error': 'invalid_grant',
+          'error_description': 'Two factor required.',
+          'TwoFactorProviders': ['0'],
+          'TwoFactorProviders2': {'0': null},
         },
       );
     }
@@ -285,6 +298,36 @@ void main() {
       await tester.tap(find.text('Unlock'));
       await pumpUntil(tester, find.text('Example Mail'));
       expect(server.tokens, hasLength(1));
+    },
+  );
+
+  testWidgets(
+    'single sign-on, then two-step login, then the master password: each goes on with the same sign-in, and the vault opens',
+    (tester) async {
+      setSize(tester, computer);
+      openEmpty();
+      final server = await SsoServer.start(tester);
+      server.asksForCode = true;
+      final opened = standInBrowser();
+      await signInScreen(tester, server, 'ana.lopez@example.test');
+      await tester.tap(find.text('Use single sign-on'));
+      await pumpUntil(tester, find.text(ssoInBrowser));
+      expect(
+        await tester.runAsync(() => browserAnswers(opened.single)),
+        200,
+      );
+      await pumpUntil(tester, find.widgetWithText(TextField, 'Code'));
+      await tester.enterText(find.widgetWithText(TextField, 'Code'), '123456');
+      await tester.pump();
+      await tester.tap(find.widgetWithText(FilledButton, 'Continue'));
+      await pumpUntil(tester, find.text('Unlock with your master password'));
+      expect(server.tokens.last['twoFactorToken'], '123456');
+      await tester.enterText(
+        find.byKey(const ValueKey('sso-master-password')),
+        samplePassword,
+      );
+      await tester.tap(find.text('Unlock'));
+      await pumpUntil(tester, find.text('Example Mail'));
     },
   );
 

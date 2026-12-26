@@ -862,6 +862,9 @@ class Core {
   late final _cancelSignIn = _lib.lookupFunction<_Str0, _Str0>(
     'pb_cancel_sign_in',
   );
+  late final _leaveSignIn = _lib.lookupFunction<_Str0, _Str0>(
+    'pb_leave_sign_in',
+  );
   late final _free = _lib
       .lookupFunction<
         Void Function(Pointer<Utf8>),
@@ -1131,6 +1134,11 @@ class Core {
   /// added. Answers as [accounts].
   Map<String, dynamic> cancelSignIn() =>
       _listed(_answer(_cancelSignIn()) as Map<String, dynamic>);
+
+  /// [cancelSignIn] for a sign-in the person left, without an answer: it
+  /// never waits. While the core is busy with a slower call, the sign-in
+  /// goes as soon as that's done, before anything asked for after this.
+  void leaveSignIn() => _answer(_leaveSignIn());
 
   /// The folder the vault is kept in, once opened on one: where the app keeps
   /// the little it remembers itself (unlock_offer.dart).

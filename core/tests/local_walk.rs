@@ -591,7 +591,7 @@ const GETTING_BACK: &str = "getting back into an account: by server and email, n
 
 /// The calls that aren't about a vault, and why: the walk doesn't make
 /// them.
-const NOT_ABOUT_A_VAULT: [(&str, &str); 99] = [
+const NOT_ABOUT_A_VAULT: [(&str, &str); 100] = [
     ("pb_sign_in", "signing in to an account"),
     ("pb_recovery_start", GETTING_BACK),
     ("pb_recovery_second_step", GETTING_BACK),
@@ -641,6 +641,7 @@ const NOT_ABOUT_A_VAULT: [(&str, &str); 99] = [
     ("pb_sso_finish", "signing in: single sign-on"),
     ("pb_sso_unlock", "signing in: single sign-on"),
     ("pb_cancel_sign_in", "signing in: giving it up"),
+    ("pb_leave_sign_in", "signing in: giving it up"),
     (
         "pb_hand_over_link",
         "signing in: a link a second copy of the app got",

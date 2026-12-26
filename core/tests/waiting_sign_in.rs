@@ -227,6 +227,37 @@ impl Device {
         }
     }
 
+    /// Another account is kept here too, locked. Its id.
+    fn beside(&mut self) -> String {
+        let other = "0f1e2d3c4b5a69788796a5b4c3d2e1f0".to_owned();
+        let read = |path: PathBuf| -> Value {
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+        };
+        let mine = self.dir.join("accounts").join(&self.id);
+        let folder = self.dir.join("accounts").join(&other);
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut settings = read(mine.join("settings.json"));
+        settings["email"] = "someone.else@example.test".into();
+        let mut sync = read(mine.join("sync.json"));
+        sync["profile"]["id"] = "7b2a1d3f-9c4e-4d6f-a071-8b9c0d1e2f30".into();
+        sync["profile"]["email"] = settings["email"].clone();
+        let list = self.dir.join("accounts.json");
+        let mut accounts = read(list.clone());
+        let kept = accounts["accounts"].as_array_mut().unwrap();
+        kept.push(json!({ "id": other }));
+        for (path, value) in [
+            (folder.join("settings.json"), settings),
+            (folder.join("sync.json"), sync),
+            (list, accounts),
+        ] {
+            std::fs::write(path, value.to_string()).unwrap();
+        }
+        self.accounts = Accounts::open(&self.dir, Arc::new(MemorySecretStore::default()));
+        assert_eq!(self.accounts.summaries().len(), 2);
+        assert_eq!(self.accounts.active(), Some(self.id.as_str()));
+        other
+    }
+
     /// Signs in again: the master password is right, and the code is asked
     /// for.
     fn master_password(&mut self) {
@@ -396,6 +427,32 @@ fn the_time_to_lock_never_ends_it() {
 }
 
 #[test]
+fn picking_the_account_its_for_or_one_that_isnt_here_leaves_it_waiting() {
+    let _alone = alone();
+    let mut device = Device::new(true, json!([]));
+    let (id, other) = (device.id.clone(), device.beside());
+    // From the other account's screens (a new master password for this one).
+    device.accounts.switch(&other).unwrap();
+    device.master_password();
+    device.accounts.switch(&id).unwrap();
+    assert!(device.waits());
+    assert!(device.accounts.switch("not here").is_err());
+    assert!(device.waits());
+    assert!(device.code());
+    assert!(device.accounts.is_unlocked(&id));
+
+    // One to an account being added is the screens' to give up: they do, in
+    // the same call as the switch.
+    device.asks.store(true, Ordering::SeqCst);
+    let new = device
+        .accounts
+        .sign_in(&device.server, "new@example.test", "not it");
+    assert!(matches!(new, Ok(Step::TwoFactor(_))), "{new:?}");
+    device.accounts.switch(&other).unwrap();
+    assert!(device.accounts.waiting_sign_in().is_some());
+}
+
+#[test]
 fn whatever_ends_it_leaves_nothing_of_the_master_password_in_memory() {
     let _alone = alone();
     let secrets = SECRETS.get_or_init(|| {
@@ -421,8 +478,15 @@ fn whatever_ends_it_leaves_nothing_of_the_master_password_in_memory() {
         )
     };
     type End = (&'static str, fn(&mut Device));
-    let ends: [End; 7] = [
+    let ends: [End; 8] = [
         ("Cancel", |d| d.accounts.cancel_sign_in()),
+        ("another account picked", |d| {
+            let summaries = d.accounts.summaries();
+            let other = summaries.iter().find(|a| a.id != d.id).unwrap();
+            d.accounts.switch(&other.id).unwrap();
+            assert_eq!(d.accounts.waiting_sign_in(), None);
+            assert!(!d.ended(), "the person left it, no lock ended it");
+        }),
         ("Lock", |d| d.accounts.lock(&d.id.clone())),
         ("sleep", |d| {
             assert!(d.accounts.sleeping());
@@ -459,6 +523,9 @@ fn whatever_ends_it_leaves_nothing_of_the_master_password_in_memory() {
             let mut device = Device::new(true, json!([]));
             // The vault opened with it before, and is over.
             device.accounts.lock(&device.id.clone());
+            if what == "another account picked" {
+                device.beside();
+            }
             device
         });
         assert_eq!(held(), (0, 0), "{what}: before");

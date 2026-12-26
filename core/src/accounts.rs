@@ -1329,12 +1329,21 @@ impl Accounts {
     /// The screens show this account now (it's kept for the next start).
     /// Nothing of the one they showed changes: it stays unlocked or locked.
     pub fn switch(&mut self, id: &str) -> Result<()> {
-        if self.is_local(id) {
+        let local = self.is_local(id);
+        if !local && !self.list.iter().any(|a| a.id() == id) {
+            return Err(Error::SignedOut);
+        }
+        // A sign-in that waits for a code, to another account here: its
+        // screen is gone, so nobody could finish it. One to this account
+        // goes on, and one to an account being added is the screens' to give
+        // up (`cancel_sign_in`).
+        let waits_for = self.signing_in.as_deref();
+        if waits_for.is_some_and(|to| to != id && !to.is_empty()) {
+            self.give_up_others(id);
+        }
+        if local {
             self.show_local(Some(id.to_owned()));
             return Ok(());
-        }
-        if !self.list.iter().any(|a| a.id() == id) {
-            return Err(Error::SignedOut);
         }
         self.active = Some(id.to_owned());
         self.save();

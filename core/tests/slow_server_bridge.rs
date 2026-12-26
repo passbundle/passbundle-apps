@@ -687,6 +687,55 @@ fn sleep_while_the_core_is_busy_ends_a_sign_in_waiting_for_its_code() {
     answer(pb_test_os_quiet(false));
 }
 
+/// A sign-in the person leaves is over at once, and never waits for a slower
+/// call to say so: while one has the app, the sign-in goes as soon as that's
+/// done, and a newer one asked for after it doesn't go with it.
+#[test]
+fn a_sign_in_left_while_the_app_is_busy_goes_as_soon_as_its_free_and_a_newer_one_stays() {
+    let _bridge = bridge();
+    let it = SigningInAgain::new(
+        "code-left",
+        json!([]),
+        r#"{"lockAfterMinutes":15,"lockOnSleep":true}"#,
+    );
+    let left = |now: Value| {
+        // Left, not ended by a lock: the lock screen says nothing of it.
+        assert_eq!(
+            (&now["signingIn"], &now["signInEnded"]),
+            (&json!(null), &json!(false)),
+            "{now}"
+        );
+    };
+    assert_eq!(it.master_password()["step"], "twoFactor");
+    assert_eq!(answer(pb_leave_sign_in())["ok"], true);
+    left(it.account());
+
+    it.asks.store(true, Ordering::SeqCst);
+    assert_eq!(it.master_password()["step"], "twoFactor");
+    answer(pb_test_hold(30_000));
+    let since = Instant::now();
+    assert_eq!(answer(pb_leave_sign_in())["ok"], true);
+    assert!(since.elapsed() < Duration::from_secs(2), "it didn't wait");
+    assert_eq!(answer(pb_test_let_go())["held"], true);
+    left(it.account());
+    assert_eq!(it.code()["ok"], false);
+
+    it.asks.store(true, Ordering::SeqCst);
+    assert_eq!(it.master_password()["step"], "twoFactor");
+    answer(pb_test_hold(30_000));
+    answer(pb_leave_sign_in());
+    let newer = std::thread::scope(|scope| {
+        let signing_in = scope.spawn(|| it.master_password());
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(answer(pb_test_let_go())["held"], true);
+        signing_in.join().unwrap()
+    });
+    assert_eq!(newer["step"], "twoFactor", "{newer}");
+    assert_eq!(it.account()["signingIn"], newer["signingIn"]);
+    assert_eq!(it.code()["step"], "done");
+    answer(pb_test_os_quiet(false));
+}
+
 /// A sign-in asked for before the vault was to lock, which only gets its turn
 /// after it: the time to lock leaves it waiting for its code, and the computer
 /// sleeping ends it.

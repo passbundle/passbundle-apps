@@ -70,6 +70,8 @@ enum Asked {
     /// It was to lock then, and why (`pb_tick`): it does, or signs out where
     /// its policy says so.
     TimeUp(String, Reason),
+    /// The person left the sign-in that waits (`pb_leave_sign_in`).
+    LeaveSignIn,
 }
 
 /// What was asked, each with when.
@@ -660,6 +662,7 @@ fn notices(accounts: &mut Accounts) {
                 accounts.time_up(&id, why);
                 locked_at(id, at, !why.away());
             }
+            Asked::LeaveSignIn => accounts.cancel_sign_in(),
         }
     }
     *WATCHES
@@ -1419,6 +1422,22 @@ pub extern "C" fn pb_cancel_sign_in() -> *mut c_char {
     with_accounts(|accounts| {
         accounts.cancel_sign_in();
         opened(accounts)
+    })
+}
+
+/// `pb_cancel_sign_in`, for a sign-in the person left: it never waits.
+/// While the app is busy with a slower call, the sign-in goes as soon as that
+/// call is done, before anything asked for later (`notices`), so it never
+/// takes a newer one with it. Answers `{ok: true}`.
+#[no_mangle]
+pub extern "C" fn pb_leave_sign_in() -> *mut c_char {
+    with_accounts_now(|accounts| {
+        accounts.cancel_sign_in();
+        json!({ "ok": true })
+    })
+    .unwrap_or_else(|| {
+        ask(Asked::LeaveSignIn);
+        out(json!({ "ok": true }))
     })
 }
 

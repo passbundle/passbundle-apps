@@ -20,7 +20,13 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:passbundle/core.dart';
 import 'package:passbundle/device_sign_in.dart';
-import 'package:passbundle/getting_back.dart' show GettingBackScreen, waitEnds;
+import 'package:passbundle/getting_back.dart'
+    show
+        GettingBackCalls,
+        GettingBackScreen,
+        debugGettingBack,
+        useMyCode,
+        waitEnds;
 import 'package:passbundle/main.dart';
 import 'package:passbundle/new_device.dart' show NewDeviceScreen;
 import 'package:passbundle/settings.dart' show SettingsDialog;
@@ -40,6 +46,7 @@ const _otherId = '00000000000000000000000000000001';
 const _new = 'Seven mallards fly west past 25 yellow boats!';
 const _pin = '2580';
 const _code = '123456';
+const _recoveryCode = 'abcdefghijkl';
 const _emailCode = '12345678';
 const _mail = '3d4e5f60-7182-4930-abc1-d2e3f4051627';
 const _computer = Size(1280, 1100);
@@ -157,7 +164,8 @@ class _Server {
       case _token
           when signsIn &&
               asksForCode &&
-              !text.contains('twoFactorToken=$_code'):
+              !text.contains('twoFactorToken=$_code') &&
+              !text.contains('twoFactorToken=$_recoveryCode'):
         return (
           400,
           {
@@ -613,6 +621,46 @@ Future<void> _sendReset(WidgetTester t) async {
   await _tap(t, find.text('Continue'));
 }
 
+/// Getting back in whose email code ends in a sign-in to [server] that waits
+/// for a code, as one after a lost second step can.
+class _EndsInCode extends GettingBackCalls {
+  const _EndsInCode(this.server);
+
+  final String server;
+
+  @override
+  Future<Answer> start(String server, String email, String words) async =>
+      Answer({'ok': true, 'stage': 'email', 'kind': 'code'});
+
+  @override
+  Future<Answer> emailCode(String code) =>
+      Core.signIn(server, _email, samplePassword);
+}
+
+/// "Forgot your master password?" on the lock screen, up to the code screen
+/// it ends on ([_EndsInCode]).
+Future<void> _getBackInToCode(WidgetTester t, _Server s) async {
+  debugGettingBack = _EndsInCode(s.url);
+  addTearDown(() => debugGettingBack = null);
+  await _tap(t, find.byKey(const ValueKey('forgot-master-password')));
+  await _tap(t, find.text(useMyCode));
+  final words = find.byKey(const ValueKey('recovery-words'));
+  await pumpUntil(t, words);
+  // The core's test vectors' code.
+  await t.enterText(
+    words,
+    'viable ounce bullion feast placate professor snowdrift nimbly magma caliber triangle cathouse',
+  );
+  await t.pump();
+  await _tap(t, find.widgetWithText(FilledButton, 'Continue'));
+  final code = find.byKey(const ValueKey('recovery-email-code'));
+  await pumpUntil(t, code);
+  await t.enterText(code, _emailCode);
+  await t.pump();
+  await _tap(t, find.widgetWithText(FilledButton, 'Continue'));
+  await pumpUntil(t, find.byType(TwoStepScreen));
+}
+
 void main() {
   setUpAll(loadFonts);
 
@@ -842,6 +890,139 @@ void main() {
       await pumpUntil(t, find.text('Example Mail'));
       expect(_account()['state'], 'unlocked');
       expect(s.signedIn, 2);
+    },
+  );
+
+  for (final (what, waitsOn) in [
+    ('two-step login', TwoStepScreen),
+    ('the new-device check', NewDeviceScreen),
+  ]) {
+    testWidgets(
+      'Start over on $what lets go of the sign-in at once, and signing in again works',
+      (t) async {
+        final s = await _open(t);
+        s.asksForCode = waitsOn == TwoStepScreen;
+        s.newDevice = waitsOn == NewDeviceScreen;
+        await _signInAgain(t, s);
+        for (var time = 0; time < 2; time++) {
+          await _givePassword(t);
+          await pumpUntil(t, find.byType(waitsOn));
+          expect(_account()['signingIn'], isNotNull);
+          await _tap(t, find.text('Start over'));
+          expect(_account()['signingIn'], isNull);
+        }
+        s.approved = true;
+        await _givePassword(t);
+        if (waitsOn == TwoStepScreen) {
+          await pumpUntil(t, find.byType(TwoStepScreen));
+          return _giveCode(t, s);
+        }
+        await pumpUntil(t, find.byType(VaultScreen), step: _step);
+        expect(_account()['state'], 'unlocked');
+      },
+    );
+  }
+
+  for (final (how, from) in [
+    ('the lost second step\'s page, then its two-step recovery code', 'code'),
+    ('the lost second step\'s page, and back', 'code'),
+    ('another method, and back to the first', 'code'),
+    ('the new-device check the server asks for next', 'code'),
+    ('two-step login the server asks for next', 'device'),
+  ]) {
+    testWidgets(
+      'going on from the ${from == 'code' ? 'code' : 'new-device'} screen keeps its sign-in: $how',
+      (t) async {
+        final s = await _open(t);
+        s.asksForCode = from == 'code';
+        s.newDevice = from == 'device';
+        await _signInAgain(t, s);
+        await _givePassword(t);
+        await pumpUntil(
+          t,
+          find.byType(from == 'code' ? TwoStepScreen : NewDeviceScreen),
+        );
+        final waits = _account()['signingIn'];
+        expect(waits, isNotNull);
+        Future<void> tap(String words) async {
+          await pumpUntil(t, find.text(words));
+          await _tap(t, find.text(words));
+          // The same sign-in, still there.
+          expect(_account()['signingIn'], waits);
+        }
+
+        Future<void> continueWith(String field, String typed) async {
+          await t.enterText(find.widgetWithText(TextField, field), typed);
+          await t.pump();
+          await t.tap(find.widgetWithText(FilledButton, 'Continue'));
+          await t.pump();
+        }
+
+        if (how.contains('lost')) {
+          await tap('I lost my second step');
+          if (how.contains('back')) {
+            await tap('Back');
+            await continueWith('Code', _code);
+          } else {
+            await tap('Use my two-step recovery code');
+            await continueWith('Recovery code', 'abcd efgh ijkl');
+            await pumpUntil(t, find.text('Two-step login is off'));
+            await _tap(t, find.text('OK'));
+          }
+        } else if (how.contains('another')) {
+          await tap('Use another way');
+          await tap('Recovery code');
+          await tap('Use another way');
+          await tap('Authenticator app');
+          await continueWith('Code', _code);
+        } else if (from == 'code') {
+          // Turned off as the code was typed.
+          s.asksForCode = false;
+          s.newDevice = true;
+          await continueWith('Code', _code);
+          await pumpUntil(t, find.byType(NewDeviceScreen));
+          expect(_account()['signingIn'], waits);
+          s.approved = true;
+        } else {
+          // Turned on as the other device approved it.
+          s.newDevice = false;
+          s.asksForCode = true;
+          s.approved = true;
+          await pumpUntil(t, find.byType(TwoStepScreen), step: _step);
+          expect(_account()['signingIn'], waits);
+          await continueWith('Code', _code);
+        }
+        await pumpUntil(t, find.byType(VaultScreen), step: _step);
+        await pumpUntil(t, find.text('Example Mail'));
+        expect(_account()['state'], 'unlocked');
+        expect(s.signedIn, 2);
+      },
+    );
+  }
+
+  testWidgets(
+    'getting back in from the lock screen: "Back to my vault" lets go of the sign-in it came to, and the lock screen never says one ended',
+    (t) async {
+      final semantics = t.ensureSemantics();
+      final s = await _open(t);
+      s.asksForCode = true;
+      await t.tap(find.text('Lock'));
+      await pumpUntil(t, find.byType(UnlockScreen));
+      await _getBackInToCode(t, s);
+      expect(_account()['signingIn'], isNotNull);
+      await _tap(t, find.text('Start over'));
+      expect(_account()['signingIn'], isNull);
+      // Whatever waits as it's left.
+      await t.runAsync(() => Core.signIn(s.url, _email, samplePassword));
+      expect(_account()['signingIn'], isNotNull);
+      await _tap(t, find.text('Back to my vault'));
+      expect(_account()['signingIn'], isNull);
+      _expectLocked(t, null);
+      await _unlock(t, samplePassword);
+      await t.tap(find.text('Lock'));
+      await pumpUntil(t, find.byType(UnlockScreen));
+      _expectLocked(t, null);
+      semantics.dispose();
     },
   );
 

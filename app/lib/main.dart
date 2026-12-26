@@ -893,6 +893,8 @@ class _PassBundleAppState extends State<PassBundleApp> {
     for (final id in both) {
       core.lock(id);
     }
+    // Nor does a sign-in stay that the person was on their way back from.
+    core.leaveSignIn();
     // Locked by the person: the lock screen waits for them.
     biometricAsksTaken = biometricAsks;
     showAsLastKnown();
@@ -943,6 +945,7 @@ class _PassBundleAppState extends State<PassBundleApp> {
   void add() {
     movedOn++;
     stopWaiting();
+    core.leaveSignIn();
     setState(() {
       adding = true;
       Core.account = '';
@@ -1370,7 +1373,10 @@ class _PassBundleAppState extends State<PassBundleApp> {
         gettingBack: (server: server!, email: email!),
         onSetup: beginSetup,
         onSignedIn: enterVault,
-        onCancel: () => setState(() => gettingBackFor = null),
+        onCancel: () {
+          core.leaveSignIn();
+          setState(() => gettingBackFor = null);
+        },
       );
     } else if (state['state'] == 'locked') {
       home = UnlockScreen(
