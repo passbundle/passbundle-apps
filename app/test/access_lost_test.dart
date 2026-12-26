@@ -13,10 +13,12 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:passbundle/access_lost.dart';
+import 'package:passbundle/accounts.dart' show accountsChanged;
 import 'package:passbundle/core.dart';
 import 'package:passbundle/main.dart';
 import 'package:passbundle/two_step_nudge.dart' show webVaultTwoStepPath;
 import 'package:passbundle/vault.dart';
+import 'package:passbundle/waiting.dart';
 import 'package:passbundle/widgets.dart' show whileBusy;
 
 import 'support.dart';
@@ -339,6 +341,57 @@ void main() {
       s.waiting = const [];
       await _vaultSyncs(t);
       expect(find.text(twoStepNeededTitle), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'switching while a sync waits for the server: once it says the session is over, the other vault shows, and a phone\'s copied secret is gone',
+    (t) async {
+      final phone = PhoneStandIn(t);
+      final s = await _open(t, size: _phone);
+      final account = Core.account;
+      const password = 'correct horse battery staple, kept here';
+      final made = await t.runAsync(() => Core.localMake('Mine', password));
+      expect(made!.ok, isTrue, reason: made.error);
+      final mine = Core.account;
+      expect(Core().switchTo(account).ok, isTrue);
+      // The account menu has the new vault.
+      accountsChanged.value++;
+      await t.pumpAndSettle();
+
+      final held = (await t.runAsync(
+        () async => (asked: Completer<void>(), answers: Completer<void>()),
+      ))!;
+      s.held = held;
+      final vault = t.state<VaultScreenState>(find.byType(VaultScreen));
+      unawaited(vault.sync());
+      await t.runAsync(() => held.asked.future);
+      await t.tap(find.byTooltip('Accounts'));
+      await t.pump();
+      await t.pump(const Duration(seconds: 1));
+      await t.tap(find.byKey(ValueKey('account-$mine')));
+      await t.pump();
+      await t.pump(const Duration(seconds: 1));
+      expect(find.byKey(const Key('waiting-page')), findsOneWidget);
+      expect(find.text(waitingForServer), findsOneWidget);
+      expect(find.byType(VaultScreen, skipOffstage: false), findsNothing);
+      expect(Core.account, account);
+      expect(phone.forgotCopied, 0);
+
+      s
+        ..held = null
+        ..over = true;
+      await t.runAsync(() async => held.answers.complete());
+      await pumpUntil(t, find.byType(VaultScreen));
+      expect(find.byKey(const Key('waiting-page')), findsNothing);
+      expect(Core.account, mine);
+      expect(find.text('Example Mail'), findsNothing);
+      await pumpUntil(t, find.text('Nothing saved yet'));
+      await t.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 500)),
+      );
+      await t.pump();
+      expect(phone.forgotCopied, 1);
     },
   );
 

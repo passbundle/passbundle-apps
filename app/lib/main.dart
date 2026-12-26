@@ -45,6 +45,7 @@ import 'theme.dart';
 import 'unlocked_reset.dart';
 import 'updates.dart';
 import 'vault.dart';
+import 'waiting.dart';
 import 'widgets.dart' show WhenFree, whileBusy;
 import 'window_chrome.dart';
 
@@ -227,17 +228,32 @@ class _PassBundleAppState extends State<PassBundleApp> {
   /// recovery_notices.dart) is shown first. Either way "This wasn't me"
   /// asks that account nothing more.
   bool heardPasswordChanged(AccountPasswordChanged change) {
-    if (change.account != Core.account && !core.switchTo(change.account).ok) {
-      return false;
+    final id = change.account;
+    final done = change.answer.ok && change.answer.body['step'] == 'done';
+    // Should the person lock or go elsewhere before the core is free, its
+    // lock screen says so.
+    lockWords[id] = (changed: change.said, words: null);
+    void show(Map<String, dynamic> read) {
+      mustChange.remove(id);
+      resettingFor = null;
+      signingInAgain = null;
+      if (done) {
+        showVaultAfterChange(change.said, read);
+      } else {
+        signingInAfterChange = change;
+        refresh(read: read);
+      }
     }
-    mustChange.remove(change.account);
-    resettingFor = null;
-    signingInAgain = null;
-    if (change.answer.ok && change.answer.body['step'] == 'done') {
-      showVaultAfterChange(change.said);
+
+    if (id == Core.account) {
+      showWhenFree(openingVault, () => Answer(core.accounts()), show: show);
     } else {
-      signingInAfterChange = change;
-      refresh();
+      showWhenFree(
+        switchingAccounts,
+        () => core.switchTo(id),
+        to: id,
+        show: show,
+      );
     }
     return true;
   }
@@ -294,7 +310,8 @@ class _PassBundleAppState extends State<PassBundleApp> {
     );
   }
 
-  /// Says it once, over what shows for this account.
+  /// Says it once, at the foot of the screen shown next, if that's still for
+  /// this account.
   void say(String Function(BuildContext) words) {
     final account = Core.account;
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -308,11 +325,14 @@ class _PassBundleAppState extends State<PassBundleApp> {
 
   /// The vault, signed in with the new master password, saying so ([said]:
   /// Settings' words, or a reset's).
-  void showVaultAfterChange([String said = passwordChanged]) {
-    final account = Core.account;
+  void showVaultAfterChange([
+    String said = passwordChanged,
+    Map<String, dynamic>? read,
+  ]) {
     signingInAfterChange = null;
     newPasswords++;
-    enterVault();
+    enterVault(read);
+    final account = Core.account;
     if (state['state'] == 'locked') {
       // Its time to lock came first: the lock screen says it.
       setState(() => lockWords[account] = (changed: said, words: null));
@@ -350,12 +370,12 @@ class _PassBundleAppState extends State<PassBundleApp> {
     watch();
   }
 
-  void enterVault() {
+  void enterVault([Map<String, dynamic>? read]) {
     setupScreen = null;
     adding = false;
     signingInAgain = null;
     lockWords.remove(Core.account);
-    refresh(withPassword: true);
+    refresh(withPassword: true, read: read);
   }
 
   /// On a first start (local_vault.dart): "Sign in" or "Create account"
@@ -649,6 +669,7 @@ class _PassBundleAppState extends State<PassBundleApp> {
     lockedRecoveries.stop();
     lifecycle.dispose();
     whenBack.stop();
+    _whenFree?.stop();
     ticker?.cancel();
     HardwareKeyboard.instance.removeHandler(keyPressed);
     computer.setMethodCallHandler(null);
@@ -748,42 +769,199 @@ class _PassBundleAppState extends State<PassBundleApp> {
       (a as Map)['id'] as String,
   };
 
+  /// What the person asked for that shows another account, while the core is
+  /// busy with a slower call: a page of its own covers everything until it's
+  /// done ([showWhenFree]). [doing] is what it says, and [to] the account
+  /// asked for, if it's one.
+  ({String doing, String? to})? waiting;
+  WhenFree? _whenFree;
+
+  /// Shows the accounts as [ask], a call to the core that answers them, has
+  /// them: at once if the core is free. While it's busy with a slower call
+  /// (a sync, say) nothing waits on the screens' own thread: a page that says
+  /// what PassBundle is doing covers everything, with nothing of the account
+  /// left on it or behind it, and [ask] is tried again until the core is
+  /// free. `Core.account` only changes with the core's answer, so nothing of
+  /// one account ever shows as another's. The last thing asked is the one
+  /// that happens: it takes the place of any that still waits.
+  ///
+  /// [show] shows the answer. If the core refuses, the account shown before
+  /// is back, and says so.
+  void showWhenFree(
+    String doing,
+    Answer Function() ask, {
+    String? to,
+    required void Function(Map<String, dynamic> read) show,
+  }) {
+    stopWaiting();
+    bool attempt() {
+      Answer? answer;
+      try {
+        answer = core.ifFree(ask);
+      } catch (_) {
+        answer = Answer({'ok': false});
+      }
+      if (answer == null) return false;
+      stopWaiting();
+      if (answer.ok && answer.body['accounts'] is List) {
+        show(answer.body);
+      } else {
+        backAfterRefusal(doing, to);
+      }
+      return true;
+    }
+
+    if (attempt()) return;
+    setState(() => waiting = (doing: doing, to: to));
+    _whenFree = WhenFree(attempt)..start();
+  }
+
+  void stopWaiting() {
+    _whenFree?.stop();
+    _whenFree = null;
+    waiting = null;
+  }
+
+  /// The core refused what [showWhenFree] asked: the accounts as they are,
+  /// with why. As the screens last had them, if the core doesn't say that
+  /// either.
+  void backAfterRefusal(String doing, String? to) {
+    String why() {
+      final gone =
+          to != null &&
+          !(accounts['accounts'] as List? ?? const []).any(
+            (a) => (a as Map)['id'] == to,
+          );
+      return gone
+          ? 'That account isn\'t on this device anymore.'
+          : to != null
+          ? 'Couldn\'t switch accounts. Try again.'
+          : 'That didn\'t work. Try again.';
+    }
+
+    bool attempt() {
+      Answer? now;
+      try {
+        now = core.ifFree(() => Answer(core.accounts()));
+      } catch (_) {
+        now = Answer({'ok': false});
+      }
+      if (now == null) return false;
+      stopWaiting();
+      adding = false;
+      now.body['accounts'] is List
+          ? refresh(read: now.body)
+          : setState(showAsLastKnown);
+      say((_) => why());
+      return true;
+    }
+
+    if (attempt()) return;
+    setState(() => waiting = (doing: doing, to: null));
+    _whenFree = WhenFree(attempt)..start();
+  }
+
+  /// The sign-in screen's, as the core has it with nobody signing in.
+  Map<String, dynamic> get signedOutState => {
+    'state': 'signedOut',
+    ...Map<String, dynamic>.from(accounts['last'] as Map? ?? const {}),
+  };
+
+  /// The account the core shows, as the screens last had it, without asking
+  /// the core.
+  void showAsLastKnown() {
+    adding = false;
+    Core.account = accounts['active'] as String? ?? '';
+    state = signedOutState;
+    for (final a in (accounts['accounts'] as List? ?? const []).cast<Map>()) {
+      if (a['id'] == Core.account) state = Map<String, dynamic>.from(a);
+    }
+  }
+
+  /// Lock, on the page that waits: the last thing asked, so what waited
+  /// doesn't happen. The page names no account, so the one it left and the
+  /// one asked for both lock, now or as soon as the core is free, and the
+  /// lock screen of the one it left shows at once.
+  void lockWhileWaiting() {
+    final both = {
+      for (final a in (accounts['accounts'] as List? ?? const []).cast<Map>())
+        if (a['id'] == accounts['active'] || a['id'] == waiting?.to)
+          a['id'] as String,
+    };
+    stopWaiting();
+    endedByLock(accounts['active'] as String? ?? '');
+    for (final id in both) {
+      core.lock(id);
+    }
+    // Locked by the person: the lock screen waits for them.
+    biometricAsksTaken = biometricAsks;
+    showAsLastKnown();
+    showLocked(both);
+  }
+
+  /// Switching to an account, in one call that also gives up a sign-in that
+  /// was being added.
+  Answer askToSwitch(String id) {
+    if (adding) core.cancelSignIn();
+    return core.switchTo(id);
+  }
+
   /// Shows another account, unlocked or not; the one shown stays as it is.
   void switchTo(String id) {
     movedOn++;
-    core.switchTo(id);
-    start = null;
-    refresh();
+    showWhenFree(
+      switchingAccounts,
+      () => askToSwitch(id),
+      to: id,
+      show: (read) {
+        adding = false;
+        start = null;
+        refresh(read: read);
+      },
+    );
   }
 
   /// Shows another account's vault, opening what was picked from it there
   /// (an item from "All accounts", a new item in the account chosen for it).
   void openIn(String id, VaultStart where) {
     movedOn++;
-    if (core.switchTo(id).ok) {
-      start = where;
-      startScreen = screenName(id, 'unlocked');
-    }
-    refresh();
+    showWhenFree(
+      switchingAccounts,
+      () => core.switchTo(id),
+      to: id,
+      show: (read) {
+        start = where;
+        startScreen = screenName(id, 'unlocked');
+        refresh(read: read);
+      },
+    );
   }
 
-  /// Adding another account: the sign-in screen, with the way back.
+  /// Adding another account: the sign-in screen, with the way back. It needs
+  /// nothing of the core, which may be busy with a slower call: then it
+  /// opens with the server and email last used, as the core would have it.
   void add() {
     movedOn++;
+    stopWaiting();
     setState(() {
       adding = true;
       Core.account = '';
-      state = core.state();
+      state = core.ifFree(core.state) ?? signedOutState;
     });
   }
 
   /// Back from adding an account (or signing in again) to the one shown.
   void cancelSigningIn() {
     movedOn++;
-    core.cancelSignIn();
-    adding = false;
-    signingInAgain = null;
-    refresh();
+    showWhenFree(
+      goingBack,
+      () => Answer(core.cancelSignIn()),
+      show: (read) {
+        adding = false;
+        signingInAgain = null;
+        refresh(read: read);
+      },
+    );
   }
 
   /// The vault's "Sign in", once the server signed this device out: over it,
@@ -856,12 +1034,21 @@ class _PassBundleAppState extends State<PassBundleApp> {
   /// shows, or the sign-in screen. A local vault shown is deleted instead.
   Future<void> signOut(BuildContext context) async {
     if (Core.isLocal()) return deleteVault(context);
-    final status = await Core.biometricStatus();
+    // The question doesn't wait: while the core is busy with a slower call,
+    // or the desktop agent doesn't answer, it says "if" about biometrics.
+    final status = core.accountsNow() == null
+        ? null
+        : await Core.biometricStatus()
+              .then<Map<String, dynamic>?>((status) => status)
+              .timeout(const Duration(seconds: 1), onTimeout: () => null);
     if (!context.mounted) return;
     final several = (accounts['accounts'] as List? ?? const []).length > 1;
     final sure = await askToSignOut(
       context,
-      method: status['status'] == 'setUp' ? status['method'] as String? : null,
+      method: status?['status'] == 'setUp'
+          ? status!['method'] as String?
+          : null,
+      methodKnown: status != null,
       email: state['email'] as String?,
       others: several,
     );
@@ -908,11 +1095,7 @@ class _PassBundleAppState extends State<PassBundleApp> {
     refresh();
     if (answer.ok) return;
     final said = answer.error ?? 'Couldn\'t sign out. Try again.';
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      final context = shownContext;
-      if (!mounted || context == null) return;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(said)));
-    });
+    say((_) => said);
   }
 
   /// Locks the account shown, as its Lock button does.
@@ -1030,7 +1213,9 @@ class _PassBundleAppState extends State<PassBundleApp> {
   /// The person used the app: the core hears it at most once a second.
   void used() {
     final now = DateTime.now();
-    if ((state['state'] != 'unlocked' && setupScreen == null) ||
+    // The page that waits shows no account: nothing on it is use of one.
+    if (waiting != null ||
+        (state['state'] != 'unlocked' && setupScreen == null) ||
         now.difference(lastUsed) < const Duration(seconds: 1)) {
       return;
     }
@@ -1072,20 +1257,25 @@ class _PassBundleAppState extends State<PassBundleApp> {
         isFirstStart(accounts);
     final Widget home;
     var vault = false;
-    if (signingOut != null) {
-      // Nothing of the vault behind it while the sign-out is on its way.
-      home = const Scaffold(
-        body: Center(
-          key: Key('signing-out'),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              CircularProgressIndicator(),
-              SizedBox(height: 16),
-              Text('Signing out...'),
-            ],
-          ),
+    if (waiting case final waits?) {
+      home = WaitingPage(
+        key: const Key('waiting-page'),
+        doing: waits.doing,
+        // Another account can be asked for instead, the one left too: the
+        // menu marks the one asked for.
+        menu: AccountsMenu.from(
+          {...accounts, 'active': waits.to},
+          onSwitch: switchTo,
+          onAdd: add,
+          onSignOut: () {},
         ),
+        onLock: anyUnlocked ? lockWhileWaiting : null,
+      );
+    } else if (signingOut != null) {
+      // Nothing of the vault behind it while the sign-out is on its way.
+      home = const WaitingPage(
+        key: Key('signing-out'),
+        doing: 'Signing out...',
       );
     } else if (makingVault) {
       home = MakeVaultScreen(
@@ -1309,8 +1499,9 @@ class _PassBundleAppState extends State<PassBundleApp> {
     // and the code it asks for stays asked while the account locks for it.
     // Making a vault keeps its page while the vault it made shows behind
     // it (the core shows a vault as it's made), and restoring one its own.
+    // What waits for the core covers everything, on a screen of its own.
     screen =
-        setupScreen ??
+        (waiting != null ? 'waiting' : setupScreen) ??
         (makingVault
             ? 'making'
             : restoring

@@ -29,6 +29,7 @@ import 'package:passbundle/two_step.dart' show TwoStepScreen;
 import 'package:passbundle/unlock_offer.dart' show declineOffer;
 import 'package:passbundle/unlocked_reset.dart' show whyItWaits;
 import 'package:passbundle/vault.dart' show VaultScreen;
+import 'package:passbundle/waiting.dart' show switchingAccounts;
 import 'package:passbundle/widgets.dart' show whileBusy;
 
 import 'support.dart';
@@ -1069,6 +1070,36 @@ void main() {
       expect(find.byType(UnlockScreen), findsOneWidget);
       expect(find.text(_other), findsWidgets);
       _expectNoVault(t);
+      // Its own lock screen says so.
+      await _tap(t, find.text('Switch account'));
+      await _tap(t, find.byKey(ValueKey('account-${_account()['id']}')));
+      _expectLocked(t, '$_changed $_withTheNew');
+      semantics.dispose();
+    },
+  );
+
+  testWidgets(
+    'Change master password, and another account picked while the server still has it: what it waits for, then that account, and no code screen',
+    (t) async {
+      final semantics = t.ensureSemantics();
+      final s = await _open(t, beside: true, minutes: 0);
+      s.asksForCode = true;
+      final held = await _hold(t, s, _token);
+      await _sendChange(t);
+      await _sent(t, held);
+      await _away(t);
+      await _tap(t, find.text('Switch account'));
+      await _tap(t, find.byKey(const ValueKey('account-$_otherId')));
+      expect(find.text(switchingAccounts), findsOneWidget);
+      _expectNoVault(t);
+      held.answers.complete();
+      await pumpUntil(t, find.byType(UnlockScreen), step: _step);
+      await heard(t);
+      expect(Core.account, _otherId);
+      expect(find.byType(UnlockScreen), findsOneWidget);
+      expect(find.text(_other), findsWidgets);
+      _expectNoVault(t);
+      expect(_account()['signingIn'], isNull);
       // Its own lock screen says so.
       await _tap(t, find.text('Switch account'));
       await _tap(t, find.byKey(ValueKey('account-${_account()['id']}')));

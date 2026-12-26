@@ -792,6 +792,32 @@ fn a_change_whose_answer_is_lost_was_sent_once_and_says_nobody_can_tell() {
     }
 }
 
+/// A secret copied before a slower call leaves the clipboard on time, however
+/// long that call has the app. Uses the real clipboard, so it runs only where
+/// PB_TEST_CLIPBOARD is set (clipboard.rs).
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[test]
+fn a_copied_secret_leaves_the_clipboard_on_time_while_the_app_is_busy() {
+    if std::env::var_os("PB_TEST_CLIPBOARD").is_none() {
+        eprintln!("PB_TEST_CLIPBOARD isn't set; skipping the clipboard test.");
+        return;
+    }
+    let _bridge = bridge();
+    let mut clipboard = arboard::Clipboard::new().unwrap();
+    let mut read = || clipboard.get_text().unwrap_or_default();
+    let secret = "not-a-real-password-12";
+    passbundle_core::clipboard::copy_secret(secret, Duration::from_secs(2)).unwrap();
+    answer(pb_test_hold(30_000));
+    assert_eq!(read(), secret);
+    std::thread::sleep(Duration::from_secs(4));
+    assert_eq!(read(), "", "cleared after the delay");
+    assert_eq!(
+        answer(pb_test_let_go())["held"],
+        true,
+        "it waited for the app"
+    );
+}
+
 /// What the app's tests of a slow connection stand on: the core is held until
 /// the test lets go, a call that waits for it finds the hold over, and a hold
 /// nobody lets go of doesn't last.

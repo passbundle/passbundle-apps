@@ -16,6 +16,8 @@
 // email, "New vault on this device" under "Add account", and "Delete this
 // vault" where an account has "Sign out". Up to five accounts and vaults in
 // all.
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 
 import 'core.dart';
@@ -618,22 +620,35 @@ Future<void> showAccountsDialog(BuildContext context, AccountsMenu menu) =>
 /// so does its biometric unlock (through the desktop agent, the browser
 /// extension's too).
 /// True if the person says so. [method] is its biometric unlock's name, when
-/// it's on; [email] names the account it's for (the one shown), and that the
-/// others stay.
+/// it's on, unless that isn't known ([methodKnown]); [email] names the account
+/// it's for (the one shown), and that the others stay.
 Future<bool> askToSignOut(
   BuildContext context, {
   String? method,
+  bool methodKnown = true,
   String? email,
   bool others = false,
 }) async {
   final what = email == null ? 'the vault' : 'the vault of $email';
+  // Not known (yet): the biometrics this device could have.
+  final maybe = methodKnown
+      ? null
+      : isPhone
+      ? 'your fingerprint or face'
+      : isMac
+      ? 'Touch ID'
+      : Platform.isWindows
+      ? 'Windows Hello'
+      : null;
   final rest = others ? ' Your other accounts stay signed in.' : '';
   final sure = await showDialog<bool>(
     context: context,
     builder: (context) => AlertDialog(
       title: const Text('Sign out?'),
       content: Text(
-        (method == null
+        (maybe != null
+                ? 'This removes $what from this device. If you unlock with $maybe, that turns off${isPhone || isMac ? '' : ', in your browser extension too'}. Signing in again brings the vault back from the server.'
+                : method == null
                 ? 'This removes $what from this device. Signing in again brings it back from the server.'
                 : isPhone
                 ? 'This removes $what from this phone and turns off unlocking with $method. Signing in again brings the vault back from the server.'

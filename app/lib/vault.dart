@@ -532,10 +532,9 @@ class VaultScreenState extends State<VaultScreen> {
   void initState() {
     super.initState();
     if (widget.start case final start?) filter = start.filter;
-    checkAccessLost();
+    if (!readFirst()) firstRead.start();
     Core.signedOutSaid.addListener(sessionMayBeOver);
     busy.addListener(_idleAgain);
-    reload();
     lifecycle;
     updates?.addListener(updateFound);
     settingsAsked.addListener(openSettings);
@@ -697,6 +696,7 @@ class VaultScreenState extends State<VaultScreen> {
     vaultChanged.removeListener(reload);
     Core.signedOutSaid.removeListener(sessionMayBeOver);
     busy.removeListener(_idleAgain);
+    firstRead.stop();
     lifecycle.dispose();
     search.dispose();
     // The vault closed (it locked, or the person signed out): its websites'
@@ -755,9 +755,25 @@ class VaultScreenState extends State<VaultScreen> {
     return true;
   }
 
+  /// The vault as it opens: read at once if the core is free, also when a
+  /// slow call for the account shown before is still ending, and else as soon
+  /// as it is ("Syncing..." meanwhile). The screens never wait for it.
+  bool readFirst() =>
+      widget.core.ifFree(() {
+        checkAccessLost();
+        read();
+        return true;
+      }) ??
+      false;
+  late final firstRead = WhenFree(readFirst);
+
   /// Reads the vault again from the core (never while a slow call runs).
   void reload() {
     if (busy.value) return;
+    read();
+  }
+
+  void read() {
     setState(() {
       final searching = filter == Filter.everyAccount ? '' : query;
       all = widget.core.list(searching);
@@ -817,9 +833,19 @@ class VaultScreenState extends State<VaultScreen> {
   /// Brings the vault up to date; [opening], as it opens after an unlock.
   Future<void> sync({bool opening = false}) async {
     if (syncing) return;
+    final account = Core.account;
     setState(() => syncing = true);
     final answer = await whileBusy(opening ? Core.syncOpening : Core.sync);
-    if (!mounted) return;
+    if (!mounted) {
+      // The screens show something else by now (another account, the lock
+      // screen): what this sync took away still leaves the clipboard.
+      if (answer.body['sharedGone'] == true ||
+          isPhone &&
+              await Core.accessLostLines(account) > accessLost.length) {
+        unawaited(Core.forgetCopied());
+      }
+      return;
+    }
     setState(() {
       syncing = false;
       signedOut = answer.signedOut;
@@ -899,6 +925,7 @@ class VaultScreenState extends State<VaultScreen> {
   /// the list says what to do first instead.
   bool get emptyVault =>
       everything.isEmpty &&
+      !firstRead.waiting &&
       query.isEmpty &&
       (filter == Filter.all || filter == Filter.everyAccount) &&
       (filter != Filter.everyAccount || everyAccount.isEmpty);
@@ -951,6 +978,7 @@ class VaultScreenState extends State<VaultScreen> {
   /// What an empty list says, by what it shows: a search that found
   /// nothing, a clean Health, or a place with nothing in it yet.
   String get emptyNote {
+    if (firstRead.waiting) return 'Syncing...';
     if (query.isNotEmpty) return 'Nothing matches “${query.trim()}”.';
     return switch (filter) {
       Filter.health => 'Nothing to fix: no weak, reused, or unsecured passwords.',

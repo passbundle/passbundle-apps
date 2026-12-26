@@ -3103,6 +3103,15 @@ class Core {
       _with([account], (p) => _answer(_accessLost(p[0])))
           as Map<String, dynamic>;
 
+  /// How many `lines` [accessLost] has for this account, asked on an isolate
+  /// of its own: for a sync whose vault isn't shown anymore.
+  static Future<int> accessLostLines(String id) async {
+    final lost = await _background(
+      (c, _) => c._with([id], (p) => c._answer(c._accessLost(p[0]))),
+    );
+    return (lost.body['lines'] as List? ?? const []).length;
+  }
+
   /// The person closed those lines.
   Answer accessLostSaid() => Answer(
     _with([account], (p) => _answer(_accessLostSaid(p[0])))
