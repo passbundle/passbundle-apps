@@ -23,11 +23,13 @@ use crate::generator;
 use crate::generator_policy::GeneratorPolicy;
 use crate::kdf::{normalize_email, Prelogin};
 use crate::lock_policy::LockPolicy;
+use crate::master_password_policy::{self, MasterPasswordPolicy, Measured};
 use crate::new_device;
 use crate::secrets::{Secret, SecretStore};
 use crate::security_key::{KeyAnswer, SecurityKeyRequest};
 use crate::server::{
-    Device, Download, Next, PendingSignIn, Server, Session, SignIn, SsoSignedIn, TwoFactor,
+    Device, Download, Next, PendingSignIn, Refreshed, Server, Session, SignIn, SsoSignedIn,
+    TwoFactor,
 };
 use crate::sso;
 use crate::store::{Settings, Store};
@@ -35,18 +37,25 @@ use crate::synced_settings::{self, Known};
 use crate::two_step::{self, Offer};
 use crate::vault::{Item, ItemDraft, Sync, Vault};
 
+mod access;
 mod activity;
 pub(crate) mod bulk;
 mod delete_account;
+mod getting_back;
+pub(crate) use getting_back::Lost;
+pub mod personal;
 pub use delete_account::NotDeleted;
 mod fill_plan;
 mod pin;
 mod recovery;
+mod unlocked_reset;
 pub use activity::{ActivityCall, SEND_EVERY as ACTIVITY_SEND_EVERY};
 pub use bulk::{Bulk, Outcome, Plan, Skip};
 mod files;
 pub use files::{attach, too_large, Adding, Attached, FileUse, Phase, Progress, Reach, MAX_FILE};
+pub use personal::{NotChanged, Took};
 pub use pin::PinStatus;
+pub use unlocked_reset::{ResetSaved, Unlocked, EMAIL_CODE_REFUSALS};
 mod send_files;
 pub use send_files::{send_file, MakingFileSend};
 mod sends;
@@ -178,7 +187,25 @@ pub(crate) fn keep_in_history(history: &mut Vec<(Zeroizing<String>, u64)>, shown
     history.truncate(GENERATOR_HISTORY);
 }
 
+/// What a sign-in under way keeps of the master password it started with,
+/// in memory only: its hash, for a check against leaked passwords that
+/// waits, and its measure, for the organizations' policy. Never the password.
+pub struct Entering {
+    hash: crate::pwned_passwords::Hash,
+    measured: Measured,
+}
+
+impl Entering {
+    pub(crate) fn of(password: &str, email: &str) -> Self {
+        Self {
+            hash: crate::pwned_passwords::Hash::of(password),
+            measured: Measured::of(password, email),
+        }
+    }
+}
+
 pub struct App {
+    personal: personal::Personal,
     /// This account's own id on this device (accounts.rs): its folder's
     /// name, and what a phone's biometric unlock keeps its key under. Empty
     /// for an app opened on a folder of its own (`App::open`).
@@ -197,6 +224,11 @@ pub struct App {
     server: Option<Server>,
     session: Option<Session>,
     pending: Option<PendingSignIn>,
+    /// How many sign-ins started, since the app did.
+    sign_ins: u32,
+    /// Locking ended the sign-in that waited (`lock_for_good`).
+    sign_in_ended: bool,
+    locks: u32,
     /// A request to sign in with a device, waiting for another device's
     /// approval (device_signin.rs): its private key and access code, in
     /// memory only, until it ends.
@@ -316,11 +348,25 @@ pub struct App {
     /// Which unlock `unchecked_master_password` is for: an answer that comes
     /// back for an earlier one is let go.
     check_generation: u64,
-    /// The master password a sign-in is under way with, as its hash, from
-    /// its first step going through until it's done: then a check that
-    /// waits is asked (`entered_with_master_password`). Forgotten when the
-    /// vault locks, the sign-in is called off, or it fails after that.
-    entering_with: Option<crate::pwned_passwords::Hash>,
+    /// The master password a sign-in is under way with, as its hash and its
+    /// measure, from its first step going through until it's done: then a
+    /// check that waits is asked (`entered_with_master_password`), and it's
+    /// held to the organizations' policy (`hold_to_policy`). Forgotten when
+    /// the vault locks, the sign-in is called off, or it fails after that.
+    entering_with: Option<Entering>,
+    /// The master password that opened the vault, measured, until the next
+    /// sync has the organizations' policy to hold it to (`hold_to_policy`).
+    /// Forgotten when the vault locks.
+    measured: Option<Measured>,
+    /// Why that master password has to be changed, in the app's words, while
+    /// an organization's policy asks more of it. Forgotten when the vault
+    /// locks; that it does is kept (`master_password_policy::WEAK`).
+    policy_line: Option<String>,
+    /// The account's server limited for the requests nobody waits for
+    /// (`Server::for_extras`), for the sync under way and the lines after it
+    /// (`with_extras`): once one of them doesn't get through, the rest
+    /// aren't sent. Each sync starts with a new one.
+    extras: Option<Server>,
     /// The check as the disk last had it, or as it's been changed since:
     /// what the disk wouldn't take is kept here and written again
     /// (`check_unsaved`), and a file that couldn't be read leaves this.
@@ -442,6 +488,7 @@ impl App {
             crate::icons::forget_kept(dir);
         }
         App {
+            personal: Default::default(),
             id: id.to_owned(),
             store,
             device,
@@ -451,6 +498,9 @@ impl App {
             server,
             session: None,
             pending: None,
+            sign_ins: 0,
+            sign_in_ended: false,
+            locks: 0,
             asking: None,
             sso: None,
             sso_for: None,
@@ -489,6 +539,9 @@ impl App {
             unchecked_master_password: None,
             check_generation: 0,
             entering_with: None,
+            measured: None,
+            policy_line: None,
+            extras: None,
             check_taken_over: None,
             master_password_check: None,
             check_unsaved: false,
@@ -544,6 +597,12 @@ impl App {
             || self.sso_signed_in.is_some()
     }
 
+    /// The sign-in that waits, by its number among those started: how the
+    /// screens tell the one an answer is about from a newer one.
+    pub fn waiting_sign_in(&self) -> Option<u32> {
+        self.signing_in().then_some(self.sign_ins)
+    }
+
     /// Whether a request to sign in with a device waits for its answer
     /// (`device_sign_in_status`).
     pub fn asking_device(&self) -> bool {
@@ -554,6 +613,7 @@ impl App {
     /// device's approval (whose private key goes with it): the account is
     /// as it was kept (its server and email as on this device).
     pub fn cancel_sign_in(&mut self) {
+        self.personal.signing_up = false;
         self.pending = None;
         self.asking = None;
         self.entering_with = None;
@@ -650,7 +710,7 @@ impl App {
 
     /// One identifier per install, whichever account signs in: this
     /// account's, or the install's (accounts.rs), or a new one.
-    fn device_identifier(&self) -> String {
+    pub(crate) fn device_identifier(&self) -> String {
         self.settings
             .as_ref()
             .map(|s| s.device_identifier.clone())
@@ -675,9 +735,9 @@ impl App {
         email: &str,
         password: &str,
     ) -> Result<Step> {
-        self.lock();
+        self.start_signing_in();
         // Kept only once the first step goes through.
-        let entering = crate::pwned_passwords::Hash::of(password);
+        let entering = Entering::of(password, email);
         let (kept_server, kept_email) = (
             server_url.trim().trim_end_matches('/').to_owned(),
             normalize_email(email),
@@ -725,7 +785,7 @@ impl App {
         if !server.known_device(email)? {
             return Err(device_signin::NOT_KNOWN_HERE);
         }
-        self.lock();
+        self.start_signing_in();
         let asking = device_signin::Asking::start(&server, email)?;
         let request = asking.request(Instant::now());
         self.asking = Some(AskingHere {
@@ -923,8 +983,7 @@ impl App {
         email: &str,
         started: sso::Started,
     ) -> Result<SsoStart> {
-        self.lock();
-        self.forget_sso();
+        self.start_signing_in();
         let start = SsoStart {
             url: started.authorize_url(server.base(), server.client_id()),
             listens: started.listens(),
@@ -1019,7 +1078,7 @@ impl App {
             kdf_parallelism: prelogin.kdf_parallelism,
             device_identifier: to.device_identifier,
         });
-        self.entering_with = Some(crate::pwned_passwords::Hash::of(password));
+        self.entering_with = Some(Entering::of(password, signed_in.email()));
         self.signed_in(session)
     }
 
@@ -1231,14 +1290,29 @@ impl App {
         }
         self.store.save_settings(settings)?;
         keep_refresh_token(&*self.secrets, &self.store, settings, &session);
+        let signing_up = std::mem::take(&mut self.personal.signing_up);
+        let signing_hash = session.signing_hash.take();
+        let recovered = session.recovered.take();
         self.session = Some(session);
         // Signing in is an unlock too: account recovery gets its try.
         self.recovery_tried = false;
-        self.sync()?;
+        // The sync has the policies the master password is held to.
+        self.measured = entering.as_ref().map(|e| e.measured);
+        if let Err(e) = self.sync() {
+            self.measured = None;
+            return Err(e);
+        }
+        if signing_up {
+            if let Some(hash) = &signing_hash {
+                self.setup_after_signup(hash.clone());
+            }
+        }
+        self.personal.signing_hash = signing_hash;
+        self.keep_recovered(recovered);
         self.autolock = AutoLock::new(Instant::now(), SystemTime::now());
         // With the master password (not a device's approval or single
         // sign-on without one): a check that waits is asked now.
-        self.entered_with_master_password(entering);
+        self.entered_with_master_password(entering.map(|e| e.hash));
         Ok(Step::Done)
     }
 
@@ -1247,15 +1321,82 @@ impl App {
     pub fn unlock(&mut self, password: &str) -> Result<()> {
         let settings = self.settings.as_ref().ok_or(Error::SignedOut)?;
         let text = self.store.sync().ok_or(Error::SignedOut)?;
-        let vault = Vault::unlock(&Sync::from_json(&text)?, &settings.prelogin(), password)?;
-        self.opened(vault);
+        let sync = Sync::from_json(&text)?;
+        let (key, master) =
+            crate::vault::user_key_from_password(&sync, &settings.prelogin(), password)?;
+        self.opened(Vault::open(&sync, key)?);
+        if !self.beside {
+            self.personal.signing_hash = Some(Zeroizing::new(master.login_hash(password)));
+        }
         // The master password, typed and right: wrong PINs before it no
         // longer count (app/pin.rs). Never from beside the app.
         if !self.beside {
             crate::pin::clear_tries(&self.store);
         }
+        self.measured = Some(Measured::of(password, &self.email()));
+        self.hold_to_policy(&text);
         self.entered_with_master_password(Some(crate::pwned_passwords::Hash::of(password)));
         Ok(())
+    }
+
+    /// The account's email, as this device has it.
+    fn email(&self) -> String {
+        self.settings
+            .as_ref()
+            .map(|s| s.email.clone())
+            .unwrap_or_default()
+    }
+
+    /// Holds the master password that opened the vault to the organizations'
+    /// policy with "enforce on sign-in", as `text`, a sync, has it
+    /// (master_password_policy.rs; DESIGN.md in the meta repo, "Business
+    /// rules in our apps"): at an unlock the kept sync, so offline too, and
+    /// then the first sync after it, or a sign-in's. One that doesn't meet
+    /// it still opens the vault, and the app asks for a new one in its place
+    /// (`master_password_line`), on this device until it's changed, whatever
+    /// unlocks it next. Nothing here judges a PIN, biometrics, or another
+    /// device's approval, which have no master password to look at.
+    fn hold_to_policy(&mut self, text: &str) {
+        let Some(measured) = self.measured else {
+            return;
+        };
+        if self.beside {
+            return;
+        }
+        let Ok(sync) = serde_json::from_str::<serde_json::Value>(text) else {
+            return;
+        };
+        self.policy_line = MasterPasswordPolicy::line(&sync, Some(&measured));
+        match (&self.policy_line, sync["profile"]["key"].as_str()) {
+            (Some(_), Some(key)) => {
+                // Not kept: it's said now, and at the next unlock with the
+                // master password again.
+                let _ = self
+                    .store
+                    .write(master_password_policy::WEAK, &crate::pin::made_for(key));
+            }
+            _ => self.store.remove(master_password_policy::WEAK),
+        }
+    }
+
+    /// Why the master password has to be changed before the vault opens,
+    /// naming the organizations that ask and what's missing, as `sync`, the
+    /// kept one, has their policy: what this unlock found (`hold_to_policy`),
+    /// or that an unlock before it did. None once a new master password is
+    /// set, here or anywhere, or no organization enforces its policy any
+    /// more.
+    fn master_password_line(&self, sync: &serde_json::Value) -> Option<String> {
+        if !MasterPasswordPolicy::enforced(sync) {
+            return None;
+        }
+        self.policy_line.clone().or_else(|| {
+            let key = sync["profile"]["key"].as_str()?;
+            let weak = self.store.read(master_password_policy::WEAK)?;
+            if weak != crate::pin::made_for(key) {
+                return None;
+            }
+            MasterPasswordPolicy::line(sync, None)
+        })
     }
 
     /// Checks for the accounts made on this device that aren't signed in
@@ -1327,7 +1468,8 @@ impl App {
     /// A sign-in or an unlock with the master password went through: a
     /// check made on this device for this account before it was here
     /// (pending_checks.rs) becomes its own, and one that waits is asked once
-    /// in this unlock (`master_password_to_check`).
+    /// in this unlock (`master_password_to_check`). The "do you still
+    /// remember it" clock starts again from it.
     fn entered_with_master_password(&mut self, hash: Option<crate::pwned_passwords::Hash>) {
         let Some(hash) = hash else {
             return;
@@ -1335,6 +1477,7 @@ impl App {
         if self.beside {
             return;
         }
+        self.remembered_with_master_password();
         let account = self
             .settings
             .as_ref()
@@ -1407,9 +1550,12 @@ impl App {
     }
 
     fn opened(&mut self, vault: Vault) {
+        self.personal = Default::default();
         let settings = self.settings.as_ref().expect("checked before opening");
         self.session = kept_refresh_token(&*self.secrets, &self.store, settings, vault.user_key())
             .map(|refresh_token| Session {
+                recovered: None,
+                signing_hash: None,
                 access_token: Default::default(),
                 refresh_token,
                 expires_at: 0,
@@ -1431,6 +1577,7 @@ impl App {
             .map(crate::send::SendPolicy::from_sync)
             .unwrap_or_default();
         self.autolock = AutoLock::new(Instant::now(), SystemTime::now());
+        self.sign_in_ended = false;
         // Whatever opened it; unlocking with a PIN says so afterwards.
         self.opened_with_pin = false;
         // A PIN the organization no longer allows goes at the next unlock,
@@ -1519,10 +1666,22 @@ impl App {
         }
     }
 
+    /// `unlock_with_key`, with the key the desktop agent gave after Windows
+    /// Hello's prompt, started from the reset's own dialog on the lock screen
+    /// (the bridge asks the agent without holding the accounts,
+    /// `pb_reset_unlock_biometric`): the unlock made for a new master password
+    /// from this device (unlocked_reset.rs).
+    pub fn unlock_for_reset_with_agent_key(&mut self, key: SymmetricKey) -> Result<()> {
+        self.unlock_with_key(key)?;
+        self.proven(Unlocked::agent());
+        Ok(())
+    }
+
     /// Opens the kept vault with a user key the OS kept for biometric unlock
     /// (the desktop agent's, or a phone's Keystore or Keychain), without the
     /// KDF. A key that no longer opens it (the account's keys changed) is
-    /// refused, and the caller turns that unlock off.
+    /// refused, and the caller turns that unlock off. An ordinary unlock:
+    /// only `unlock_for_reset_with_key` is the unlock made for a reset.
     pub fn unlock_with_key(&mut self, key: SymmetricKey) -> Result<()> {
         let text = self.store.sync().ok_or(Error::SignedOut)?;
         match Vault::open(&Sync::from_json(&text)?, key) {
@@ -1535,6 +1694,15 @@ impl App {
             )),
             Err(e) => Err(e),
         }
+    }
+
+    /// `unlock_with_key`, with the key the reset's own prompt gave (a phone's
+    /// or the Mac's, saying "Set a new master password"): the unlock made for
+    /// a new master password from this device (unlocked_reset.rs).
+    pub fn unlock_for_reset_with_key(&mut self, key: SymmetricKey) -> Result<()> {
+        self.unlock_with_key(key)?;
+        self.proven(Unlocked::Biometric);
+        Ok(())
     }
 
     /// Turns it off (for the extension too: it's one enrollment). On Android
@@ -1583,44 +1751,61 @@ impl App {
     }
 
     /// Brings the vault up to date from the server and keeps the new sync.
-    /// Signed out (the session ended) leaves the kept vault open, to read.
+    /// Signed out (the server ended the session) leaves the person's own
+    /// items open, to read; what organizations shared goes
+    /// (`settle_session`). Any other failure changes nothing here.
     /// Never beside the app (`beside`).
     pub fn sync(&mut self) -> Result<()> {
+        self.sync_refreshing_within(None)
+    }
+
+    /// The sync the vault starts as it opens after an unlock, which nobody
+    /// asked for: its refresh of the session is given up after
+    /// `OPENING_REFRESH_LIMIT`. One that doesn't get through leaves the
+    /// session and its refresh token as they are, for the next sync.
+    pub fn sync_opening(&mut self) -> Result<()> {
+        self.sync_refreshing_within(Some(crate::server::OPENING_REFRESH_LIMIT))
+    }
+
+    fn sync_refreshing_within(&mut self, within: Option<std::time::Duration>) -> Result<()> {
         if self.beside {
             return Err(Error::Refused(
                 "PassBundle's app brings this account up to date",
             ));
         }
+        // An ended session's sync, where a full disk stopped it from being
+        // rewritten.
+        let _ = self.store.finish_ended_session();
         // The account the vault kept here is (its id on the server).
         let kept = self.user_id().ok();
+        // This sync's requests nobody waits for get a limit of their own.
+        self.new_extras();
         // What this app started on the server and didn't finish is deleted
         // there first, so the vault that comes doesn't list it (files.rs,
         // send_files.rs).
-        self.delete_unfinished();
-        self.delete_unfinished_sends();
+        self.with_extras(|app| {
+            app.delete_unfinished();
+            app.delete_unfinished_sends();
+        });
         let (Some(server), Some(settings)) = (&self.server, &self.settings) else {
             return Err(Error::SignedOut);
         };
         let Some(session) = self.session.as_mut() else {
             return Err(Error::SignedOut);
         };
-        let synced = server.sync(session);
-        let (sync, text) = match synced {
-            Err(Error::SignedOut) => {
-                self.session = None;
-                forget_refresh_token(&*self.secrets, &self.store, settings);
-                // How a new master password, new KDF settings, or a rotated
-                // key first shows here: the PIN goes at once (app/pin.rs).
-                crate::pin::forget(&self.store);
-                return Err(Error::SignedOut);
+        let (sync, text) = match server.sync_refreshing_within(session, within) {
+            Ok(synced) => synced,
+            Err(e) => {
+                self.settle_session();
+                return Err(e);
             }
-            other => other?,
         };
         if let Err(e) = same_account(kept.as_deref(), &sync.profile.id) {
             self.session = None;
             forget_refresh_token(&*self.secrets, &self.store, settings);
             return Err(e);
         }
+        let lost = access::note_access_lost(&self.store, &text);
         self.store.save_sync(&text)?;
         self.policy = LockPolicy::from_sync(&text);
         self.generator_policy = GeneratorPolicy::from_sync(&text);
@@ -1629,17 +1814,53 @@ impl App {
         // The server may have issued a new refresh token.
         keep_refresh_token(&*self.secrets, &self.store, settings, session);
         self.vault = Some(Vault::open(&sync, session.user_key().clone())?);
+        // Once an unlock: a policy turned on while the vault is open waits
+        // for the next one, as in the web vault.
+        self.hold_to_policy(&text);
+        self.measured = None;
+        if lost {
+            self.forget_from_lost();
+        }
         self.look_for_imported(&sync);
         self.forget_deleted();
         self.forget_deleted_sends();
-        // A server without them, or one that's gone for a moment, leaves the
-        // generator's settings as they are here.
-        let _ = self.sync_settings();
-        self.report_own_health();
-        // What waits for the organizations' event logs goes too, and never
-        // fails a sync: what isn't taken waits (app/activity.rs).
-        let _ = self.send_activity();
+        self.with_extras(|app| {
+            // A server without them, or one that's gone for a moment, leaves
+            // the generator's settings as they are here.
+            let _ = app.sync_settings();
+            app.report_own_health();
+            // What waits for the organizations' event logs goes too, and
+            // never fails a sync: what isn't taken waits (app/activity.rs).
+            let _ = app.send_activity();
+        });
         Ok(())
+    }
+
+    /// The next requests nobody waits for get a limit of their own, as at the
+    /// start of a sync (`with_extras`).
+    pub fn new_extras(&mut self) {
+        self.extras = None;
+    }
+
+    /// Runs `call` with the account's server limited for requests nobody
+    /// waits for (`Server::for_extras`): what a sync asks besides the vault,
+    /// and the lines asked after it. Within one sync, once one of them
+    /// doesn't get through, the rest aren't sent.
+    pub fn with_extras<T>(&mut self, call: impl FnOnce(&mut App) -> T) -> T {
+        let Some(full) = self.server.clone() else {
+            return call(self);
+        };
+        let limited = self.extras.get_or_insert_with(|| full.for_extras()).clone();
+        self.server = Some(limited);
+        let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| call(self)));
+        // The account's own server again, whatever the call did with the copy.
+        if self.server.is_some() {
+            self.server = Some(full);
+        }
+        match done {
+            Ok(value) => value,
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
     }
 
     /// Tells the server how many of the person's own logins have weak or
@@ -1721,6 +1942,25 @@ impl App {
             return None;
         };
         server.two_step_nudge(session).ok().flatten()
+    }
+
+    /// The organizations waiting for the person to turn on two-step login
+    /// before they can get in, by name, as the web vault and the extension
+    /// say it: asked after a sync the person started (`pb_sync`), and only
+    /// while one they accepted hasn't let them in. None for anything that
+    /// goes wrong, as `two_step_nudge`.
+    pub fn two_step_needed(&mut self) -> Vec<String> {
+        if !self
+            .store
+            .sync()
+            .is_some_and(|text| crate::access_lost::waits_to_get_in(&text))
+        {
+            return Vec::new();
+        }
+        let (Some(server), Some(session)) = (&self.server, self.session.as_mut()) else {
+            return Vec::new();
+        };
+        server.two_step_needed(session).unwrap_or_default()
     }
 
     /// Whether a sign-in with this account's passkeys asks the person first,
@@ -1929,13 +2169,23 @@ impl App {
         self.policy.apply(&self.preferences)
     }
 
-    /// It's time: locks, or signs out if the policy says so.
-    fn time_up(&mut self) {
+    /// It's to lock: does, or signs out if the policy says so. A sign-in
+    /// waiting for its code ends with it when the computer is `away`, not
+    /// when it's the time.
+    fn time_up(&mut self, away: bool) {
         if self.policy.sign_out {
             self.sign_out();
+        } else if away {
+            self.lock_for_good();
         } else {
-            self.lock();
+            self.lock_by_time();
         }
+    }
+
+    /// Locked already, with a sign-in waiting for its code: the computer
+    /// sleeping, or its screen locking, ends that, where it locks the vault.
+    fn waits_for_code(&self) -> bool {
+        self.vault.is_none() && self.signing_in()
     }
 
     /// The generator's last choices, kept on this device, held to the
@@ -2046,8 +2296,41 @@ impl App {
     /// The app was used just now (the screens say, at most about once a second).
     /// Its screens are in front, so a wait for a pick (`offered`) is over.
     pub fn used(&mut self) {
-        self.autolock.used(Instant::now(), SystemTime::now());
+        self.used_at(Instant::now(), SystemTime::now());
+    }
+
+    /// `used`, at a given time: one that came while the app was busy, told
+    /// as soon as it isn't.
+    pub fn used_at(&mut self, now: Instant, wall: SystemTime) {
+        self.autolock.used(now, wall);
         self.pick_by = None;
+    }
+
+    /// What deciding whether this vault's time is up takes, while it's open
+    /// or a sign-in waits for its code (`LockWatch`), for while the app is
+    /// busy.
+    pub fn watch(&self) -> Option<crate::autolock::LockWatch> {
+        let closed = self.vault.is_none();
+        if closed && !self.waits_for_code() {
+            return None;
+        }
+        Some(crate::autolock::LockWatch::new(
+            self.autolock.clone(),
+            self.held(),
+            self.pick_by,
+            closed,
+        ))
+    }
+
+    /// It was to lock while the app was busy (`LockWatch::due`), and why: it
+    /// does, or signs out where the policy says so, as `tick` does, if it's
+    /// open.
+    pub fn time_up_now(&mut self, why: Reason) {
+        if self.vault.is_some() {
+            self.time_up(why.away());
+        } else if why.away() && self.waits_for_code() {
+            self.lock_for_good();
+        }
     }
 
     /// Autofill or a passkey unlocked the vault while the app's screens
@@ -2080,9 +2363,17 @@ impl App {
         now: Instant,
         wall: SystemTime,
     ) -> Option<Reason> {
-        self.vault.as_ref()?;
+        let waits = self.waits_for_code();
+        if self.vault.is_none() && !waits {
+            return None;
+        }
         let held = self.held();
         let checked = self.autolock.check(&held, readings, now, wall);
+        if waits {
+            let reason = checked.filter(|reason| reason.away())?;
+            self.lock_for_good();
+            return Some(reason);
+        }
         // "Immediately", and a list autofill or a passkey showed that nothing
         // was picked from in time (`offered`).
         let unpicked = held.immediately()
@@ -2090,7 +2381,7 @@ impl App {
                 .pick_by
                 .is_some_and(|(by, by_wall)| now >= by || wall >= by_wall);
         let reason = checked.or(unpicked.then_some(Reason::Idle))?;
-        self.time_up();
+        self.time_up(reason.away());
         Some(reason)
     }
 
@@ -2102,22 +2393,83 @@ impl App {
         if self.vault.is_none() || !self.held().immediately() {
             return false;
         }
-        self.time_up();
+        self.time_up(false);
         true
     }
 
-    /// The OS says the computer is about to sleep: locks if the person chose
-    /// that, or the policy says so. Returns whether it locked.
+    /// The OS says the computer is about to sleep (or a phone's screen went
+    /// off): locks if the person chose that, or the policy says so, and ends
+    /// a sign-in waiting for its code. Returns whether it did either.
     pub fn sleeping(&mut self) -> bool {
-        if self.vault.is_none() || !self.held().lock_on_sleep {
+        if !self.held().lock_on_sleep || self.vault.is_none() && !self.waits_for_code() {
             return false;
         }
-        self.time_up();
+        if self.vault.is_some() {
+            self.time_up(true);
+        } else {
+            self.lock_for_good();
+        }
         true
     }
 
-    /// Drops every key and everything decrypted.
+    /// Drops every key and everything decrypted, and a sign-in waiting for
+    /// what comes after the master password, with all it kept.
     pub fn lock(&mut self) {
+        self.close();
+        self.pending = None;
+        self.asking = None;
+        self.forget_sso();
+        self.entering_with = None;
+        self.sign_in_ended = false;
+    }
+
+    /// Its time is up: `lock`, except for a sign-in waiting for its code,
+    /// which goes on (docs/core.md, "Signing in while it locks").
+    pub fn lock_by_time(&mut self) {
+        if self.vault.is_some() {
+            self.close();
+        }
+    }
+
+    /// `lock` by the person, or because the computer sleeps or its screen
+    /// locked: a sign-in that waited is over, and the lock screen says so
+    /// (`sign_in_ended`).
+    pub fn lock_for_good(&mut self) {
+        let waited = self.signing_in();
+        let ended = waited || self.sign_in_ended;
+        self.lock();
+        self.locks += 1;
+        if waited {
+            // Its server and email as this device keeps them.
+            self.cancel_sign_in();
+        }
+        self.sign_in_ended = ended;
+    }
+
+    /// Whether locking ended a sign-in that waited for its code, since the
+    /// last one started or the vault opened.
+    pub fn sign_in_ended(&self) -> bool {
+        self.sign_in_ended
+    }
+
+    /// How often it was locked by the person, or because the computer slept
+    /// or its screen locked (`lock_for_good`), since the app started: the
+    /// screens leave a sign-in screen when it changes.
+    pub fn locks(&self) -> u32 {
+        self.locks
+    }
+
+    /// A sign-in starts: locked, and counting anew what the computer does
+    /// from here on, for one that waits (`tick`).
+    fn start_signing_in(&mut self) {
+        self.lock();
+        self.sign_ins += 1;
+        self.autolock = AutoLock::new(Instant::now(), SystemTime::now());
+    }
+
+    /// Drops the vault's keys and everything decrypted.
+    fn close(&mut self) {
+        self.personal = Default::default();
         self.own_health = None;
         self.own_health_unheard = false;
         self.own_health_seen_by.clear();
@@ -2134,15 +2486,13 @@ impl App {
         self.forget_icons();
         self.vault = None;
         self.session = None;
-        self.pending = None;
-        self.asking = None;
-        self.forget_sso();
         self.opened_with_pin = false;
         self.export_confirmed = None;
         self.pending_import = None;
         self.recovery_tried = false;
         self.unchecked_master_password = None;
-        self.entering_with = None;
+        self.measured = None;
+        self.policy_line = None;
         self.activity_tried = None;
     }
 
@@ -2242,17 +2592,35 @@ impl App {
     /// key the OS kept for biometric unlock (the phone's Keystore or
     /// Keychain), given back after its prompt, must be the open vault's
     /// (compared in constant time). Only the approval prompt's own call comes
-    /// here, never unlocking or a passkey's check that it's the person. A
-    /// key that isn't this vault's means that unlock is out of date.
+    /// here, never unlocking, a reset's prompt (`confirm_reset_with_key`), or
+    /// a passkey's check that it's the person. A key that isn't this vault's
+    /// means that unlock is out of date.
     pub fn confirm_approval_with_key(&mut self, key: SymmetricKey) -> Result<()> {
         self.confirmed = None;
+        self.same_as_open(&key)?;
+        self.confirmed = Some(Instant::now());
+        Ok(())
+    }
+
+    /// The key the OS kept for biometric unlock is the open vault's
+    /// (compared in constant time); else that unlock is out of date.
+    fn same_as_open(&self, key: &SymmetricKey) -> Result<()> {
         let vault = self.vault.as_ref().ok_or(Error::SignedOut)?;
-        if !same_key(vault.user_key(), &key) {
+        if !same_key(vault.user_key(), key) {
             return Err(Error::Refused(
                 "that unlock is out of date; use your master password, then turn it on again",
             ));
         }
-        self.confirmed = Some(Instant::now());
+        Ok(())
+    }
+
+    /// The same key, given back after the reset's own prompt while the vault
+    /// is open ("Set a new master password"): the unlock made for a new
+    /// master password from this device (unlocked_reset.rs). It confirms no
+    /// sign-in's approval.
+    pub fn confirm_reset_with_key(&mut self, key: SymmetricKey) -> Result<()> {
+        self.same_as_open(&key)?;
+        self.proven(Unlocked::Biometric);
         Ok(())
     }
 
@@ -2272,6 +2640,17 @@ impl App {
             }
             other => other.map(|()| true),
         }
+    }
+
+    /// The key the desktop agent gave after Windows Hello's prompt, started
+    /// from the reset's own dialog while the vault is open (the bridge asks
+    /// the agent without holding the accounts, `pb_reset_confirm_biometric`):
+    /// the unlock made for a new master password from this device, if it's
+    /// the open vault's. It confirms no sign-in's approval.
+    pub fn confirm_reset_with_agent_key(&mut self, key: SymmetricKey) -> Result<()> {
+        self.same_as_open(&key)?;
+        self.proven(Unlocked::agent());
+        Ok(())
     }
 
     /// Forgets any earlier confirmation, and says which agent asks for this
@@ -2323,7 +2702,8 @@ impl App {
     /// unlocking), which never needs a key from the vault; where the store
     /// doesn't keep refresh tokens (the Mac's seals them under the user
     /// key), only while unlocked. A refresh token the server no longer takes
-    /// is a session that's over (`SignedOut`).
+    /// is a session that's over (`SignedOut`). It carries the requests to get
+    /// back in answered "It's me" here, which its count leaves out.
     pub fn push_call(&mut self) -> Result<crate::push::PushCall> {
         let settings = self.settings.as_ref().ok_or(Error::SignedOut)?;
         let server = self.server.as_ref().ok_or(Error::SignedOut)?;
@@ -2335,11 +2715,12 @@ impl App {
             if session.expires_at <= now + 60 {
                 server.refresh(session)?;
             }
-            return Ok(crate::push::PushCall::new(
+            let call = crate::push::PushCall::new(
                 server.clone(),
                 session.access_token.clone(),
                 settings.email.clone(),
-            ));
+            );
+            return Ok(call.with_its_me(self.recovery_its_me()));
         }
         if !self.secrets.keeps_refresh_tokens() || !self.store.has_sync() {
             return Err(Error::SignedOut);
@@ -2353,11 +2734,115 @@ impl App {
             self.secrets
                 .keep(&settings.server, &settings.email, &renewed);
         }
-        Ok(crate::push::PushCall::new(
-            server.clone(),
-            access_token,
-            settings.email.clone(),
-        ))
+        let call = crate::push::PushCall::new(server.clone(), access_token, settings.email.clone());
+        Ok(call.with_its_me(self.recovery_its_me()))
+    }
+
+    /// `push_call` without the network: what reaching the server takes,
+    /// taken under the core's lock, so that a session that needs refreshing
+    /// is refreshed without it (`PushPrep::call`), and what that gave is
+    /// handed back under the lock again (`push_refreshed`), only to the same
+    /// session. The waiting list's asks use it (ffi.rs): every other call,
+    /// autofill's fill and list among them, goes on meanwhile.
+    pub fn push_prep(&self) -> Result<PushPrep> {
+        let settings = self.settings.as_ref().ok_or(Error::SignedOut)?;
+        Ok(PushPrep {
+            token: self.token_prep(true)?,
+            email: settings.email.clone(),
+            its_me: self.recovery_its_me(),
+        })
+    }
+
+    /// What reaching the server takes, without asking it (`TokenPrep`): the
+    /// open session's access token while it's good for a minute more, else
+    /// its refresh token; with `locked_too`, while locked, the refresh token
+    /// the OS's secret store keeps beside the vault, where it keeps them.
+    pub fn token_prep(&self, locked_too: bool) -> Result<TokenPrep> {
+        let settings = self.settings.as_ref().ok_or(Error::SignedOut)?;
+        let server = self.server.as_ref().ok_or(Error::SignedOut)?.clone();
+        let token = match &self.session {
+            Some(session) if session.expires_at > crate::server::now() + 60 => {
+                PrepToken::Ready(session.access_token.clone())
+            }
+            Some(session) => PrepToken::Session {
+                refresh: session.refresh_token.clone(),
+                grant: self.grant,
+            },
+            None => {
+                if !locked_too || !self.secrets.keeps_refresh_tokens() || !self.store.has_sync() {
+                    return Err(Error::SignedOut);
+                }
+                let refresh = self
+                    .secrets
+                    .get(&settings.server, &settings.email)
+                    .ok_or(Error::SignedOut)?;
+                PrepToken::Kept { refresh }
+            }
+        };
+        Ok(TokenPrep { server, token })
+    }
+
+    /// What `PushPrep::call` refreshed, handed back to the account
+    /// (`token_refreshed`).
+    pub fn push_refreshed(&mut self, prep: &PushPrep, refreshed: &Refreshed) {
+        self.token_refreshed(&prep.token, refreshed);
+    }
+
+    /// What asking for sign-in requests needs, without asking the server
+    /// here: `SignInRequestsPrep::call` refreshes the session apart from
+    /// the app's other calls, if it needs it. Only while unlocked.
+    pub fn sign_in_requests_prep(&self) -> Result<SignInRequestsPrep> {
+        let email = self.vault.as_ref().ok_or(Error::SignedOut)?.email.clone();
+        Ok(SignInRequestsPrep {
+            token: self.token_prep(false)?,
+            email,
+        })
+    }
+
+    /// What `SignInRequestsPrep::call` refreshed, handed back to the
+    /// account (`token_refreshed`).
+    pub fn sign_in_requests_refreshed(&mut self, prep: &SignInRequestsPrep, refreshed: &Refreshed) {
+        self.token_refreshed(&prep.token, refreshed);
+    }
+
+    /// What `TokenPrep::access` refreshed, handed back to the account: the
+    /// open session takes the new access token (and a refresh token the
+    /// server renewed) only if it's still the same session of the same open
+    /// vault (no lock since, the refresh token the one that was used);
+    /// locked, a renewed refresh token is kept as `push_call` keeps it.
+    pub fn token_refreshed(&mut self, prep: &TokenPrep, refreshed: &Refreshed) {
+        match &prep.token {
+            PrepToken::Ready(_) => {}
+            PrepToken::Session { refresh, grant } => {
+                if *grant != self.grant {
+                    return;
+                }
+                let Some(session) = self.session.as_mut() else {
+                    return;
+                };
+                if session.refresh_token.as_str() != refresh.as_str() {
+                    return;
+                }
+                session.access_token = refreshed.access_token.clone();
+                session.expires_at = refreshed.expires_at;
+                if let Some(renewed) = &refreshed.refresh_token {
+                    session.refresh_token = renewed.clone();
+                }
+            }
+            PrepToken::Kept { refresh } => {
+                let Some(settings) = &self.settings else {
+                    return;
+                };
+                if let Some(renewed) = refreshed
+                    .refresh_token
+                    .as_ref()
+                    .filter(|r| r.as_str() != refresh.as_str())
+                {
+                    self.secrets
+                        .keep(&settings.server, &settings.email, renewed);
+                }
+            }
+        }
     }
 
     /// Keeps what the server listed (`SignInRequestsCall::fetch`), for the
@@ -2585,14 +3070,11 @@ impl App {
             return Err(Error::SignedOut);
         };
         let download = match server.attachment_download(session, id, attachment_id) {
-            Err(Error::SignedOut) => {
-                self.session = None;
-                forget_refresh_token(&*self.secrets, &self.store, settings);
-                // As a sync that's answered "signed out" (app/pin.rs).
-                crate::pin::forget(&self.store);
-                return Err(Error::SignedOut);
+            Ok(download) => download,
+            Err(e) => {
+                self.settle_session();
+                return Err(e);
             }
-            other => other?,
         };
         // Asking may have refreshed the session, and the server may have
         // issued a new refresh token, as for a sync.
@@ -3663,6 +4145,110 @@ pub(crate) fn item_value(
 pub const ALREADY_HAS_PASSKEY: &str =
     "PassBundle already has a passkey for this account on this site";
 
+/// What asking the server about an account needs, taken from the app under
+/// the core's lock (`App::push_prep`) and used without it.
+pub struct PushPrep {
+    token: TokenPrep,
+    email: String,
+    its_me: Vec<String>,
+}
+
+/// What reaching an account's server takes, made ready in the core without
+/// asking the server (`App::token_prep`): the server, and the access token
+/// to ask with or the refresh token to get one with. A session that needs
+/// refreshing is refreshed apart from the app's other calls
+/// (`TokenPrep::access`), and what that gave is handed back to the account
+/// (`App::token_refreshed`), only to the same session.
+pub struct TokenPrep {
+    server: Server,
+    token: PrepToken,
+}
+
+impl TokenPrep {
+    /// The server it's for.
+    pub(crate) fn server(&self) -> &Server {
+        &self.server
+    }
+
+    /// The access token to ask with, refreshing the session first where it
+    /// needs it, apart from the app's other calls, and one refresh of the session at
+    /// a time (`Server::refreshed`). What a refresh gave comes with it, for
+    /// `App::token_refreshed`.
+    pub fn access(
+        &self,
+        within: Option<std::time::Duration>,
+    ) -> Result<(Zeroizing<String>, Option<Refreshed>)> {
+        match &self.token {
+            PrepToken::Ready(access) => Ok((access.clone(), None)),
+            PrepToken::Session { refresh, .. } | PrepToken::Kept { refresh } => {
+                let refreshed = self.server.refreshed(refresh, within)?;
+                Ok((refreshed.access_token.clone(), Some(refreshed)))
+            }
+        }
+    }
+}
+
+/// The access token to ask with, or the refresh token to get one with.
+enum PrepToken {
+    /// The open session's, good for a minute more.
+    Ready(Zeroizing<String>),
+    /// The open session's refresh token: its access token ends within a
+    /// minute (an unlock's session has none yet). `grant` is the app's
+    /// count of locks when it was taken, so what it refreshed goes back
+    /// only to that same open vault.
+    Session {
+        refresh: Zeroizing<String>,
+        grant: u64,
+    },
+    /// Locked: the refresh token kept beside the vault.
+    Kept { refresh: Zeroizing<String> },
+}
+
+impl PushPrep {
+    /// The call, refreshing the session first where it needs it: never with
+    /// the core held. `within` gives each request up after that long (the
+    /// usual limits without it). What a refresh gave goes back with it, for
+    /// `App::push_refreshed`.
+    pub fn call(
+        &self,
+        within: Option<std::time::Duration>,
+    ) -> Result<(crate::push::PushCall, Option<Refreshed>)> {
+        let (access, refreshed) = self.token.access(within)?;
+        let call =
+            crate::push::PushCall::new(self.token.server.clone(), access, self.email.clone())
+                .with_its_me(self.its_me.clone());
+        Ok((call, refreshed))
+    }
+}
+
+/// What asking the server for sign-in requests needs, made ready in the core
+/// (`App::sign_in_requests_prep`); the session is refreshed, if it needs it,
+/// apart from the app's other calls (`call`).
+pub struct SignInRequestsPrep {
+    token: TokenPrep,
+    email: String,
+}
+
+impl SignInRequestsPrep {
+    /// The call, the session refreshed first where it needs it, apart from
+    /// the app's other calls; what a refresh gave comes with it, for
+    /// `App::sign_in_requests_refreshed`.
+    pub fn call(&self) -> Result<(SignInRequestsCall, Option<Refreshed>)> {
+        let (access, refreshed) = self.token.access(None)?;
+        // As `Session::from_approval` reads it, from the token it asks with.
+        let approves = crate::server::signed_in_with(&access).as_deref() != Some("authrequest");
+        Ok((
+            SignInRequestsCall {
+                server: self.token.server.clone(),
+                access_token: access,
+                email: self.email.clone(),
+                approves,
+            },
+            refreshed,
+        ))
+    }
+}
+
 /// Asking the server for sign-in requests without holding the app
 /// (`App::sign_in_requests_call`).
 pub struct SignInRequestsCall {
@@ -4373,6 +4959,8 @@ mod device_token_tests {
         let (url, _) = stand_in(vec![]);
         app.server = Some(Server::new(&url, Device::this_one("device-1")).unwrap());
         let session = Session {
+            recovered: None,
+            signing_hash: None,
             access_token: Zeroizing::new("access".into()),
             refresh_token: Zeroizing::new("refresh".into()),
             expires_at: u64::MAX,
@@ -4622,3 +5210,11 @@ mod master_password_check_tests {
         let _ = std::fs::remove_dir_all(root);
     }
 }
+
+#[cfg(test)]
+mod business_policy_tests;
+
+#[cfg(test)]
+mod access_tests;
+#[cfg(test)]
+mod personal_tests;

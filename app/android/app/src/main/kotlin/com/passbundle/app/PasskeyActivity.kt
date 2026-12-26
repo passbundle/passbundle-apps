@@ -667,11 +667,11 @@ class PasskeyActivity : Activity() {
             AlertDialog.Builder(this)
                 .setTitle("PassBundle")
                 .setMessage(message)
-                .setView(password)
                 .setPositiveButton("Continue") { _, _ -> check() }
                 .setNegativeButton("Cancel") { _, _ -> done(null) }
                 .setOnCancelListener { done(null) }
                 .create()
+        dialog.setField(password)
         // The keyboard's Go, or Enter on a keyboard of keys (as FillActivity's).
         password.setOnEditorActionListener { _, action, event ->
             val enter = event?.keyCode == KeyEvent.KEYCODE_ENTER

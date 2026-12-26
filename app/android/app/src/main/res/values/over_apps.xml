@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The app's accent (PassBundleColors in app/lib/theme.dart); dark
+         mode's is in values-night/over_apps.xml. -->
+    <color name="accent">#1F6F5C</color>
+
+    <!-- The room at a field's sides (DialogField.kt): Android sets a dialog's
+         words in by 24dp, and a field's line starts 4dp inside it. -->
+    <dimen name="dialog_field_side">20dp</dimen>
+
+    <!-- FillActivity and PasskeyActivity, which open over another app and show
+         only dialogs: the phone's own dialogs, light or dark as the phone is,
+         with the app's accent. What makes the rest see-through is what
+         Android's Theme.Translucent.NoTitleBar sets, whose own dialogs are
+         still Android 2's; a current theme colors the bars at the top and
+         bottom of the screen too, so they're see-through here. -->
+    <style name="OverApps" parent="@android:style/Theme.DeviceDefault.DayNight">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:colorBackgroundCacheHint">@null</item>
+        <item name="android:windowContentOverlay">@null</item>
+        <item name="android:windowAnimationStyle">@android:style/Animation</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowActionBar">false</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:enforceStatusBarContrast">false</item>
+        <item name="android:enforceNavigationBarContrast">false</item>
+        <item name="android:colorAccent">@color/accent</item>
+        <item name="android:alertDialogTheme">@style/OverAppsDialog</item>
+    </style>
+
+    <!-- Android has no public dialog theme that's light or dark by itself:
+         values-night/over_apps.xml has the dark one. -->
+    <style name="PhoneDialog" parent="@android:style/Theme.DeviceDefault.Light.Dialog.Alert" />
+
+    <style name="OverAppsDialog" parent="PhoneDialog">
+        <item name="android:colorAccent">@color/accent</item>
+        <item name="android:buttonBarButtonStyle">@style/OverAppsDialogButton</item>
+    </style>
+
+    <!-- The buttons' words as they're written: some phones put them in capitals. -->
+    <style name="OverAppsDialogButton" parent="@android:style/Widget.DeviceDefault.Button.Borderless.Colored">
+        <item name="android:textAllCaps">false</item>
+    </style>
+</resources>

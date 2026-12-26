@@ -18,13 +18,98 @@ final busy = ValueNotifier<bool>(false);
 /// call that ends then leaves the busy flag up.
 var uploadHasCore = false;
 
-/// Runs a slow call with the busy flag up.
+/// How many slow calls [whileBusy] has running now.
+var _slowCalls = 0;
+
+/// Whether [whileBusy] has a slow call running now.
+bool get slowCallRunning => _slowCalls > 0;
+
+/// Something a tap asked of the core while it was busy with a slower call
+/// (Core.ifFree), tried again until it's done: as soon as a slow call ends
+/// ([busy]), after each frame drawn meanwhile, and a few times a second
+/// besides. [attempt] says whether it was (false while the core is still
+/// busy). [stop] when the screen that asked is gone, or what it asked no
+/// longer applies.
+class WhenFree {
+  WhenFree(this.attempt, {this.failed});
+
+  final FutureOr<bool> Function() attempt;
+
+  /// What's done instead when a try fails for another reason than the core
+  /// being busy, after which it isn't tried again (a button that showed it
+  /// waited is free again). Without it, the failure is reported.
+  final VoidCallback? failed;
+  Timer? _timer;
+  bool _trying = false;
+
+  /// How often it's tried again, at least.
+  static const every = Duration(milliseconds: 250);
+
+  /// Whether it waits for the core.
+  bool get waiting => _timer != null;
+
+  /// Tries again from now on, until it's done.
+  void start() {
+    if (_timer != null) return;
+    _timer = Timer.periodic(every, (_) => _try());
+    busy.addListener(_busyChanged);
+    _afterNextFrame();
+  }
+
+  void _busyChanged() {
+    if (!busy.value) _try();
+  }
+
+  void _afterNextFrame() =>
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!waiting) return;
+        _try();
+        _afterNextFrame();
+      });
+
+  Future<void> _try() async {
+    if (_trying) return;
+    _trying = true;
+    try {
+      if (await attempt()) stop();
+    } catch (_) {
+      // Not that the core is busy: it isn't tried again.
+      stop();
+      final failed = this.failed;
+      if (failed == null) rethrow;
+      failed();
+    } finally {
+      _trying = false;
+    }
+  }
+
+  void stop() {
+    if (_timer == null) return;
+    _timer?.cancel();
+    _timer = null;
+    busy.removeListener(_busyChanged);
+  }
+}
+
+/// For tests: no slow call counts as running, as when the app starts. A
+/// test ends without waiting for the calls it started, which then never
+/// finish (test/flutter_test_config.dart).
+@visibleForTesting
+void forgetSlowCalls() {
+  _slowCalls = 0;
+  busy.value = uploadHasCore;
+}
+
+/// Runs a slow call with the busy flag up, until it and every other slow
+/// call running beside it are done.
 Future<Answer> whileBusy(Future<Answer> Function() call) async {
+  _slowCalls++;
   busy.value = true;
   try {
     return await call();
   } finally {
-    busy.value = uploadHasCore;
+    _slowCalls--;
+    busy.value = _slowCalls > 0 || uploadHasCore;
   }
 }
 

@@ -42,11 +42,12 @@ jobs:
         os: [ubuntu-24.04, macos-15, windows-2025]
     runs-on: ${{ matrix.os }}
     # The limit is for a hung job, not a slow one. As of December 2026 a run
-    # takes 14 to 20 minutes on macOS and Linux and up to 29 on Windows, and
-    # macOS ran out of 20 minutes four times on December 3, each in its last
-    # steps (three in the network recorder, one saving the cache after every
-    # test had passed). About half again over the longest runs.
-    timeout-minutes: ${{ startsWith(matrix.os, 'windows') && 45 || 30 }}
+    # takes 15 to 22 minutes on macOS and Linux and up to 37 on Windows, and
+    # the tests of a slow connection through the bridge add a few. macOS ran
+    # out of 20 minutes four times on December 3, each in its last steps
+    # (three in the network recorder, one saving the cache after every test
+    # had passed). About half again over the longest runs.
+    timeout-minutes: ${{ startsWith(matrix.os, 'windows') && 60 || 45 }}
     defaults:
       run:
         shell: bash
@@ -106,6 +107,8 @@ jobs:
         run: |
           export PB_TEST_AGENT="$GITHUB_WORKSPACE/agent/target/debug/passbundle-agent$( [ "$RUNNER_OS" = Windows ] && echo .exe)"
           cargo test --locked --features ffi,test-hooks --test agent_bridge
+      - name: The app stays usable on a slow connection, through its bridge
+        run: cargo test --locked --features ffi,test-hooks --test slow_server_bridge
       - name: The browsers crate (../browsers), on made-up profiles only, each platform's layout on each computer, and Windows' own data protection on Windows
         working-directory: browsers
         run: |
@@ -421,7 +424,7 @@ jobs:
       matrix:
         api: [29, 34]
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 90
     defaults:
       run:
         shell: bash
@@ -543,7 +546,7 @@ jobs:
       # cancelled job prints none of them. December 2026: the app's tests once
       # waited 37 minutes for the app to start, with nothing to read after.
       - name: The core's tests, on the emulator
-        timeout-minutes: 30
+        timeout-minutes: 45
         run: ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" tools/android-core.sh test x86_64
       # Raised from 20 to 30 minutes for the two runs that make and use a
       # vault that stays on the phone (December 2026).
@@ -716,6 +719,8 @@ jobs:
             echo "The agent must not depend on these crates." >&2
             exit 1
           fi
+          # It read the crates: the agent needs this one.
+          grep -q '^name = "serde_json"' Cargo.lock || { echo "No crates found in Cargo.lock." >&2; exit 1; }
       - name: Formatting
         run: cargo fmt --check
       - name: Lints
@@ -807,7 +812,8 @@ jobs:
     # signing up, signing in, two-step login (an authenticator app, a
     # recovery code, and a security key in software), sync, saving,
     # organizations, approving a sign-in from another device, and the
-    # new-device check, on a server of its own with it on; and single
+    # new-device check, on a server of its own with it on; getting back
+    # into a personal account (core/tests/recovery_server.rs); and single
     # sign-on, on a server of its own that signs in at the meta repo's
     # stand-in for Microsoft Entra ID (its e2e/entra-standin.mjs). On a pull
     # request, the server's and the meta repo's branches of the same name if
@@ -901,6 +907,19 @@ jobs:
         env:
           PB_TEST_SERVERS_REQUIRED: "1"
         run: cargo test --locked --features test-hooks --test server
+      # Getting back into a personal account against the same server
+      # (core/tests/recovery_server.rs): signing up with a recovery code,
+      # getting back in with it on another device, Strict, a lost second
+      # step on a server that sends no email, and a new master password from
+      # a device that still unlocks. Its waits pass in the server's database
+      # (python3's sqlite3 module, as the meta repo's recovery-server.ts
+      # does), one test at a time.
+      - name: Getting back into an account, against the same server
+        working-directory: core
+        env:
+          PB_TEST_SERVERS_REQUIRED: "1"
+          PB_TEST_SERVER_DB: ${{ runner.temp }}/server/db.sqlite3
+        run: cargo test --locked --features test-hooks --test recovery_server -- --test-threads=1
       - name: The server's log
         if: failure()
         run: |
@@ -941,7 +960,7 @@ jobs:
             bundle: app/build/windows/x64/runner/Release
             exe: app/build/windows/x64/runner/Release/passbundle.exe
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash

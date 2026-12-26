@@ -1547,9 +1547,33 @@ pub fn keeps_items_out(sync: Option<&str>) -> Option<String> {
 pub struct Membership<'a> {
     pub organization: &'a str,
     pub name: &'a str,
-    /// The person's role there, as upstream numbers it: 0 owner, 1 admin.
+    /// The person's role there, as upstream numbers it: 0 owner, 1 admin
+    /// (`role_for_rules`).
     pub role: Option<u64>,
 }
+
+/// The person's role in one of a sync's organizations as the rules that
+/// leave owners and admins out read it. Someone their MSP brought in counts
+/// as an admin there whatever their role, as in the web vault and on the
+/// server: the rules are for the client's own people.
+pub fn role_for_rules(organization: &Value) -> Option<u64> {
+    bound_as(
+        organization["type"].as_u64(),
+        organization["keykeeperFromMsp"] == true,
+    )
+}
+
+/// `role_for_rules`, from the role and whether their MSP brought them in.
+pub fn bound_as(role: Option<u64>, from_msp: bool) -> Option<u64> {
+    match role {
+        Some(OWNER) => role,
+        _ if from_msp => Some(ADMIN),
+        role => role,
+    }
+}
+
+const OWNER: u64 = 0;
+const ADMIN: u64 = 1;
 
 impl<'a> Membership<'a> {
     /// One of a sync's `profile.organizations` (or passbundle-server's
@@ -1559,7 +1583,7 @@ impl<'a> Membership<'a> {
         Some(Membership {
             organization: organization["id"].as_str()?,
             name: organization["name"].as_str().unwrap_or("Your organization"),
-            role: organization["type"].as_u64(),
+            role: role_for_rules(organization),
         })
     }
 }
@@ -1584,16 +1608,21 @@ pub fn keeping_items_out<'a>(
             let member = memberships
                 .iter()
                 .find(|m| p["organizationId"] == m.organization)?;
-            let exempt = matches!(member.role, Some(0 | 1));
+            let exempt = matches!(member.role, Some(OWNER | ADMIN));
             (!exempt).then(|| member.name.to_owned())
         })
 }
 
-/// The organization that doesn't let this person export their own items
-/// (upstream's "Remove individual vault export" policy, type 10), by name.
-/// Its owners and admins aren't bound by it. PassBundle's server doesn't
-/// offer that policy, so it binds only on a server that does.
+/// The organization that doesn't let this person export their own items, by
+/// name: one that keeps items out of Personal (`keeps_items_out`), where the
+/// web vault's export has no "My vault" either, or one with upstream's
+/// "Remove individual vault export" policy (type 10). Its owners and admins
+/// aren't bound by either. PassBundle's server doesn't offer the second, so
+/// that one binds only on a server that does.
 pub fn forbids_export(sync: Option<&str>) -> Option<String> {
+    if let Some(organization) = keeps_items_out(sync) {
+        return Some(organization);
+    }
     let sync: Value = serde_json::from_str(sync?).ok()?;
     let organizations = sync
         .pointer("/profile/organizations")
@@ -1608,7 +1637,7 @@ pub fn forbids_export(sync: Option<&str>) -> Option<String> {
                 .into_iter()
                 .flatten()
                 .find(|o| o["id"] == p["organizationId"])?;
-            let exempt = matches!(org["type"].as_u64(), Some(0 | 1));
+            let exempt = matches!(role_for_rules(org), Some(OWNER | ADMIN));
             (!exempt).then(|| {
                 org["name"]
                     .as_str()
@@ -1924,6 +1953,16 @@ mod tests {
         assert_eq!(keeps_items_out(Some(&sync(2, 10))), None);
         assert_eq!(forbids_export(Some(&sync(2, 10))).as_deref(), Some("Acme"));
         assert_eq!(forbids_export(Some(&sync(0, 10))), None);
+        // Where the organization owns the items, there's nothing of one's
+        // own to export.
+        assert_eq!(forbids_export(Some(&sync(2, 5))).as_deref(), Some("Acme"));
+        assert_eq!(forbids_export(Some(&sync(1, 5))), None);
+        // Someone the organization's MSP brought in, whatever their role.
+        let from_msp =
+            |kind| sync(2, kind).replace(r#""type":2"#, r#""type":2,"keykeeperFromMsp":true"#);
+        assert!(from_msp(5).contains("keykeeperFromMsp"));
+        assert_eq!(keeps_items_out(Some(&from_msp(5))), None);
+        assert_eq!(forbids_export(Some(&from_msp(10))), None);
         assert_eq!(forbids_export(None), None);
     }
 }

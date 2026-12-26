@@ -38,8 +38,8 @@ use zeroize::Zeroizing;
 
 use crate::accounts::Accounts;
 use crate::agent::Status;
-use crate::app::{App, Prepared, State, Step};
-use crate::autolock::{self, Preferences};
+use crate::app::{App, Prepared, State, Step, Took};
+use crate::autolock::{self, Preferences, Reason};
 use crate::error::Error;
 use crate::expiration;
 use crate::generator;
@@ -59,6 +59,94 @@ static SLEEP_NOTICE: AtomicBool = AtomicBool::new(false);
 /// The same for the app leaving the screen (a phone's "Immediately").
 static LEFT_NOTICE: AtomicBool = AtomicBool::new(false);
 
+/// What was asked of an account while the app was busy with a slower call:
+/// applied, in order, as soon as that call is done and before anything else
+/// can read the account (`notices`).
+enum Asked {
+    /// The person used the app then (`pb_used`).
+    Used { id: String, wall: SystemTime },
+    /// The person locked it (`pb_lock`).
+    Lock(String),
+    /// It was to lock then, and why (`pb_tick`): it does, or signs out where
+    /// its policy says so.
+    TimeUp(String, Reason),
+}
+
+/// What was asked, each with when.
+static ASKED: Mutex<Vec<(Instant, Asked)>> = Mutex::new(Vec::new());
+
+/// When each call now waiting for the accounts was asked for (`relock`).
+static WAITING: Mutex<Vec<Instant>> = Mutex::new(Vec::new());
+
+/// Each account the person locked, or whose time was up, while the app was
+/// busy, with when: a call asked for before then that opens it again (an
+/// unlock waiting its turn) has it locked again as that call ends
+/// (`relock`). And whether it was only because its time was up.
+static LOCKED_AT: Mutex<Vec<(String, Instant, bool)>> = Mutex::new(Vec::new());
+
+/// One call waiting for the accounts, from when it was asked for until it
+/// has them, however it ends.
+struct Waiting(Instant);
+
+impl Waiting {
+    /// A call asked for now: when, taken with the list held, so a lock asked
+    /// for before it is never missed (`relock`).
+    fn now() -> Waiting {
+        let mut waiting = WAITING
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let asked = Instant::now();
+        waiting.push(asked);
+        Waiting(asked)
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        let mut waiting = WAITING
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(at) = waiting.iter().position(|asked| *asked == self.0) {
+            waiting.remove(at);
+        }
+    }
+}
+
+/// The accounts for a call asked for now, once nothing else has them, and
+/// when it was asked for.
+fn take_accounts() -> (MutexGuard<'static, Option<Accounts>>, Instant) {
+    let waiting = Waiting::now();
+    #[cfg(feature = "test-hooks")]
+    {
+        let ms = TEST_WAITS_FIRST.swap(0, Ordering::SeqCst);
+        if ms > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
+    }
+    let guard = APP.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    (guard, waiting.0)
+}
+
+/// Each open account's lock watch, and each one's with a sign-in waiting for
+/// its code, as the accounts last had it (`notices`): how `pb_tick` decides
+/// an account's time while the app is busy.
+static WATCHES: Mutex<Vec<(String, crate::autolock::LockWatch)>> = Mutex::new(Vec::new());
+
+fn ask(asked: Asked) {
+    ASKED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .push((Instant::now(), asked));
+}
+
+/// Stops watching an account's time: it's been asked to lock.
+fn unwatch(id: &str) {
+    WATCHES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .retain(|(watched, _)| watched != id);
+}
+
 fn text(ptr: *const c_char) -> String {
     if ptr.is_null() {
         return String::new();
@@ -69,8 +157,10 @@ fn text(ptr: *const c_char) -> String {
         .into_owned()
 }
 
-fn out(value: Value) -> *mut c_char {
-    CString::new(value.to_string())
+fn out(mut value: Value) -> *mut c_char {
+    let text = value.to_string();
+    crate::server::wipe_json(&mut value);
+    CString::new(text)
         .map(CString::into_raw)
         .unwrap_or(std::ptr::null_mut())
 }
@@ -128,10 +218,50 @@ fn with_accounts(call: impl FnOnce(&mut Accounts) -> Value) -> *mut c_char {
 
 fn accounts_value(call: impl FnOnce(&mut Accounts) -> Value) -> Value {
     catch_unwind(AssertUnwindSafe(|| {
-        let guard = APP.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        on_accounts(guard, call)
+        if let Some(was_busy) = IF_FREE.get() {
+            // `pb_if_free`: the accounts now, or nothing.
+            if was_busy {
+                return busy_answer();
+            }
+            let guard = match APP.try_lock() {
+                Ok(guard) => guard,
+                Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+                Err(TryLockError::WouldBlock) => {
+                    IF_FREE.set(Some(true));
+                    return busy_answer();
+                }
+            };
+            return on_accounts(guard, Instant::now(), call);
+        }
+        let (guard, asked) = take_accounts();
+        on_accounts(guard, asked, call)
     }))
     .unwrap_or_else(|_| json!({ "ok": false, "error": STOPPED }))
+}
+
+fn busy_answer() -> Value {
+    json!({ "ok": false, "busy": true })
+}
+
+thread_local! {
+    /// While the screens read only if the core is free (`pb_if_free`):
+    /// whether one of the calls found it busy since.
+    static IF_FREE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// For what a tap reads on the screens' own thread while a slower call (a
+/// sync, say) may have the app: with `on`, the calls this thread makes from
+/// now on run only if the accounts are free at once, and answer `{ok:
+/// false, busy: true}` instead of waiting, as does every call after one that
+/// found them busy; without, calls wait again, and the answer's `busy` says
+/// whether one of them found the accounts busy meanwhile, so the screens
+/// drop what they read and show it once they're free.
+#[no_mangle]
+pub extern "C" fn pb_if_free(on: bool) -> *mut c_char {
+    caught(|| {
+        let was = IF_FREE.replace(on.then_some(false));
+        json!({ "busy": was == Some(true) })
+    })
 }
 
 /// `with_accounts`, for calls that wait on the network or the desktop
@@ -173,8 +303,8 @@ fn gathered_then<T>(
             .spawn(|| {
                 OWN_THREAD.set(true);
                 let gathered = catch_unwind(AssertUnwindSafe(|| {
-                    let guard = APP.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                    on_accounts(guard, gather)
+                    let (guard, asked) = take_accounts();
+                    on_accounts(guard, asked, gather)
                 }));
                 match gathered {
                     Ok(Ok(gathered)) => catch_unwind(AssertUnwindSafe(|| talk(gathered)))
@@ -197,13 +327,17 @@ fn with_accounts_now(call: impl FnOnce(&mut Accounts) -> Value) -> Option<*mut c
         Err(TryLockError::WouldBlock) => return None,
     };
     Some(out(catch_unwind(AssertUnwindSafe(|| {
-        on_accounts(guard, call)
+        on_accounts(guard, Instant::now(), call)
     }))
     .unwrap_or_else(|_| json!({ "ok": false, "error": STOPPED }))))
 }
 
+/// A call on the accounts, asked for at `asked`: what was asked of them
+/// while the app was busy is applied before it and after it, and an account
+/// locked after it was asked for is locked again as it ends (`relock`).
 fn on_accounts<T>(
     mut guard: MutexGuard<'_, Option<Accounts>>,
+    asked: Instant,
     call: impl FnOnce(&mut Accounts) -> T,
 ) -> T {
     let accounts = guard.get_or_insert_with(|| {
@@ -213,6 +347,7 @@ fn on_accounts<T>(
     notices(accounts);
     let value = call(accounts);
     notices(accounts);
+    relock(accounts, asked);
     let removals = accounts.take_agent_removals();
     drop(guard);
     tell_agent_after(removals);
@@ -496,14 +631,77 @@ fn attachment_then(
     })
 }
 
-/// What the OS said while a slow call had the app: for every account.
+/// What the OS said while a slow call had the app, and what a server said
+/// about a session's end: for every account.
 fn notices(accounts: &mut Accounts) {
+    accounts.settle_sessions();
     if SLEEP_NOTICE.swap(false, Ordering::SeqCst) {
         accounts.sleeping();
     }
     if LEFT_NOTICE.swap(false, Ordering::SeqCst) {
         accounts.left();
     }
+    // What was asked while the app was busy, in the order asked, before
+    // anything reads the accounts.
+    let asked = {
+        let mut asked = ASKED
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        std::mem::take(&mut *asked)
+    };
+    for (at, asked) in asked {
+        match asked {
+            Asked::Used { id, wall } => accounts.used_at(&id, at, wall),
+            Asked::Lock(id) => {
+                accounts.lock(&id);
+                locked_at(id, at, false);
+            }
+            Asked::TimeUp(id, why) => {
+                accounts.time_up(&id, why);
+                locked_at(id, at, !why.away());
+            }
+        }
+    }
+    *WATCHES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = accounts.watches();
+}
+
+/// The account locked at `at`, because its time was up (`by_time`) or not.
+fn locked_at(id: String, at: Instant, by_time: bool) {
+    LOCKED_AT
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .push((id, at, by_time));
+}
+
+/// As a call asked for at `asked` ends: an account locked while the app was
+/// busy, after that call was asked for, is locked again, so a call asked
+/// for before the lock (an unlock waiting its turn) never leaves it open
+/// after it. One opened again by a call asked for after the lock stays open:
+/// that was the person's last word. A sign-in such a call left waiting for
+/// its code goes on when it was only the time (`Accounts::lock_by_time`).
+/// Kept only while a call asked for before the lock still waits.
+fn relock(accounts: &mut Accounts, asked: Instant) {
+    let first_waiting = WAITING
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .iter()
+        .min()
+        .copied();
+    LOCKED_AT
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .retain(|(id, at, by_time)| {
+            if *at > asked && *by_time {
+                accounts.lock_by_time(id);
+            } else if *at > asked {
+                accounts.lock(id);
+            } else if accounts.is_unlocked(id) {
+                return false;
+            }
+            first_waiting.is_some_and(|waiting| waiting < *at)
+        });
 }
 
 /// On a phone, locks first each account whose time is up (docs/phones.md,
@@ -533,11 +731,17 @@ fn lock_if_due(accounts: &mut Accounts) {
 /// them, or before the core is open.
 #[cfg(any(phone, target_os = "macos"))]
 fn accounts_now() -> Option<MutexGuard<'static, Option<Accounts>>> {
-    match APP.try_lock() {
-        Ok(guard) => Some(guard),
-        Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
-        Err(TryLockError::WouldBlock) => None,
+    let mut guard = match APP.try_lock() {
+        Ok(guard) => guard,
+        Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(TryLockError::WouldBlock) => return None,
+    };
+    // What was asked while the app was busy, first: a vault the person
+    // locked meanwhile is locked before anything reads it.
+    if let Some(accounts) = guard.as_mut() {
+        notices(accounts);
     }
+    Some(guard)
 }
 
 /// The phone's screen went off (Android's broadcast, which the app's native
@@ -581,8 +785,9 @@ pub(crate) fn answered() -> bool {
 pub(crate) fn offered() {
     fn on_open(call: impl FnOnce(&mut Accounts)) {
         let _ = catch_unwind(AssertUnwindSafe(|| {
-            let mut guard = APP.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let (mut guard, _) = take_accounts();
             if let Some(accounts) = guard.as_mut() {
+                notices(accounts);
                 call(accounts);
             }
         }));
@@ -766,6 +971,9 @@ fn accounts_json(accounts: &Accounts) -> Value {
                 "state": if a.unlocked { "unlocked" } else { "locked" },
                 "name": a.name,
                 "tone": a.tone,
+                "signingIn": a.signing_in,
+                "signInEnded": a.sign_in_ended,
+                "locks": a.locks,
             })
         })
         .collect();
@@ -968,6 +1176,169 @@ fn read_only() -> (Option<&'static str>, Option<String>) {
 pub extern "C" fn pb_accounts() -> *mut c_char {
     with_accounts(|accounts| opened(accounts))
 }
+
+/// `pb_accounts`, or `{ok: false, busy: true}` instead of waiting while the
+/// core is busy with a slower call (a sync, say): for what the screens ask on
+/// a timer, which skips a turn rather than wait.
+#[no_mangle]
+pub extern "C" fn pb_accounts_now() -> *mut c_char {
+    with_accounts_now(|accounts| opened(accounts))
+        .unwrap_or_else(|| out(json!({ "ok": false, "busy": true })))
+}
+
+/// For the core's tests (the test-hooks feature, never a release): the
+/// account was last used `seconds` ago, as its wait to lock by itself counts.
+///
+/// # Safety
+/// `account` is null or a NUL-terminated UTF-8 string, valid for the call.
+#[cfg(feature = "test-hooks")]
+#[no_mangle]
+pub unsafe extern "C" fn pb_test_used_ago(account: *const c_char, seconds: u64) -> *mut c_char {
+    let account = text(account);
+    with_accounts(|accounts| {
+        let ago = std::time::Duration::from_secs(seconds);
+        let (now, wall) = (Instant::now(), SystemTime::now());
+        accounts.used_at(&account, now - ago, wall - ago);
+        json!({ "ok": true })
+    })
+}
+
+/// For the core's tests (the test-hooks feature, never a release): with
+/// `on`, `pb_tick` decides from the app's own use only, as if the OS said
+/// nothing (no idle time, no screen lock, no sleep), whatever the computer
+/// running the tests is doing.
+#[cfg(feature = "test-hooks")]
+#[no_mangle]
+pub extern "C" fn pb_test_os_quiet(on: bool) -> *mut c_char {
+    TEST_OS_QUIET.store(on, Ordering::SeqCst);
+    caught(|| json!({ "ok": true }))
+}
+
+#[cfg(feature = "test-hooks")]
+static TEST_OS_QUIET: AtomicBool = AtomicBool::new(false);
+
+/// For the core's tests (the test-hooks feature, never a release): the next
+/// call that waits for the accounts waits `ms` milliseconds more first, as
+/// if the thread it's on were slow to get its turn, while the accounts are
+/// free meanwhile.
+#[cfg(feature = "test-hooks")]
+#[no_mangle]
+pub extern "C" fn pb_test_waits_first(ms: u64) -> *mut c_char {
+    TEST_WAITS_FIRST.store(ms, Ordering::SeqCst);
+    caught(|| json!({ "ok": true }))
+}
+
+#[cfg(feature = "test-hooks")]
+static TEST_WAITS_FIRST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// What the OS says now, for `pb_tick` (`pb_test_os_quiet`).
+fn tick_readings() -> autolock::Readings {
+    #[cfg(feature = "test-hooks")]
+    if TEST_OS_QUIET.load(Ordering::SeqCst) {
+        return autolock::Readings {
+            idle: None,
+            screen_locked: None,
+            asleep: None,
+        };
+    }
+    autolock::readings()
+}
+
+/// For the app's tests (the test-hooks feature, never a release): the core
+/// is busy with a call of its own for `ms` milliseconds, as with a slow one,
+/// and what the OS said meanwhile is heard as that call ends. Answers once
+/// that call has started.
+#[cfg(feature = "test-hooks")]
+#[no_mangle]
+pub extern "C" fn pb_test_busy(ms: u64) -> *mut c_char {
+    caught(|| {
+        let (has, started) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            OWN_THREAD.set(true);
+            accounts_value(|_| {
+                let _ = has.send(());
+                std::thread::sleep(std::time::Duration::from_millis(ms));
+                Value::Null
+            })
+        });
+        let _ = started.recv();
+        json!({ "ok": true })
+    })
+}
+
+/// For the app's tests (the test-hooks feature, never a release): the core
+/// is busy with a call of its own, as in `pb_test_busy`, until the test lets
+/// go of it (`pb_test_let_go`), so what the screens do meanwhile is told by
+/// the order of events, however slow the computer is. A test that never lets
+/// go doesn't hold the core forever: after `most` milliseconds the call ends
+/// by itself. A hold from before is let go of first. Answers once the call
+/// has started.
+#[cfg(feature = "test-hooks")]
+#[no_mangle]
+pub extern "C" fn pb_test_hold(most: u64) -> *mut c_char {
+    caught(|| {
+        let_go();
+        let (has, started) = std::sync::mpsc::channel();
+        let (go, told) = std::sync::mpsc::channel::<()>();
+        let call = std::thread::spawn(move || {
+            OWN_THREAD.set(true);
+            accounts_value(|_| {
+                TEST_HELD.store(true, Ordering::SeqCst);
+                let _ = has.send(());
+                let _ = told.recv_timeout(std::time::Duration::from_millis(most));
+                // Before the accounts are free, so whoever waited for them
+                // finds the hold over.
+                TEST_HELD.store(false, Ordering::SeqCst);
+                Value::Null
+            });
+        });
+        let _ = started.recv();
+        *test_hold() = Some((go, call));
+        json!({ "ok": true })
+    })
+}
+
+/// For the app's tests (the test-hooks feature, never a release): whether
+/// `pb_test_hold` still holds the core. Whatever waited for the core before
+/// this was asked finds it false.
+#[cfg(feature = "test-hooks")]
+#[no_mangle]
+pub extern "C" fn pb_test_held() -> *mut c_char {
+    caught(|| json!({ "held": TEST_HELD.load(Ordering::SeqCst) }))
+}
+
+/// For the app's tests (the test-hooks feature, never a release): lets go of
+/// the core (`pb_test_hold`), and answers once it's free, with whether it was
+/// still held.
+#[cfg(feature = "test-hooks")]
+#[no_mangle]
+pub extern "C" fn pb_test_let_go() -> *mut c_char {
+    caught(|| json!({ "held": let_go() }))
+}
+
+#[cfg(feature = "test-hooks")]
+fn let_go() -> bool {
+    let hold = test_hold().take();
+    let held = TEST_HELD.load(Ordering::SeqCst);
+    if let Some((go, call)) = hold {
+        let _ = go.send(());
+        let _ = call.join();
+    }
+    held
+}
+
+/// What ends the call that holds the core, and its thread.
+#[cfg(feature = "test-hooks")]
+type TestHold = (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>);
+
+#[cfg(feature = "test-hooks")]
+fn test_hold() -> MutexGuard<'static, Option<TestHold>> {
+    static HOLD: Mutex<Option<TestHold>> = Mutex::new(None);
+    HOLD.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+#[cfg(feature = "test-hooks")]
+static TEST_HELD: AtomicBool = AtomicBool::new(false);
 
 /// The screens show this account, or local vault, now; the one they showed
 /// stays as it is, unlocked or locked. Answers as `pb_accounts`, or the
@@ -1242,6 +1613,58 @@ pub unsafe extern "C" fn pb_biometric_unlock(account: *const c_char) -> *mut c_c
     )
 }
 
+/// `pb_biometric_unlock` from the reset's own dialog on the lock screen
+/// (Windows Hello through the desktop agent): the unlock made for a new
+/// master password from this device (`pb_reset_challenge`). An account's
+/// only; answers as `pb_biometric_unlock`.
+///
+/// # Safety
+/// `account` is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_reset_unlock_biometric(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    // As `pb_biometric_unlock`: the agent asks without the accounts held.
+    gathered_then(
+        |accounts| {
+            if accounts.is_local(&account) {
+                return Err(NotLocal::Account.refused());
+            }
+            match accounts.app(&account) {
+                Some(app) => app.agent_target(),
+                None => App::nobody().agent_target(),
+            }
+            .map_err(failed)
+        },
+        |target| {
+            let mut agent = match target.connect_once_started() {
+                Ok(agent) => agent,
+                Err(e) => return failed(e),
+            };
+            let key = match agent.unlock() {
+                Ok(Some(key)) => key,
+                Ok(None) => return json!({ "ok": true, "unlocked": false }),
+                Err(e) => return failed(e),
+            };
+            // A key that no longer opens the vault turns it off.
+            let mut out_of_date = false;
+            let answer = app_value(&account, |app| {
+                match app.unlock_for_reset_with_agent_key(key) {
+                    Ok(()) => json!({ "ok": true, "unlocked": true }),
+                    Err(Error::Refused(why)) => {
+                        out_of_date = true;
+                        failed(Error::Refused(why))
+                    }
+                    Err(e) => failed(e),
+                }
+            });
+            if out_of_date {
+                let _ = agent.remove();
+            }
+            answer
+        },
+    )
+}
+
 /// Turns it off, for the browser extension too.
 ///
 /// # Safety
@@ -1277,8 +1700,13 @@ pub unsafe extern "C" fn pb_biometric_remove(account: *const c_char) -> *mut c_c
 /// "unsupported" where the device has nowhere to seal one (the screens
 /// don't show the setting), or "policy" when an organization doesn't allow
 /// it. `openedWithPin` says a PIN opened the vault that's open now, when
-/// biometric unlock can't be turned on. `minCharacters` and `maxCharacters`
-/// are a PIN's length.
+/// biometric unlock can't be turned on. `turnedOff` says a change to the
+/// account turned this device's PIN off since the vault last said so
+/// (`pb_pin_turned_off_said`), and `turnedOffWhy` why, where the core knows
+/// it: "masterPassword" for a new one set from this device (a password
+/// change, a reset, or a recovery finished here), else null (found out of
+/// date at an unlock or a sync: a new master password, KDF settings, or key
+/// set elsewhere). `minCharacters` and `maxCharacters` are a PIN's length.
 ///
 /// # Safety
 /// `account` is null or a NUL-terminated UTF-8 string, valid for the call.
@@ -1299,6 +1727,8 @@ fn pin_status(app: &App) -> Value {
         "ok": true,
         "status": app.pin_status().name(),
         "openedWithPin": app.opened_with_pin(),
+        "turnedOff": app.pin_turned_off(),
+        "turnedOffWhy": app.pin_turned_off_why(),
         "minCharacters": crate::pin::MIN_CHARACTERS,
         "maxCharacters": crate::pin::MAX_CHARACTERS,
     })
@@ -1376,6 +1806,31 @@ pub unsafe extern "C" fn pb_pin_unlock(account: *const c_char, pin: *const c_cha
     })
 }
 
+/// The PIN typed in the reset's own dialog on the lock screen ("Set a new
+/// master password on this device"): unlocks as `pb_pin_unlock` does, and
+/// it's the unlock made for a new master password from this device
+/// (`pb_reset_challenge`), which an ordinary unlock isn't. An account's
+/// only; answers as `pb_pin_unlock`.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_reset_unlock_pin(
+    account: *const c_char,
+    pin: *const c_char,
+) -> *mut c_char {
+    let account = text(account);
+    let pin = Zeroizing::new(text(pin));
+    with_app(&account, |app| match app.unlock_for_reset_with_pin(&pin) {
+        Ok(()) => json!({ "ok": true }),
+        Err(e) => {
+            let mut answer = failed(e);
+            answer["pinOn"] = json!(app.pin_status() == crate::app::PinStatus::On);
+            answer
+        }
+    })
+}
+
 /// Turns the account's PIN off. Answers as `pb_pin_status`.
 ///
 /// # Safety
@@ -1395,6 +1850,21 @@ pub unsafe extern "C" fn pb_pin_remove(account: *const c_char) -> *mut c_char {
             app.remove_pin();
             pin_status(app)
         })
+    })
+}
+
+/// The vault said a new master password turned this device's PIN off (its
+/// line was closed, `pb_pin_status`'s `turnedOff`): it isn't said again.
+/// Nothing is sent. An account's only; answers as `pb_pin_status`.
+///
+/// # Safety
+/// `account` is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_pin_turned_off_said(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_app(&account, |app| {
+        app.pin_turned_off_said();
+        pin_status(app)
     })
 }
 
@@ -1536,13 +2006,16 @@ fn local_state(accounts: &Accounts, vault: &LocalVault) -> Value {
     })
 }
 
-/// Where signing in got to (`step`), and on its way the account signed in
-/// to, which the screens show now (`account`).
+/// Where signing in got to (`step`): done, with the account signed in to,
+/// which the screens show now (`account`); or a step it waits on, with which
+/// sign-in that is (`signingIn`, as `pb_accounts` has it).
 fn signed_in(accounts: &Accounts, result: crate::Result<Step>) -> Value {
     let done = matches!(result, Ok(Step::Done));
     let mut answer = step(result);
     if done {
         answer["account"] = json!(accounts.active());
+    } else if let Some(waits) = accounts.waiting_sign_in() {
+        answer["signingIn"] = waits.into();
     }
     answer
 }
@@ -1566,69 +2039,1755 @@ pub unsafe extern "C" fn pb_sign_in(
     })
 }
 
-/// Makes an account on the server, then signs in to it (docs/core.md,
-/// "Making an account"): the same answer as `pb_sign_in`. `name` may be
-/// empty. A master password the rules refuse, or one in a list of leaked
-/// passwords, is refused before the account goes to the server, with `field`
-/// "password" (password_rules.rs, pwned_passwords.rs).
+// Personal account recovery (DESIGN.md, "Getting back into a personal account").
+fn recovery_result(result: crate::Result<Value>) -> Value {
+    match result {
+        Ok(mut value) => {
+            value["ok"] = true.into();
+            value
+        }
+        Err(e) => failed(e),
+    }
+}
+
+fn sheet_words(result: crate::Result<Zeroizing<String>>) -> Value {
+    recovery_result(
+        result.map(|words| json!({"words":words.split_ascii_whitespace().collect::<Vec<_>>()})),
+    )
+}
+
+// A device name isn't unique. Only an identifier or an explicit session
+// end can tell us to remove the account on this device.
+fn device_result(
+    accounts: &mut Accounts,
+    id: &str,
+    call: impl FnOnce(&mut App) -> crate::Result<Value>,
+) -> Value {
+    let mut ended = false;
+    let mut answer = on_account(accounts, id, NotLocal::Account, |app| {
+        let result = call(app);
+        ended = matches!(result, Err(Error::RecoverySessionEnded));
+        recovery_result(result)
+    });
+    if ended || answer["thisDeviceSignedOut"] == true || answer["sessionEnded"] == true {
+        accounts.sign_out(id);
+        let mut list = accounts_json(accounts);
+        answer["thisDeviceSignedOut"] = true.into();
+        answer["active"] = list["active"].take();
+        answer["accounts"] = list["accounts"].take();
+    }
+    answer
+}
+
+/// Making an account, before its step "If you forget your master password"
+/// (DESIGN.md in the meta repo, "Strict: no way back (D54)", "At personal
+/// sign-up, a step of its own"; docs/core.md, "Making an account"): checks
+/// that a PassBundle server answers at `server`, that `email` is an address
+/// and the master password meets the rules for it and `name`
+/// (password_rules.rs), and that it isn't in the leaked passwords' list
+/// (taken when the service can't be reached, and asked again at the
+/// account's first unlock); then makes the account's keys, the slow part,
+/// and keeps them in memory, one sign-up at a time: a newer one, or
+/// `pb_sign_up_drop`, replaces it, and a slow one that finishes after either
+/// is let go (`canceled`). Nothing is sent to the server. `{ok}`, or the
+/// first problem (a password's with `field: "password"`, a server's with
+/// `field: "server"`).
 ///
 /// # Safety
 /// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
 #[no_mangle]
-pub unsafe extern "C" fn pb_sign_up(
+pub unsafe extern "C" fn pb_sign_up_prepare(
     server: *const c_char,
     email: *const c_char,
     name: *const c_char,
     password: *const c_char,
 ) -> *mut c_char {
-    let (server, email, name) = (text(server), text(email), text(name));
+    let server = text(server);
+    let email = text(email);
+    let name = text(name);
     let password = Zeroizing::new(text(password));
-    let name = Some(name).filter(|t| !t.trim().is_empty());
-    // The slow part (the master key, an RSA key pair) away from the app, so
-    // nothing else waits on it; a server address that can't be used first.
-    // On a thread of the core's own, as the server check waits on the
-    // network (`with_accounts_waiting`): on Dart's own thread, a signal from
-    // Dart ends the read, and the check says the server can't be reached.
-    let made = std::thread::scope(|scope| {
-        scope
-            .spawn(|| {
-                crate::server::Server::new(
-                    &server,
-                    crate::server::Device::this_one(&crate::server::Device::new_identifier()),
-                )
-                // A PassBundle server there, before the slow part.
-                .and_then(|s| s.check())
-                // The email and the master password's rules
-                // (password_rules.rs), then whether the master password is in
-                // a list of leaked passwords, asked of Have I Been Pwned
-                // itself (pwned_passwords.rs). With no answer it's taken, and
-                // asked about again at the next unlock.
-                .and_then(|_| crate::signup::check(&email, name.as_deref(), &password))
-                .and_then(|_| {
-                    let hash = crate::pwned_passwords::Hash::of(&password);
-                    match crate::pwned_passwords::times_seen(&hash) {
-                        Ok(0) => Ok(false),
-                        Ok(_) => Err(Error::MasterPassword(
-                            crate::password_rules::Refusal::Leaked,
-                        )),
-                        Err(crate::pwned_passwords::Unanswered) => Ok(true),
-                    }
-                })
-                .and_then(|unchecked| {
-                    crate::signup::NewAccount::make(&email, name.as_deref(), &password)
-                        .map(|account| (account, unchecked))
-                })
-            })
-            .join()
-    });
-    let (account, unchecked) = match made {
-        Ok(Ok(made)) => made,
-        Ok(Err(e)) => return out(failed(e)),
-        Err(_) => return out(json!({ "ok": false, "error": STOPPED })),
+    out(waiting(|| {
+        let mut generation = None;
+        let start = accounts_value(|a| {
+            generation = Some(a.drop_signup());
+            json!({"ok":true})
+        });
+        let Some(generation) = generation else {
+            return start;
+        };
+        let name = (!name.trim().is_empty()).then_some(name.as_str());
+        match crate::signup::PreparedAccount::prepare(server, &email, name, password) {
+            Ok(prepared) => accounts_value(|a| done(a.keep_signup(generation, prepared))),
+            Err(e) => failed(e),
+        }
+    }))
+}
+
+/// The recovery code for the prepared sign-up's "Keep a way back" (DESIGN.md
+/// in the meta repo, "The recovery code (D47.1)", "Making it"): made for its
+/// new user key, and checked on the device, the first time; the same sheet
+/// each time it's asked again (Back, then Continue), until Strict is picked,
+/// `pb_sign_up_forget_code`, or sign-up is left. `{ok, words}`, the 12 words
+/// in order. Only the code's proof hash and wrap go with the account; the
+/// words never leave the device.
+///
+/// # Safety
+/// No pointers are required.
+#[no_mangle]
+pub extern "C" fn pb_sign_up_recovery_code() -> *mut c_char {
+    with_accounts(|a| sheet_words(a.prepared_signup().and_then(|p| p.sheet_words())))
+}
+
+/// Strict was picked, or the person went back past the recovery step
+/// ("Going back"): the prepared sheet is forgotten, and nothing of it is
+/// sent; the account's keys stay. `{ok}`, with or without a sign-up
+/// prepared.
+///
+/// # Safety
+/// No pointers are required.
+#[no_mangle]
+pub extern "C" fn pb_sign_up_forget_code() -> *mut c_char {
+    with_accounts(|a| {
+        if let Ok(p) = a.prepared_signup() {
+            p.forget_code();
+        }
+        json!({"ok":true})
+    })
+}
+
+/// Sends the prepared account with its choice (DESIGN.md in the meta repo,
+/// "At personal sign-up, a step of its own"): with `strict`,
+/// `keykeeperStrict` and no code; otherwise the code
+/// `pb_sign_up_recovery_code` made, which must have been made ("Choose what
+/// happens if you forget your master password first."). Then signs in to
+/// it: the same answer as `pb_sign_in`, and the second step's setup can
+/// follow (`pb_authenticator_start`). A refusal before the server has the
+/// account keeps the preparation for another try, with the server's
+/// sentence; once it has it, `accountMade`, and the sheet is never sent
+/// again.
+///
+/// # Safety
+/// No pointers are required.
+#[no_mangle]
+pub extern "C" fn pb_sign_up_finish(strict: bool) -> *mut c_char {
+    with_accounts_waiting(|a| {
+        // As on the original form, identify the server's own refusal.
+        let result = a.finish_signup(strict).map_err(|e| match e {
+            Error::Recovery(message) => Error::Server(message),
+            other => other,
+        });
+        signed_in(a, result)
+    })
+}
+
+/// Leaves sign-up: the prepared account's keys, its master password, and
+/// its sheet are forgotten, and a slow preparation still running is let go
+/// when it finishes. `{ok}`.
+///
+/// # Safety
+/// No pointers are required.
+#[no_mangle]
+pub extern "C" fn pb_sign_up_drop() -> *mut c_char {
+    with_accounts(|a| {
+        a.drop_signup();
+        json!({"ok":true})
+    })
+}
+
+/// What a server says about getting back in, before signing in or making an
+/// account there (`GET /api/config`'s `keykeeper`; DESIGN.md in the meta
+/// repo, "A server that sends no email (R5, decided)"): `{ok, sendsEmail,
+/// newDeviceCheck, known}`, for the sign-up step's paths, the confirm on
+/// Skip, and whether "I lost my second step" is offered. A server that
+/// doesn't say (`known` false) is taken as sending email, with the
+/// new-device check on. Nothing is kept. An address that isn't a PassBundle
+/// server's is `failed`, with `field: "server"`.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_server_recovery_config(server: *const c_char) -> *mut c_char {
+    let server = text(server);
+    out(waiting(|| {
+        use crate::server::{Device, Server};
+        recovery_result(
+            Server::new(&server, Device::this_one(&Device::new_identifier()))
+                .and_then(|s| s.recovery_config()),
+        )
+    }))
+}
+
+/// The user key's signing key (DESIGN.md in the meta repo, "What the server
+/// stores and answers", "The user key's signing key"), which the app asks
+/// once the sync after an unlock or a sign-in with the master password is
+/// done: the key derived from the open vault, compared with the one the
+/// sync carries, and registered with that master password's hash (a fresh
+/// challenge, signed `register`) when the server has none or another. Once
+/// per such unlock; never after a PIN, biometrics, or single sign-on
+/// without the master password, and never without a fresh session. Neither
+/// round trip holds the accounts. `{ok, outcome}`: "nothing", "same",
+/// "registered", or "failed" with `why`, which the screens needn't show:
+/// the next unlock with the master password tries again.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_signing_key_check(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    out(waiting(|| {
+        let mut call = None;
+        let answer = app_value(&account, |app| {
+            call = Some(app.signing_call());
+            Value::Null
+        });
+        match call {
+            Some(call) => recovery_result(Ok(crate::app::personal::signing_outcome(call))),
+            None => answer,
+        }
+    }))
+}
+
+/// What the account's kept sync says about getting back in, read even while
+/// it's locked: `{ok, mustChangePassword, recoveryCode, strict,
+/// emailStopped, masterPassword, policyLine}`. `mustChangePassword`: "This wasn't me"
+/// was used, and the next unlock asks for a new master password before the
+/// vault opens; `emailStopped`: say once on this device that the server
+/// stopped sending email; `masterPassword`: the account has one (not a
+/// member who signs in only with single sign-on); `policyLine`: null, or
+/// why the master password it was unlocked with here has to be changed before
+/// the vault opens, naming the organizations whose policy it doesn't meet and
+/// what's missing (`App::hold_to_policy`). A flag the sync doesn't have is
+/// false. Nothing is sent.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_recovery_flags(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_app_waiting(&account, |app| recovery_result(app.recovery_flags()))
+}
+
+/// `pb_recovery_flags`, or `{ok: false, busy: true}` instead of waiting while
+/// the core is busy: for the screens as an account unlocks, which then ask
+/// `pb_recovery_flags` on an isolate of their own.
+///
+/// # Safety
+/// `account` is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_recovery_flags_now(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_accounts_now(|accounts| {
+        on_account(accounts, &account, NotLocal::Account, |app| {
+            recovery_result(app.recovery_flags())
+        })
+    })
+    .unwrap_or_else(|| out(json!({ "ok": false, "busy": true })))
+}
+
+/// The account's latest finished recovery, as its latest sign-in's answer
+/// carried it (`KeykeeperRecovered`, kept in its folder), for "Your account
+/// was recovered on <device> at <time>." with "This wasn't me": `{ok,
+/// notice}`, null when there's none, it was this device's own, or this
+/// device showed it before (`pb_recovered_notice_seen`); otherwise `{id,
+/// kind, device, at, mayAnswer}`, where `mayAnswer` false means the
+/// account's sessions have ended since, so "This wasn't me" opens the
+/// sign-in history instead ("Settled in the web build"). Nothing is sent.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_recovered_notice(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_app_waiting(&account, |app| recovery_result(Ok(app.recovered_notice())))
+}
+
+/// The notice `pb_recovered_notice` answered with this `id` was shown: this
+/// device doesn't show it again, whatever later sign-ins carry. Any other id
+/// changes nothing. `{ok}`.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_recovered_notice_seen(
+    account: *const c_char,
+    id: *const c_char,
+) -> *mut c_char {
+    let account = text(account);
+    let id = text(id);
+    with_app_waiting(&account, |app| done(app.recovered_notice_seen(&id)))
+}
+
+/// "This wasn't me" for another device's recovery of the account (`POST
+/// /api/keykeeper/recovered/<id>/not-me`; "Settled in the web build"): the
+/// server signs that device out, has every device ask for a new master
+/// password at its next unlock (kept here too, as `pb_recovery_flags`'s
+/// `mustChangePassword`), and cancels what waits. `{ok, signedOut (the
+/// device, in the server's words), mustChangePassword, newPasswordSet}`.
+/// Where the server says this device's session ended, the account is signed
+/// out here as `pb_sign_out` does, and the answer has
+/// `thisDeviceSignedOut`, with `active` and `accounts` as `pb_accounts`
+/// says them.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_recovered_not_me(
+    account: *const c_char,
+    id: *const c_char,
+) -> *mut c_char {
+    let account = text(account);
+    let id = text(id);
+    with_accounts_waiting(|a| device_result(a, &account, |app| app.recovered_not_me(&id)))
+}
+
+/// Settings, "Getting back in" (DESIGN.md in the meta repo, "In Settings";
+/// `GET /api/keykeeper/recovery`): `{ok, code, waits, strict, sendsEmail,
+/// organizationRecovery, waitingFor, onlyOwnerOf, legacyTakeover}`, checked
+/// to be whole. `code`:
+/// null, or `{createdAt}`; `waits.code` and `waits.secondStep`: each
+/// `{hours, lowered}`, `lowered` null or `{hours, takesEffect}` (a lower
+/// wait takes effect only after the old one); `strict`: `{on, passkeyOnly,
+/// policy, organization, turningOff, passkeyOnlyTurningOff}`, the last two
+/// null or `{id, endsAt, mayCancel}`. The two ways in Strict leaves, for
+/// its switch's lines ("Strict: no way back (D54)"): `organizationRecovery`,
+/// someone in an organization could reset the master password now;
+/// `waitingFor`, null or the organization where someone could once it lets
+/// the person in; `onlyOwnerOf`, the companies whose account recovery covers
+/// everyone but the person, their only owner (all three from `GET
+/// /api/keykeeper/way-back`; false, null, and none when the server doesn't
+/// say); `legacyTakeover`, a legacy contact can take the account over
+/// (upstream's `GET /api/emergency-access/trusted`: one named for Takeover
+/// and confirmed, waiting, or approved; false when the server doesn't
+/// answer it). Only from a session that signed in with the master password
+/// or single sign-on; otherwise the server's sentence. The changes below
+/// answer without the last four.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_recovery_settings(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_app_waiting(&account, |app| recovery_result(app.recovery_settings()))
+}
+
+/// Changes the account's waits (DESIGN.md in the meta repo, "Waits"; `PUT
+/// /api/keykeeper/recovery/waits`), in whole hours from 0 to 2160, -1 for
+/// one left as it is, with the master password typed for it: checked
+/// against the open vault first, so a wrong one sends nothing, and sent as
+/// its hash. Raising takes effect at once, lowering only after the old wait,
+/// as the server keeps them. The same answer as `pb_recovery_settings`, as
+/// they are now.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_recovery_set_waits(
+    account: *const c_char,
+    password: *const c_char,
+    code_hours: i32,
+    second_step_hours: i32,
+) -> *mut c_char {
+    let account = text(account);
+    let password = Zeroizing::new(text(password));
+    with_app_waiting(&account, |app| {
+        recovery_result(app.recovery_set_waits(&password, code_hours, second_step_hours))
+    })
+}
+
+/// "Make a new recovery code" (DESIGN.md in the meta repo, "In Settings"):
+/// with the master password typed for it, checked against the open vault
+/// first, a new code for the vault's user key, checked on the device, kept
+/// in memory with that password's hash until `pb_recovery_new_code_save`
+/// sends it, or `pb_recovery_new_code_drop`, locking, or another one forgets
+/// it. `{ok, words}`, the 12 words in order, before anything is sent: the
+/// sheet is shown, and two of its words typed back, first.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_recovery_new_code(
+    account: *const c_char,
+    password: *const c_char,
+) -> *mut c_char {
+    let account = text(account);
+    let password = Zeroizing::new(text(password));
+    with_app_waiting(&account, |app| {
+        sheet_words(app.recovery_new_code(&password))
+    })
+}
+
+/// Sends the code `pb_recovery_new_code` made (`POST
+/// /api/keykeeper/recovery/code`: its proof hash and wrap, with the master
+/// password's hash), and forgets it whatever the answer. Once it's saved,
+/// the old sheet stops working, and every recovery code request is
+/// canceled. The same answer as `pb_recovery_settings`. Refused,
+/// `notSaved: true` (the screens add "The recovery code you just wrote down
+/// wasn't saved. Your old one still works: keep it."); with no answer, or
+/// one that can't be read, `unknown: true` (the web build's review, RW-R1).
+/// With none made, "Make a new recovery code first."
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_recovery_new_code_save(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_app_waiting(&account, |app| match app.recovery_new_code_save() {
+        Ok(v) => recovery_result(Ok(v)),
+        Err(e) => {
+            let field = crate::app::personal::sheet_failure(&e);
+            let mut result = failed(e);
+            result[field] = json!(true);
+            result
+        }
+    })
+}
+
+/// The sheet `pb_recovery_new_code` made was closed without saving: it, and
+/// the master password's hash kept with it, are forgotten, and nothing is
+/// sent. `{ok}`.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_recovery_new_code_drop(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_app_waiting(&account, |app| {
+        app.recovery_new_code_drop();
+        json!({"ok":true})
+    })
+}
+
+/// "Turn off the recovery code" (`DELETE /api/keykeeper/recovery/code`),
+/// with the master password typed for it, checked against the open vault
+/// first: the server deletes the code's wrap and proof hash, and cancels
+/// every recovery code request. A new sheet waiting to be saved is
+/// forgotten. The same answer as `pb_recovery_settings`.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_recovery_code_off(
+    account: *const c_char,
+    password: *const c_char,
+) -> *mut c_char {
+    let account = text(account);
+    let password = Zeroizing::new(text(password));
+    with_app_waiting(&account, |app| {
+        recovery_result(app.recovery_code_off(&password))
+    })
+}
+
+/// Turns Strict on, at once (D54; `PUT /api/keykeeper/recovery/strict`),
+/// with the master password typed for it, checked against the open vault
+/// first: the server deletes the recovery code and cancels every request. A
+/// new sheet waiting to be saved is forgotten. The same answer as
+/// `pb_recovery_settings`.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_recovery_strict_on(
+    account: *const c_char,
+    password: *const c_char,
+) -> *mut c_char {
+    let account = text(account);
+    let password = Zeroizing::new(text(password));
+    with_app_waiting(&account, |app| {
+        recovery_result(app.recovery_strict_on(&password))
+    })
+}
+
+/// Starts turning Strict off (`POST /api/keykeeper/recovery/strict/off`),
+/// or with `passkey_only` only its "Only a passkey or security key" tick: a
+/// request that waits 7 days, with the notices and Cancel every wait has.
+/// With the master password typed for it, checked against the open vault
+/// first. The same answer as `pb_recovery_settings`, with its `turningOff`
+/// (or `passkeyOnlyTurningOff`).
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_recovery_strict_off(
+    account: *const c_char,
+    password: *const c_char,
+    passkey_only: bool,
+) -> *mut c_char {
+    let account = text(account);
+    let password = Zeroizing::new(text(password));
+    with_app_waiting(&account, |app| {
+        recovery_result(app.recovery_strict_off(&password, passkey_only))
+    })
+}
+
+/// What's waiting to get into the account, for the prompt over the vault
+/// and the OS's notification (DESIGN.md in the meta repo, "Notices and
+/// Cancel"; `GET /api/keykeeper/recovery/waiting`), unlocked or locked (a
+/// locked one asks with its kept refresh token, as push.rs does): `{ok,
+/// data, recent, waits, notice, locationSource, serverDate,
+/// emailStoppedShown}`, checked to be whole. `data`: each open request,
+/// `{id, kind, stage, startedAt, endsAt, thisDevice, approved, endsTwoStep,
+/// mayCancel, device, deviceType, ipAddress, location, organization,
+/// itsMe}`; `recent`: what ended lately, `{id, kind, what, at,
+/// afterRelease, device, ipAddress, location, canceledBy, mayAnswer,
+/// shown, thisDevice}`, `thisDevice` for a recovery this device finished;
+/// `notice`: the server's line when it stopped sending email; `serverDate`,
+/// to correct this device's clock. `itsMe`, `shown`, and
+/// `emailStoppedShown` say what this device answered already
+/// (`pb_recovery_seen`). The app is held only to get the session and to
+/// read the answer, never while the server is asked, as the sign-in
+/// requests are asked: the screens ask this every 10 seconds. Where the
+/// device keeps no refresh token beside the vault (the Mac), a locked
+/// account is `signedOut` with nothing sent.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_recovery_waiting(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    out(waiting(|| {
+        let mut prep = None;
+        let asked = app_value(&account, |app| match app.push_prep() {
+            Ok(p) => {
+                prep = Some(p);
+                Value::Null
+            }
+            Err(e) => failed(e),
+        });
+        let Some(prep) = prep else {
+            return asked;
+        };
+        // The server, with the core let go: a session refreshed first is
+        // handed back after.
+        let fetched = match prep.call(None) {
+            Ok((call, refreshed)) => {
+                if let Some(refreshed) = &refreshed {
+                    let _ = app_value(&account, |app| {
+                        app.push_refreshed(&prep, refreshed);
+                        Value::Null
+                    });
+                }
+                call.recovery_waiting()
+            }
+            Err(e) => Err(e),
+        };
+        app_value(&account, |app| {
+            recovery_result(app.recovery_waiting_read(fetched))
+        })
+    }))
+}
+
+/// The prompt or a line over the vault was answered on this device, so it
+/// isn't shown here again (DESIGN.md in the meta repo, "Notices and
+/// Cancel"), kept in the account's folder, locked or not: `what` is
+/// "itsMe" for an open request's prompt (its `id`), "emailStopped" for the
+/// line about email (`id` empty), or an ended one's `what` ("finished",
+/// "canceled", "not-deleted", "wrong-second-step") for its line. `{ok}`.
+/// Nothing is sent.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_recovery_seen(
+    account: *const c_char,
+    id: *const c_char,
+    what: *const c_char,
+) -> *mut c_char {
+    let (account, id, what) = (text(account), text(id), text(what));
+    with_app(&account, |app| done(app.recovery_seen(&id, &what)))
+}
+
+/// How many requests to get into the account the app's last waiting list
+/// had that weren't this device's own, less those answered "It's me" here,
+/// `{ok, waiting}`, a number only. Read from the account's folder, locked
+/// or not; nothing is sent (`pb_recovery_waiting_now` asks first).
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_recovery_waiting_kept(account: *const c_char) -> *mut c_char {
+    caught(|| recovery_waiting_kept(&text(account)))
+}
+
+/// `pb_recovery_waiting_kept`, and the count `recovery_waiting_now` gives.
+pub(crate) fn recovery_waiting_kept(account: &str) -> Value {
+    app_value(account, |app| {
+        recovery_result(Ok(app.recovery_waiting_kept()))
+    })
+}
+
+/// For the phones' autofill right after it unlocks ("Notices and Cancel":
+/// at every unlock, autofill's too, the device asks first and shows the
+/// prompt; the line is "Someone is getting back into your account", with
+/// Review): asks the server what's waiting (`GET
+/// /api/keykeeper/recovery/waiting`, with the session the unlock opened),
+/// then counts the requests that aren't this device's own, less those
+/// answered "It's me" here: `{ok, waiting, asked}`, a number only, `asked`
+/// false when the server couldn't be asked within 5 seconds (offline,
+/// signed out, slow, no session on this device), when the count is what the
+/// app last heard. The core is held only to take what asking needs and to
+/// read the answer: the session is refreshed without it (`PushPrep`), and
+/// given back only to the same open vault, so every other call goes on
+/// meanwhile. It never opens the core's accounts (iOS's extension may have
+/// closed them), and beside the app it keeps nothing of the answer. Waits
+/// on the network: never on a phone's main thread.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_recovery_waiting_now(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    out(waiting(|| recovery_waiting_now(&account)))
+}
+
+/// `pb_recovery_waiting_now`, for Android's autofill too (android.rs).
+pub(crate) fn recovery_waiting_now(account: &str) -> Value {
+    // What reaching the server takes, the core held only for that, and only
+    // where its accounts are open: never opening them (after iOS's
+    // `pb_autofill_close`, nothing may open them again in the extension).
+    let prep = match open_app(account, |app| app.push_prep()) {
+        Ok(Ok(prep)) => prep,
+        Ok(Err(_)) => return counted(account, None),
+        Err(refused) => return refused,
     };
-    with_accounts_waiting(|accounts| {
-        let result = accounts.register(&server, &account, &password, unchecked);
-        signed_in(accounts, result)
+    // The server, with the core let go, and given up on after a few seconds
+    // in all: nothing waits on it (ending the iPhone's request waits for
+    // it), and the fill screens go on meanwhile. A session it refreshed goes
+    // back to the same open vault only.
+    let asked = catch_unwind(AssertUnwindSafe(|| -> Option<crate::Result<Value>> {
+        let by = std::time::Instant::now() + AUTOFILL_ASKS_FOR;
+        let left = || by.saturating_duration_since(std::time::Instant::now());
+        let (call, refreshed) = prep.call(Some(left())).ok()?;
+        if let Some(refreshed) = &refreshed {
+            open_app(account, |app| app.push_refreshed(&prep, refreshed)).ok()?;
+        }
+        let left = left();
+        if left.is_zero() {
+            return None;
+        }
+        Some(call.recovery_waiting_within(left))
+    }))
+    .ok()
+    .flatten();
+    counted(account, asked)
+}
+
+/// Autofill's count, read under the core again: from the answer itself
+/// (`asked`), since beside the app (the iPhone's extension) nothing of it is
+/// kept, or, with none, from what the app last heard. `{ok, waiting,
+/// asked}`.
+fn counted(account: &str, asked: Option<crate::Result<Value>>) -> Value {
+    let counted = open_app(account, |app| {
+        let read = asked.map(|fetched| app.recovery_waiting_read(fetched));
+        match read {
+            Some(Ok(list)) => {
+                let mut v = app.recovery_waiting_count(&list);
+                v["asked"] = true.into();
+                v
+            }
+            _ => {
+                let mut v = app.recovery_waiting_kept();
+                v["asked"] = false.into();
+                v
+            }
+        }
+    });
+    match counted {
+        Ok(v) => recovery_result(Ok(v)),
+        Err(refused) => refused,
+    }
+}
+
+/// How long autofill's ask after an unlock gives the server, its session's
+/// refresh and the list together: after that, what the app last heard
+/// counts.
+const AUTOFILL_ASKS_FOR: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// `app_value`, but only where the accounts are open: it never opens them,
+/// as every other call does (`on_accounts`). Refused, as the screens read a
+/// refusal, for a local vault's id, and as signed out where the accounts
+/// aren't open or the account isn't here.
+fn open_app<T>(account: &str, call: impl FnOnce(&mut App) -> T) -> std::result::Result<T, Value> {
+    catch_unwind(AssertUnwindSafe(|| {
+        let (mut guard, asked) = take_accounts();
+        let Some(accounts) = guard.as_mut() else {
+            return Err(failed(Error::SignedOut));
+        };
+        notices(accounts);
+        if accounts.is_local(account) {
+            return Err(NotLocal::Account.refused());
+        }
+        let value = accounts.app(account).map(call);
+        notices(accounts);
+        relock(accounts, asked);
+        value.ok_or_else(|| failed(Error::SignedOut))
+    }))
+    .unwrap_or_else(|_| Err(json!({ "ok": false, "error": STOPPED })))
+}
+
+/// "Cancel it" (`POST /api/keykeeper/recovery/requests/<id>/cancel`), from
+/// any of the account's sessions: `{ok, canceled, id, kind, device,
+/// afterRelease}`, `afterRelease` meaning the device that asked already had
+/// the vault's key (`pb_recovery_after_cancel` says what to offer). An id
+/// that isn't one is refused before anything is sent; one the server
+/// doesn't have, or a policy's, is its sentence.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_recovery_cancel(
+    account: *const c_char,
+    id: *const c_char,
+) -> *mut c_char {
+    let account = text(account);
+    let id = text(id);
+    with_app_waiting(&account, |app| recovery_result(app.recovery_cancel(&id)))
+}
+
+/// What to say and offer after a Cancel (DESIGN.md in the meta repo, "After
+/// a Cancel, the fix for what it shows"), by the request's `kind` and the
+/// `device` that asked: `{ok, sentence, action}`, `action` being "newCode",
+/// "changePassword", "signOutDevice", "keyChange" (whatever the kind, with
+/// `after_release`), or null. Nothing is sent or kept.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_recovery_after_cancel(
+    kind: *const c_char,
+    device: *const c_char,
+    after_release: bool,
+) -> *mut c_char {
+    let kind = text(kind);
+    let device = text(device);
+    caught(|| {
+        recovery_result(Ok(crate::app::personal::after_cancel(
+            &kind,
+            &device,
+            after_release,
+        )))
+    })
+}
+
+/// Sign-in history (DESIGN.md in the meta repo, "Sign-in history and 'This
+/// wasn't me'"; `GET /api/keykeeper/sign-ins`): `{ok, signedIn, data,
+/// keptDays, locationSource}`, checked to be whole. `signedIn`: each device
+/// signed in now, `{deviceIdentifier, device, deviceType, thisDevice,
+/// canSignOut, signedIn, lastUsed}`; `data`: each sign-in in the last
+/// `keptDays`, `{id, date, how, deviceIdentifier, device, deviceType,
+/// thisDevice, canSignOut, ipAddress, location}`.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_sign_ins(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_app_waiting(&account, |app| recovery_result(app.sign_ins()))
+}
+
+/// "Sign out this device", from the sign-in history (`POST
+/// /api/keykeeper/sign-ins/<deviceIdentifier>/sign-out`): `{ok, signedOut
+/// (the device, in the server's words), thisDeviceSignedOut}`. When it's
+/// this device, by its identifier (a name isn't unique), or the server says
+/// this session ended, the account is signed out here too, as `pb_sign_out`
+/// does, and the answer has `active` and `accounts`, as `pb_accounts` says
+/// them.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_sign_out_device(
+    account: *const c_char,
+    device_identifier: *const c_char,
+) -> *mut c_char {
+    let account = text(account);
+    let device_identifier = text(device_identifier);
+    with_accounts_waiting(|a| {
+        device_result(a, &account, |app| app.sign_out_device(&device_identifier))
+    })
+}
+
+/// Whether to show "Check your second step still works" over the vault
+/// (DESIGN.md in the meta repo, "Two-step login at sign-up (D47.2)", "The
+/// check-up, a week later"; `GET /api/keykeeper/two-step-checkup`): `{ok,
+/// due, providers, securityKey, securityKeyWhyNot}`, `due` false for the
+/// rest of the day after "Not now" (`pb_two_step_checkup_not_now`),
+/// `providers` the methods it can check, and how this device reaches a
+/// security key (or why it can't), as a sign-in's offer says it.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_two_step_checkup(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_app_waiting(&account, |app| recovery_result(app.two_step_checkup()))
+}
+
+/// "Not now" on the check-up: it isn't due again on this device until
+/// tomorrow (today's date, kept in the account's folder). `{ok}`.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_two_step_checkup_not_now(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_app_waiting(&account, |app| done(app.two_step_checkup_not_now()))
+}
+
+/// The check-up's "Check it" with a code (`POST
+/// /api/keykeeper/two-step-checkup`, `provider` and `token` as a sign-in
+/// sends them: an authenticator app's trimmed, a YubiKey's read as the key
+/// types it, refused before anything is sent when it can't be one): `{ok,
+/// works}`, a wrong code being `works: false`, not a refusal. A refusal
+/// never quotes the code. A security key's check goes
+/// through `pb_two_step_checkup_key_request` and
+/// `pb_two_step_checkup_key_answer`.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_two_step_checkup_answer(
+    account: *const c_char,
+    provider: u8,
+    token: *const c_char,
+) -> *mut c_char {
+    let account = text(account);
+    let token = Zeroizing::new(text(token));
+    with_app_waiting(&account, |app| {
+        recovery_result(app.two_step_checkup_answer(provider, &token))
+    })
+}
+
+/// Prepares the check-up's security key check: a challenge of its own from
+/// the server, kept apart from a sign-in's and a recovery's, for
+/// `pb_two_step_checkup_key_answer`. `{ok}`.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_two_step_checkup_key_request(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_app_waiting(&account, |app| done(app.checkup_key_request()))
+}
+
+/// Asks the security key for the check `pb_two_step_checkup_key_request`
+/// prepared, without the accounts while the key waits for the person (with
+/// the PIN the person typed after the key asked for one: `pin` empty for
+/// none, and on its last try only with `last_try`), then sends its answer as
+/// provider 7. `{ok, works}`, or `securityKeyPin` (`failed`) when the key
+/// asks for its PIN. A check prepared since in its place is `canceled`.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_two_step_checkup_key_answer(
+    account: *const c_char,
+    pin: *const c_char,
+    last_try: bool,
+) -> *mut c_char {
+    let account = text(account);
+    let pin = Zeroizing::new(text(pin));
+    out(waiting(|| {
+        let mut request = None;
+        let asked = accounts_value(|a| {
+            on_account(a, &account, NotLocal::Account, |app| {
+                match app.checkup_request() {
+                    Ok(r) => {
+                        request = Some(r);
+                        json!({"ok":true})
+                    }
+                    Err(e) => failed(e),
+                }
+            })
+        });
+        let Some(request) = request else { return asked };
+        let pin = if pin.is_empty() {
+            None
+        } else {
+            match crate::security_key::Pin::new(&pin, last_try) {
+                Ok(p) => Some(p),
+                Err(e) => return failed(e),
+            }
+        };
+        let answer = match crate::security_key::ask(&request, pin.as_ref()) {
+            Ok(answer) => answer,
+            Err(e) => return failed(e),
+        };
+        accounts_value(|a| {
+            on_account(a, &account, NotLocal::Account, |app| {
+                recovery_result(app.checkup_key_answer(&request, &answer))
+            })
+        })
+    }))
+}
+
+/// "Skip for now" at sign-up's second step: today's date, kept in the
+/// account's folder on this device, for the line shown a week later in
+/// place of the nudge ("A week after skipping"). `{ok}`.
+///
+/// # Safety
+/// The pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_two_step_skipped(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_app_waiting(&account, |app| done(app.two_step_skipped()))
+}
+
+/// For the app's tests (the test-hooks feature, never a release): whether
+/// `words`, the sheet the screens showed, are the code sign-up sent
+/// (`proof`, its proof hash, and `wrap`, as the server got them), and open
+/// the signed-in account's user key. `{ok}`, true when all of that holds.
+///
+/// # Safety
+/// All pointers are null or NUL-terminated UTF-8 strings valid for the call.
+#[cfg(feature = "test-hooks")]
+#[no_mangle]
+pub unsafe extern "C" fn pb_test_signup_sheet(
+    account: *const c_char,
+    words: *const c_char,
+    proof: *const c_char,
+    wrap: *const c_char,
+) -> *mut c_char {
+    use crate::recovery_code::{open_wrap, proof_hash, read, secrets};
+    let account = text(account);
+    let words = Zeroizing::new(text(words));
+    let proof = text(proof);
+    let wrap = text(wrap);
+    with_app(&account, |app| {
+        let matches = read(&words)
+            .ok()
+            .and_then(|code| secrets(&Zeroizing::new(code)).ok())
+            .filter(|s| proof_hash(&s.proof) == proof)
+            .and_then(|s| open_wrap(&wrap, &s.wrap_key).ok())
+            .is_some_and(|key| app.vault().is_some_and(|v| v.user_key() == &key));
+        json!({"ok":matches})
+    })
+}
+
+/// The second step's setup after sign-up is over (set up, skipped, or
+/// left): the master password's hash it was kept with, and an authenticator
+/// app's verification token, are wiped. `{ok}`.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_two_step_setup_done(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_app_waiting(&account, |app| {
+        app.two_step_setup_done();
+        json!({"ok":true})
+    })
+}
+
+/// Sets up an authenticator app right after sign-up (R7; `POST
+/// /api/two-factor/get-authenticator`, with the master password's hash kept
+/// from the sign-up's sign-in): `{ok, key, uri}`, its key (32 base32
+/// characters) and its `otpauth://` link with the account's email, for the
+/// QR code (`pb_qr`). Refused once one is set up, or when the setup isn't
+/// open (`pb_two_step_setup_done`).
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_authenticator_start(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_app_waiting(&account, |app| recovery_result(app.authenticator_start()))
+}
+
+/// The authenticator app's first code, with the key `pb_authenticator_start`
+/// gave (`PUT /api/two-factor/authenticator`, with its verification token):
+/// once the server takes it, two-step login is on and the setup is over.
+/// `{ok}`, with `twoStepRecoveryCode` when the server made the two-step
+/// recovery code, to show once. A code it didn't take leaves the setup open
+/// for another.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_authenticator_finish(
+    account: *const c_char,
+    key: *const c_char,
+    code: *const c_char,
+) -> *mut c_char {
+    let account = text(account);
+    let key = Zeroizing::new(text(key));
+    let code = Zeroizing::new(text(code));
+    with_app_waiting(&account, |app| {
+        recovery_result(app.authenticator_finish(&key, &code))
+    })
+}
+
+/// A link's QR code, made on this device (qr.rs: byte mode, level M,
+/// versions 1 to 10), for the authenticator app's key: `{ok, size,
+/// modules}`, `modules` the rows from the top, each module 1 for dark and 0
+/// for light, with no quiet zone. Nothing is sent or kept.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_qr(input: *const c_char) -> *mut c_char {
+    let input = Zeroizing::new(text(input));
+    caught(|| {
+        recovery_result(
+            crate::qr::encode(&input)
+                .map(|modules| json!({"size":modules.len(),"modules":modules})),
+        )
+    })
+}
+
+/// Changes the account's master password (DESIGN.md in the meta repo,
+/// "Master password rules (D47.3)"; `POST /api/accounts/password`): the
+/// current one checked against the open vault first; the new one by the
+/// rules for the account's email and name, the organizations' policy in its
+/// sync, and the leaked passwords' check (taken when the service can't be
+/// reached, and asked again at the next unlock); then the same user key
+/// under the new master key, with the account's KDF settings. Once the
+/// server has it, the account locks, its refresh token and PIN go, and it
+/// signs in again with the new one: the same answer as `pb_sign_in`
+/// (two-step login may follow), and `changed`: whether the server has the
+/// new one, "yes", "no", or "unsure" (`Took`).
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_change_master_password(
+    account: *const c_char,
+    current: *const c_char,
+    new: *const c_char,
+) -> *mut c_char {
+    let account = text(account);
+    let current = Zeroizing::new(text(current));
+    let new = Zeroizing::new(text(new));
+    with_accounts_waiting(|a| {
+        if a.is_local(&account) {
+            return NotLocal::Account.refused();
+        }
+        match a.change_master_password(&account, &current, &new) {
+            Ok(step) => {
+                let mut answer = signed_in(a, Ok(step));
+                answer["changed"] = Took::Yes.name().into();
+                answer
+            }
+            Err(not) => {
+                let mut answer = failed(not.why);
+                answer["changed"] = not.took.name().into();
+                answer
+            }
+        }
+    })
+}
+
+// A new master password from a device that still unlocks (app/
+// unlocked_reset.rs; DESIGN.md in the meta repo, "A device that still
+// unlocks (D47.5)", its first part: every reset on the recovery code's
+// wait), from an account's open vault, after the unlock made for it (its
+// PIN, its biometrics' prompt that says "Set a new master password", or
+// Windows Hello's own). In memory only, until it's saved or left, or the
+// account locks. A refusal is `failed`'s, with `field` "emailCode" for the
+// code by email's, "password" for the new master password's (the rules,
+// the leaked passwords' check, and the organization's policy), and
+// "secondStep" for the second step's.
+
+/// A reset's refusal, with the field it's about.
+fn reset_failed(e: Error) -> Value {
+    let field = match &e {
+        Error::Recovery(words) if crate::app::EMAIL_CODE_REFUSALS.contains(&words.as_str()) => {
+            Some("emailCode")
+        }
+        Error::Recovery(words) if words.starts_with("Your organization requires") => {
+            Some("password")
+        }
+        Error::WrongCode | Error::TwoStep(_) => Some("secondStep"),
+        _ => None,
+    };
+    let mut answer = failed(e);
+    if let Some(field) = field {
+        answer["field"] = field.into();
+    }
+    answer
+}
+
+fn reset_result(result: crate::Result<Value>) -> Value {
+    match result {
+        Ok(value) => recovery_result(Ok(value)),
+        Err(e) => reset_failed(e),
+    }
+}
+
+fn reset_done(result: crate::Result<()>) -> Value {
+    reset_result(result.map(|()| json!({})))
+}
+
+/// What a reset's save answered: `stage` "waiting" with the request
+/// (`id`, `kind`, `startedAt`, `endsAt`, `unlockedWith`); "secondStep" with
+/// the offer again, as `pb_reset_challenge` answers it, when the server
+/// asks for the second step again; or "done", saved at once, with where
+/// signing in again with the new master password got to, as `pb_sign_in`
+/// answers (`ok` false with its `error` when that sign-in didn't finish).
+/// A save that failed says in `changed` whether the server may have it all
+/// the same: "no" or "unsure" (`Took`).
+fn reset_answer(accounts: &Accounts, result: crate::Result<crate::app::ResetSaved>) -> Value {
+    use crate::app::ResetSaved;
+    match result {
+        Ok(ResetSaved::Answer(said)) => recovery_result(Ok(said)),
+        Ok(ResetSaved::SignedInAgain(said, step)) => {
+            let mut answer = signed_in(accounts, step);
+            for (key, value) in said.as_object().into_iter().flatten() {
+                answer[key] = value.clone();
+            }
+            answer
+        }
+        Err(e) => {
+            let took = Took::of(&e);
+            let mut answer = reset_failed(e);
+            answer["changed"] = took.name().into();
+            answer
+        }
+    }
+}
+
+/// A provider as the bridge takes it: a negative number for none.
+fn provider_of(provider: i32) -> Option<u8> {
+    u8::try_from(provider).ok()
+}
+
+/// The PIN typed again while the account is unlocked, as the unlock made
+/// for a reset from this device: checked as unlocking checks it, wrong
+/// tries counted the same. `{ok}`, or the PIN's refusal with `pinOn`, as
+/// `pb_pin_unlock` answers. Nothing is sent.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_reset_confirm_pin(
+    account: *const c_char,
+    pin: *const c_char,
+) -> *mut c_char {
+    let account = text(account);
+    let pin = Zeroizing::new(text(pin));
+    with_app(&account, |app| match app.confirm_reset_with_pin(&pin) {
+        Ok(()) => json!({ "ok": true }),
+        Err(e) => {
+            let mut answer = failed(e);
+            answer["pinOn"] = json!(app.pin_status() == crate::app::PinStatus::On);
+            answer
+        }
+    })
+}
+
+/// The reset's challenge (`POST /api/keykeeper/password/without-current/
+/// challenge`): the first one within two minutes of the unlock made for it,
+/// any after it with the same reset. `send_code` sends another code by
+/// email; `provider` 1 sends the email method's code where it goes to
+/// another address (a negative number for none). `{ok, secondStep,
+/// providers, email, yubikeyNfc, securityKey, securityKeyWhyNot, emailTo,
+/// emailSent, emailExpiresAt, sendsEmail, waitHours, unlockedWith}`,
+/// `unlockedWith` being "pin", "windowsHello", or "biometric", and
+/// `providers` empty where the reset's own code by email stands for the
+/// second step. Never the challenge.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_reset_challenge(
+    account: *const c_char,
+    send_code: bool,
+    provider: i32,
+) -> *mut c_char {
+    let account = text(account);
+    with_app_waiting(&account, |app| {
+        reset_result(app.reset_challenge(send_code, provider_of(provider)))
+    })
+}
+
+/// The code from the reset's email, kept for the save. `{ok}`. Nothing is
+/// sent.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_reset_email_code(
+    account: *const c_char,
+    code: *const c_char,
+) -> *mut c_char {
+    let account = text(account);
+    let code = Zeroizing::new(text(code));
+    with_app(&account, |app| reset_done(app.reset_email_code(&code)))
+}
+
+/// The reset's new master password, checked (our rules for the account's
+/// email and name, the organizations' policy, the leaked passwords' check)
+/// and kept for the save with the user key under it. `{ok}`.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_reset_new_password(
+    account: *const c_char,
+    password: *const c_char,
+) -> *mut c_char {
+    let account = text(account);
+    let password = Zeroizing::new(text(password));
+    with_app_waiting(&account, |app| {
+        reset_done(app.reset_new_password(&password))
+    })
+}
+
+/// The reset's save (`POST /api/keykeeper/password/without-current`),
+/// signed over the latest challenge, with the email's code and the new
+/// master password kept, and a typed second step: `provider` 0, 1, or 3
+/// with its `token`, or a negative number where the challenge asked none.
+/// As `reset_answer` says.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_reset_save(
+    account: *const c_char,
+    provider: i32,
+    token: *const c_char,
+) -> *mut c_char {
+    let account = text(account);
+    let token = Zeroizing::new(text(token));
+    with_accounts_waiting(|a| {
+        if a.is_local(&account) {
+            return NotLocal::Account.refused();
+        }
+        let result = a.reset_save(&account, |app| {
+            app.reset_save(provider_of(provider), &token)
+        });
+        reset_answer(a, result)
+    })
+}
+
+/// Prepares the reset's security key check: a fresh challenge, whose
+/// WebAuthn request is the reset's own, for `pb_reset_key_answer`. `{ok}`.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_reset_key_request(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_app_waiting(&account, |app| reset_done(app.reset_key_request()))
+}
+
+/// Asks the security key for the check `pb_reset_key_request` prepared,
+/// without the accounts while the key waits for the person (with the PIN
+/// the person typed after the key asked for one: `pin` empty for none, and
+/// on its last try only with `last_try`), then saves with its answer as
+/// provider 7, at once. As `reset_answer` says, or `securityKeyPin`
+/// (`failed`) when the key asks for its PIN. A check prepared since in its
+/// place is `canceled`.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_reset_key_answer(
+    account: *const c_char,
+    pin: *const c_char,
+    last_try: bool,
+) -> *mut c_char {
+    let account = text(account);
+    let pin = Zeroizing::new(text(pin));
+    out(waiting(|| {
+        let mut request = None;
+        let asked = accounts_value(|a| {
+            on_account(a, &account, NotLocal::Account, |app| {
+                match app.reset_key_pending() {
+                    Ok(r) => {
+                        request = Some(r);
+                        json!({"ok":true})
+                    }
+                    Err(e) => reset_failed(e),
+                }
+            })
+        });
+        let Some(request) = request else { return asked };
+        let pin = if pin.is_empty() {
+            None
+        } else {
+            match crate::security_key::Pin::new(&pin, last_try) {
+                Ok(p) => Some(p),
+                Err(e) => return reset_failed(e),
+            }
+        };
+        let answer = match crate::security_key::ask(&request, pin.as_ref()) {
+            Ok(answer) => answer,
+            Err(e) => return reset_failed(e),
+        };
+        accounts_value(|a| {
+            let result = a.reset_save(&account, |app| app.reset_key_answer(&request, &answer));
+            reset_answer(a, result)
+        })
+    }))
+}
+
+/// Duo's Universal Prompt address for the reset, from a fresh challenge,
+/// for the browser: `{ok, url}`.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_reset_duo_address(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_app_waiting(&account, |app| {
+        reset_result(app.reset_duo_address().map(|url| json!({ "url": url })))
+    })
+}
+
+/// The reset's save with Duo's answer, the link the browser hands back
+/// (`passbundle://duo-callback?...`), checked against the reset's Duo
+/// state. As `reset_answer` says.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_reset_duo_finish(
+    account: *const c_char,
+    link: *const c_char,
+) -> *mut c_char {
+    let account = text(account);
+    let link = Zeroizing::new(text(link));
+    with_accounts_waiting(|a| {
+        if a.is_local(&account) {
+            return NotLocal::Account.refused();
+        }
+        let result = a.reset_save(&account, |app| app.reset_duo_finish(&link));
+        reset_answer(a, result)
+    })
+}
+
+/// The screens left the reset: what it kept in memory (the challenge, the
+/// email's code, the new master password) goes. `{ok}`.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_reset_leave(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_app(&account, |app| {
+        app.reset_leave();
+        json!({ "ok": true })
+    })
+}
+
+/// Whether the lock screen asks for the master password this time where a
+/// PIN, biometrics, or Windows Hello is on ("Do you still remember it",
+/// remember_check.rs: 3 days after the account's first unlock here or a
+/// new master password, a month after that, then every three months):
+/// `{ok, due}`, read from the account's folder, locked or not. Nothing is
+/// sent.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_remember_check(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_app(&account, |app| recovery_result(app.remember_check()))
+}
+
+/// `pb_remember_check`, or `{ok: false, busy: true}` instead of waiting while
+/// the app is busy with a slower call: for the lock screen as it opens,
+/// which then asks for the master password until `pb_remember_check` says.
+///
+/// # Safety
+/// `account` is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_remember_check_now(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_accounts_now(|accounts| {
+        on_account(accounts, &account, NotLocal::Account, |app| {
+            recovery_result(app.remember_check())
+        })
+    })
+    .unwrap_or_else(|| out(json!({ "ok": false, "busy": true })))
+}
+
+/// "Not now" to the check: it asks again in a day. `{ok}`.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_remember_check_not_now(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_app(&account, |app| done(app.remember_check_not_now()))
+}
+
+/// "Not now" on the line a week after skipping the second step at sign-up
+/// (`twoStepSkipped` in `pb_sync`'s answer): the skip is let go on this
+/// device, and the usual nudge goes on. `{ok}`. Nothing is sent.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_two_step_skipped_not_now(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_app(&account, |app| {
+        app.two_step_skipped_not_now();
+        json!({ "ok": true })
+    })
+}
+
+// Getting back into an account from this device (getting_back.rs; DESIGN.md
+// in the meta repo, "The recovery code (D47.1)", "Using it", and "A lost
+// second step (D47.4)"): by server and email, never an account's id, since
+// the account may not be on this device. Each step's answer is a stage for
+// the screens, `{ok, stage, ...}`: "secondStep" (as `pb_sign_in`'s
+// `twoFactor`: `providers`, only 0 and 7, `email` null, `yubikeyNfc` false,
+// `securityKey`, `securityKeyWhyNot`, and `lostSecondStep`, whether "I lost
+// my second step too" may be offered), "email" (`id`, `kind`, `emailTo`,
+// masked, `expiresAt`, and `keptHere`), "waiting" (`id`, `kind`,
+// `startedAt`, `endsAt`, `endsTwoStep`, and `keptHere`: false when this
+// device keeps the request in memory only, so closing PassBundle ends it
+// here), or "opened" (after the wait, the vault opened for the finishing
+// screens). Never the request's token, the proof, or a session. A refusal is
+// `failed`'s, with the server's sentence or the core's.
+
+/// A step that can end in a sign-in: its stage, or where the sign-in got
+/// to, as `pb_sign_in` answers.
+fn came(accounts: &Accounts, result: crate::Result<crate::accounts::Came>) -> Value {
+    match result {
+        Ok(crate::accounts::Came::Stage(stage)) if stage["ok"] == false => stage,
+        Ok(crate::accounts::Came::Stage(stage)) => recovery_result(Ok(stage)),
+        Ok(crate::accounts::Came::Step(step)) => signed_in(accounts, Ok(step)),
+        Err(e) => failed(e),
+    }
+}
+
+/// "Forgot your master password?", "Use my recovery code" (DESIGN.md in
+/// the meta repo, "Using it", step 2): the words read as the sheet has them
+/// (each refusal's own sentence, and nothing sent until they check out),
+/// then the first step of the recovery code's grant for the account at
+/// `server` with `email`, with this device's identifier, type, and name, as
+/// a sign-in sends them; `lost_second_step` adds "I lost my second step too"
+/// (offered only where a second step stage said `lostSecondStep`, and
+/// `pb_server_recovery_config` says the server sends email). The proof stays
+/// in memory until the wait starts or `pb_recovery_leave`; the words are
+/// never kept. A request in memory from before is replaced. Answers the
+/// stage it got to (above): the second step, the email code, or, on a server
+/// that sends no email, the wait. From the email stage on, the request is
+/// kept on this device by server and email (`pb_recovery_kept`).
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_recovery_start(
+    server: *const c_char,
+    email: *const c_char,
+    words: *const c_char,
+    lost_second_step: bool,
+) -> *mut c_char {
+    let (server, email) = (text(server), text(email));
+    let words = Zeroizing::new(text(words));
+    with_accounts_waiting(|a| {
+        recovery_result(a.recovery_start(&server, &email, &words, lost_second_step))
+    })
+}
+
+/// The second step that counts, at the recovery code's second step stage
+/// (step 3): the first step's fields again with `provider` and `token`, an
+/// authenticator app's code (0); a security key's answer (7) comes through
+/// `pb_recovery_key_answer`. Any other provider is refused before anything
+/// is sent, and a remembered device's token or a two-step recovery code is
+/// never sent here. Answers the next stage; a code the server didn't take is
+/// `failed` in the sign-in's words, and the stage stays for another try
+/// (the server ends the request after 5 wrong ones).
+///
+/// # Safety
+/// `token` is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_recovery_second_step(
+    provider: u8,
+    token: *const c_char,
+) -> *mut c_char {
+    let token = Zeroizing::new(text(token));
+    with_accounts_waiting(|a| recovery_result(a.recovery_second_step(provider, &token)))
+}
+
+/// Prepares the security key's check for the recovery code's second step
+/// stage, from the stage's `TwoFactorProviders2["7"]`, with a fresh
+/// challenge (the first step sent again) when the last was tried or is a
+/// few minutes old. `{ok}` once it's ready for `pb_recovery_key_answer`; or,
+/// when that fresh first step went past the second step, its stage.
+#[no_mangle]
+pub extern "C" fn pb_recovery_key_request() -> *mut c_char {
+    with_accounts_waiting(|a| match a.recovery_key_request() {
+        Ok(None) => json!({ "ok": true }),
+        Ok(Some(stage)) => recovery_result(Ok(stage)),
+        Err(e) => failed(e),
+    })
+}
+
+/// Asks the security key for the check `pb_recovery_key_request` prepared
+/// (with the PIN the person typed, when the key asked for one: `pin` empty
+/// for none, and on its last try only with `last_try`), without the
+/// accounts while the key waits for the person, then sends its answer as
+/// the second step (7). Answers the next stage, or `securityKeyPin` when the
+/// key asks for its PIN (`failed`). The PIN is in memory for this call only.
+///
+/// # Safety
+/// `pin` is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_recovery_key_answer(pin: *const c_char, last_try: bool) -> *mut c_char {
+    let pin = Zeroizing::new(text(pin));
+    out(waiting(|| {
+        let mut request = None;
+        let asked = accounts_value(|a| match a.recovery_key_pending() {
+            Ok(r) => {
+                request = Some(r);
+                json!({ "ok": true })
+            }
+            Err(e) => failed(e),
+        });
+        let Some(request) = request else { return asked };
+        let pin = if pin.is_empty() {
+            None
+        } else {
+            match crate::security_key::Pin::new(&pin, last_try) {
+                Ok(p) => Some(p),
+                Err(e) => return failed(e),
+            }
+        };
+        let answer = match catch_unwind(AssertUnwindSafe(|| {
+            crate::security_key::ask(&request, pin.as_ref())
+        })) {
+            Ok(Ok(answer)) => answer,
+            Ok(Err(e)) => return failed(e),
+            Err(_) => return json!({ "ok": false, "error": STOPPED }),
+        };
+        accounts_value(|a| recovery_result(a.recovery_key_answer(&request, &answer)))
+    }))
+}
+
+/// "I lost my second step too" (L-k), at the recovery code's second step
+/// stage: the first step again with `keykeeperLostSecondStep=start`. The
+/// request then waits at least 7 days and ends with two-step login off. The
+/// server says why where it isn't for this account (a server that sends no
+/// email, a two-step rule), and the stage stays. Answers the next stage.
+#[no_mangle]
+pub extern "C" fn pb_recovery_lost_second_step() -> *mut c_char {
+    with_accounts_waiting(|a| recovery_result(a.recovery_lost_second_step()))
+}
+
+/// The email's code at a request's email stage (step 4): the 8 digits
+/// (checked first), or "" for another code (at most 3 in all). On the
+/// recovery code's grant, with the request's id and token; on a lost second
+/// step's, with the password sign-in waiting for its second step, which the
+/// wait then gives up (the master password is typed again at its end,
+/// `pb_lost_second_step_finish`). Answers the next stage (the email stage
+/// again, or the wait, kept by server and email); the server's refusals
+/// ("That code didn't work. Check the email and try again." and the like,
+/// 429s included) are its sentences, and leave the stage for another try.
+///
+/// # Safety
+/// `code` is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_recovery_email_code(code: *const c_char) -> *mut c_char {
+    let code = Zeroizing::new(text(code));
+    with_accounts_waiting(|a| {
+        let result = a.recovery_email_code(&code);
+        came(a, result)
+    })
+}
+
+/// The request this device keeps for the account at `server` with
+/// `email`, for the sign-in screen ("You're getting back into this account.
+/// Your vault opens on December 18 at 10:41.") and the waiting page:
+/// `{ok, kept}`, with `kept` null when there's none, or `{id, kind ("code" or
+/// "second-step"), startedAt, endsAt, endsTwoStep, released, keptHere}`
+/// (`released`: what its release gave is kept here, so the words alone go
+/// on). Read from what's kept alone, without asking the server or opening
+/// what's sealed; what's past its end is swept first.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_recovery_kept(
+    server: *const c_char,
+    email: *const c_char,
+) -> *mut c_char {
+    let (server, email) = (text(server), text(email));
+    with_accounts(|a| json!({ "ok": true, "kept": a.recovery_kept(&server, &email) }))
+}
+
+/// Every request this device keeps, for the app's first screen to offer
+/// going back to one: `{ok, kept: [{server, email, kind, endsAt, released,
+/// keptHere}]}`. Read and swept as `pb_recovery_kept` is.
+#[no_mangle]
+pub extern "C" fn pb_recovery_kept_all() -> *mut c_char {
+    with_accounts(|a| json!({ "ok": true, "kept": a.recovery_kept_all() }))
+}
+
+/// How the request kept for the account at `server` with `email` stands,
+/// as its server says (`POST /api/keykeeper/recovery/requests/<id>/status`,
+/// with this device's token), for the waiting page: `{ok, id, kind, stage,
+/// startedAt, endsAt, message, serverDate, forgotten}`. A canceled or ended
+/// one has the server's `message` ("This was canceled from one of your
+/// devices or your email.") and is forgotten here (`forgotten`); `serverDate`
+/// lets the screens correct this device's clock. One the server no longer
+/// has is `failed` with its sentence, and forgotten too.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_recovery_status(
+    server: *const c_char,
+    email: *const c_char,
+) -> *mut c_char {
+    let (server, email) = (text(server), text(email));
+    with_accounts_waiting(|a| recovery_result(a.recovery_status(&server, &email)))
+}
+
+/// Start again: forgets the request this device keeps for the account at
+/// `server` with `email`, what its release gave, and its steps in memory.
+/// Nothing is sent: on the server it waits until it ends, or is canceled.
+/// `{ok}`.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_recovery_forget(
+    server: *const c_char,
+    email: *const c_char,
+) -> *mut c_char {
+    let (server, email) = (text(server), text(email));
+    with_accounts(|a| {
+        a.recovery_forget(&server, &email);
+        json!({ "ok": true })
+    })
+}
+
+/// Coming back after the wait (DESIGN.md in the meta repo, "Using it",
+/// steps 6 and 7): the words typed again (read as at the start), and the
+/// grant with the request kept for `server` and `email` and the proof.
+/// Before its end, the "waiting" stage again. Released, the user key from
+/// the words opens the wrap and the account's private keys (their MACs
+/// first), or "Your recovery code didn't open your vault." and nothing is
+/// kept; then the finishing screens' state goes in memory (the user key,
+/// the proof, the recovery session and its challenge, the account's id, KDF
+/// settings, and master password policy), and what the release gave is kept
+/// with the request until 7 days after it ("Settled in the web build").
+/// Released before (a fresh session, after PassBundle was closed, say), the
+/// wrap kept here opens with the words; with none kept here it says so, and
+/// the request is forgotten. Answers `{ok, stage: "opened"}` or the wait.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_recovery_release(
+    server: *const c_char,
+    email: *const c_char,
+    words: *const c_char,
+) -> *mut c_char {
+    let (server, email) = (text(server), text(email));
+    let words = Zeroizing::new(text(words));
+    with_accounts_waiting(|a| recovery_result(a.recovery_release(&server, &email, &words)))
+}
+
+/// The new master password, at the end of a recovery (DESIGN.md in the
+/// meta repo, "Master password rules (D47.3)", step 8): the rules for the
+/// account's email (password_rules.rs; a refusal has `field: "password"`),
+/// then its organizations' master password policy as the release or the
+/// latest session carried it, then the leaked passwords' check (taken when
+/// the service can't be reached, and asked again at the next unlock with
+/// it). Then the new master key with the account's own KDF settings, whose
+/// login hash and user key wrap wait in memory for `pb_recovery_finish`;
+/// the password itself is never kept. `{ok}`, or the first problem.
+///
+/// # Safety
+/// `password` is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_recovery_new_password(password: *const c_char) -> *mut c_char {
+    let password = Zeroizing::new(text(password));
+    with_accounts_waiting(|a| done(a.recovery_new_password(&password)))
+}
+
+/// The new recovery code, at the end of a recovery (step 8): made for the
+/// vault's user key the words opened, and checked on the device before it's
+/// shown (recovery_code.rs). `{ok, words}`, the 12 words in order, for the
+/// sheet, shown and two of its words typed back before `pb_recovery_finish`.
+/// A second call replaces it; only the last one made is sent. (Settings'
+/// own new code, for an account signed in, is `pb_recovery_new_code`.)
+#[no_mangle]
+pub extern "C" fn pb_recovery_new_sheet() -> *mut c_char {
+    with_accounts(|a| sheet_words(a.recovery_new_sheet()))
+}
+
+/// The finish (DESIGN.md in the meta repo, "Finishing"; `POST
+/// /api/keykeeper/recovery/finish`): the new master password's hash and the
+/// user key under the new master key, the KDF settings, and the new code's
+/// proof hash and wrap, signed (purpose `finish`) over the latest recovery
+/// session's challenge by the user key's signing key. A session whose 15
+/// minutes ran out gets one fresh session, signed again. Saved, this device
+/// signs in as a password sign-in does (the account here already, or a new
+/// one: the same answer as `pb_sign_in`), and everything of the recovery
+/// goes: memory, the kept request, and what its release gave. Saved but not
+/// signed in, `{ok: false, saved: true, error}` with the server's sentence,
+/// and `sso` (the organization's SSO identifier) or `twoStepRequiredBy` (and
+/// `webVault`, where to set two-step login up). Refused, `{ok: false, error,
+/// notSaved: true}` ("The recovery code you just wrote down wasn't saved.
+/// Your old one still works: keep it."); with no answer, `unknown: true`
+/// ("PassBundle couldn't tell whether your new recovery code was saved. Keep
+/// both sheets until you can sign in."); either with `ended` when the
+/// request is over (canceled, ended), and then forgotten here.
+#[no_mangle]
+pub extern "C" fn pb_recovery_finish() -> *mut c_char {
+    with_accounts_waiting(|a| {
+        let result = a.recovery_finish();
+        came(a, result)
+    })
+}
+
+/// Leaves getting back in: drops everything of it in memory (the proof,
+/// the second step's offer, the opened user key, the recovery session, the
+/// new password's values, the new code), as locking and signing out do (the
+/// web build's review, RW-R5). What's kept stays, for coming back. `{ok}`.
+#[no_mangle]
+pub extern "C" fn pb_recovery_leave() -> *mut c_char {
+    with_accounts(|a| {
+        a.recovery_leave();
+        json!({ "ok": true })
+    })
+}
+
+/// "I lost my second step" (DESIGN.md in the meta repo, "A lost second
+/// step (D47.4)"), from the two-step screen of the password sign-in waiting
+/// for its second step, where the server sends email: the password grant
+/// again with `keykeeperLostSecondStep=start` and none of two-step login's
+/// fields. Answers the "email" stage (`kind: "second-step"`, then
+/// `pb_recovery_email_code`, and the wait, `endsTwoStep: true`), kept by the
+/// account's server and email; for an account without two-step login, the
+/// sign-in, as `pb_sign_in` answers. A refusal (Strict, a server that sends
+/// no email, a two-step rule) is the server's sentence, and the sign-in
+/// keeps waiting for another way.
+#[no_mangle]
+pub extern "C" fn pb_lost_second_step_start() -> *mut c_char {
+    with_accounts_waiting(|a| {
+        let result = a.lost_second_step_start();
+        came(a, result)
+    })
+}
+
+/// After a lost second step's wait: signs in to the account at `server`
+/// with `email` and its master password, typed again, with the request kept
+/// for them, from the device it was made on. Before its end, the "waiting"
+/// stage again; after it, a sign-in, as `pb_sign_in` answers (two-step login
+/// is off, and this device's token is kept), and the request is forgotten.
+/// A wrong password can be tried again; a canceled or ended request is the
+/// server's sentence, and forgotten here.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_lost_second_step_finish(
+    server: *const c_char,
+    email: *const c_char,
+    password: *const c_char,
+) -> *mut c_char {
+    let (server, email) = (text(server), text(email));
+    let password = Zeroizing::new(text(password));
+    with_accounts_waiting(|a| {
+        let result = a.lost_second_step_finish(&server, &email, &password);
+        came(a, result)
     })
 }
 
@@ -1637,7 +3796,7 @@ pub unsafe extern "C" fn pb_sign_up(
 /// (D47.3)"), for the account with this email and name (either may be
 /// empty): `{ok}`, or `{ok: false, error, why}` with the first problem's
 /// words and its name. Every rule but the leaked passwords' one, which
-/// making the account asks (`pb_sign_up`). Nothing is kept or sent.
+/// making the account asks (`pb_sign_up_prepare`). Nothing is kept or sent.
 ///
 /// # Safety
 /// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
@@ -2128,26 +4287,102 @@ pub unsafe extern "C" fn pb_unlock(account: *const c_char, password: *const c_ch
     })
 }
 
-/// Brings an account up to date from its server: `{ok, twoStepNudge}`, with
-/// which nudge about two-step login its vault shows ("setUp", "stronger",
-/// or null; two_step_nudge.rs), asked once the sync is in. Offline, how old
-/// the copy kept here is (`keptSecondsAgo`).
+/// Brings an account up to date from its server: `{ok, twoStepNudge,
+/// twoStepSkipped, twoStepCheckup}`, with which nudge about two-step login
+/// its vault shows ("setUp", "stronger", or null; two_step_nudge.rs), asked
+/// once the sync is in, or in its place, for the second week after skipping
+/// the second step at sign-up here, the skip's line in its server's form
+/// ("withEmail", "checkOff", "noEmail", or null); and the second step's
+/// check-up while it's due, as `pb_two_step_checkup` answers it, or null;
+/// and the organizations that can't let the person in until they turn on
+/// two-step login, by name (`twoStepNeeded`).
+/// Offline, how old the copy kept here is (`keptSecondsAgo`). Signed out,
+/// whether what organizations shared left this device with the session
+/// (`sharedGone`).
 ///
 /// # Safety
 /// `account` is null or a NUL-terminated UTF-8 string, valid for the call.
 #[no_mangle]
 pub unsafe extern "C" fn pb_sync(account: *const c_char) -> *mut c_char {
     let account = text(account);
-    with_app_waiting(&account, |app| match app.sync() {
-        Ok(()) => json!({ "ok": true, "twoStepNudge": app.two_step_nudge() }),
+    with_app_waiting(&account, |app| {
+        let synced = app.sync();
+        synced_answer(app, synced)
+    })
+}
+
+/// `pb_sync`, for the sync the vault starts as it opens after an unlock,
+/// which nobody asked for: its refresh of the session is given up sooner
+/// (`App::sync_opening`). Answers as `pb_sync`.
+///
+/// # Safety
+/// `account` is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_sync_opening(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_app_waiting(&account, |app| {
+        let synced = app.sync_opening();
+        synced_answer(app, synced)
+    })
+}
+
+/// What `pb_sync` answers once the sync is done or isn't: the lines after
+/// it are asked as the sync's extras were (`App::with_extras`).
+fn synced_answer(app: &mut App, synced: crate::Result<()>) -> Value {
+    match synced {
+        Ok(()) => {
+            let mut answer = app.with_extras(|app| {
+                let mut answer = app.two_step_lines();
+                answer["twoStepNeeded"] = app.two_step_needed().into();
+                answer
+            });
+            answer["ok"] = true.into();
+            answer
+        }
         // Offline: how old the copy kept here is, for the screens to say.
         Err(e) if e.offline() => {
             let mut answer = failed(e);
             answer["keptSecondsAgo"] = json!(app.kept_age().map(|age| age.as_secs()));
             answer
         }
-        Err(e) => failed(e),
+        Err(e) => {
+            let mut answer = failed(e);
+            answer["sharedGone"] = app.shared_gone().into();
+            answer
+        }
+    }
+}
+
+/// What the person can no longer reach in their organizations, once a sync
+/// found it (app/access.rs), until `pb_access_lost_said`: `{ok, lines,
+/// twoStep, withoutSession}`, a line for each organization, and one about two-step login
+/// where having none may be why (or null). And whether the open vault has no
+/// session now (`withoutSession`), which any call may have found out.
+///
+/// # Safety
+/// `account` is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_access_lost(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_app(&account, |app| {
+        let (lines, two_step) = app.access_lost();
+        json!({
+            "ok": true,
+            "lines": lines,
+            "twoStep": two_step,
+            "withoutSession": app.without_session(),
+        })
     })
+}
+
+/// The person closed those lines: `{ok}`.
+///
+/// # Safety
+/// `account` is null or a NUL-terminated UTF-8 string, valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn pb_access_lost_said(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    with_app(&account, |app| done(app.access_lost_said()))
 }
 
 /// Account recovery at unlock (app/recovery.rs; DESIGN.md in the meta repo,
@@ -2317,20 +4552,36 @@ pub unsafe extern "C" fn pb_password_strength(
 #[no_mangle]
 pub unsafe extern "C" fn pb_sync_settings(account: *const c_char) -> *mut c_char {
     let account = text(account);
-    with_app_waiting(&account, |app| done(app.sync_settings()))
+    with_app_waiting(&account, |app| {
+        app.new_extras();
+        done(app.with_extras(App::sync_settings))
+    })
 }
 
 /// Locks one account, or a local vault; the others stay as they are.
-/// Answers its state (`pb_state`).
+/// Answers its state (`pb_state`). While the app is busy with a slower call,
+/// it's locked as soon as that call is done, before anything can read it
+/// (`notices`), and the answer is `{state: "locked", pending: true}`: the
+/// screens show it locked from then on.
 ///
 /// # Safety
 /// `account` is null or a NUL-terminated UTF-8 string, valid for the call.
 #[no_mangle]
 pub unsafe extern "C" fn pb_lock(account: *const c_char) -> *mut c_char {
     let account = text(account);
-    with_accounts(|accounts| {
+    with_accounts_now(|accounts| {
         accounts.lock(&account);
+        // A call asked for before it that's still on its way (an unlock
+        // waiting its turn) locks it again as it ends (`relock`).
+        locked_at(account.clone(), Instant::now(), false);
         state_json(accounts, &account)
+    })
+    .unwrap_or_else(|| {
+        // Busy: locked as soon as the slower call is done, before anything
+        // reads the account (`notices`). The screens show it locked now.
+        unwatch(&account);
+        ask(Asked::Lock(account));
+        out(json!({ "state": "locked", "pending": true }))
     })
 }
 
@@ -2494,6 +4745,45 @@ pub unsafe extern "C" fn pb_confirm_approval_with_key(
 ) -> *mut c_char {
     let (account, key) = (text(account), password_bytes(key, len));
     words(|| confirm_approval_with_key_for_biometric(&account, &key))
+}
+
+/// `pb_unlock_with_key`, after the reset's own prompt ("Set a new master
+/// password") on the lock screen: the unlock made for a new master password
+/// from this device (`pb_reset_challenge`). An account's only: "" if it
+/// opened, else the words to show. Free the answer with `pb_free`.
+///
+/// # Safety
+/// `account` is a NUL-terminated UTF-8 string, and `key` is null or points
+/// to `len` readable bytes, for the call.
+#[cfg(any(target_os = "ios", target_os = "macos"))]
+#[no_mangle]
+pub unsafe extern "C" fn pb_reset_unlock_with_key(
+    account: *const c_char,
+    key: *const u8,
+    len: usize,
+) -> *mut c_char {
+    let (account, key) = (text(account), password_bytes(key, len));
+    words(|| unlock_for_reset_with_key_for_biometric(&account, &key))
+}
+
+/// The key Swift opened after the reset's own prompt while the account is
+/// unlocked ("Set a new master password"): the unlock made for a new master
+/// password from this device, if it's the open vault's; it confirms no
+/// sign-in's approval. "" if so, else the words to show. Free the answer
+/// with `pb_free`.
+///
+/// # Safety
+/// `account` is a NUL-terminated UTF-8 string, and `key` is null or points
+/// to `len` readable bytes, for the call.
+#[cfg(any(target_os = "ios", target_os = "macos"))]
+#[no_mangle]
+pub unsafe extern "C" fn pb_reset_confirm_with_key(
+    account: *const c_char,
+    key: *const u8,
+    len: usize,
+) -> *mut c_char {
+    let (account, key) = (text(account), password_bytes(key, len));
+    words(|| confirm_reset_with_key_for_biometric(&account, &key))
 }
 
 /// What Swift does when the core turns an account's biometric unlock off
@@ -2977,6 +5267,29 @@ pub(crate) fn unlock_with_key_for_biometric(account: &str, key: &[u8]) -> Result
     for_biometric(account, key, true, App::unlock_with_key)
 }
 
+/// `unlock_with_key_for_biometric`, after the reset's own prompt: the unlock
+/// made for a new master password from this device (android.rs, or
+/// `pb_reset_unlock_with_key`). An account's only.
+#[cfg(any(phone, target_os = "macos"))]
+pub(crate) fn unlock_for_reset_with_key_for_biometric(
+    account: &str,
+    key: &[u8],
+) -> Result<(), String> {
+    for_biometric(account, key, false, App::unlock_for_reset_with_key)
+}
+
+/// The key the reset's own prompt opened while the account is unlocked,
+/// compared with the open vault's: the unlock made for a new master
+/// password from this device (android.rs, or `pb_reset_confirm_with_key`).
+/// An account's only; it confirms no sign-in's approval.
+#[cfg(any(phone, target_os = "macos"))]
+pub(crate) fn confirm_reset_with_key_for_biometric(
+    account: &str,
+    key: &[u8],
+) -> Result<(), String> {
+    for_biometric(account, key, false, App::confirm_reset_with_key)
+}
+
 /// When to lock by itself: `lockAfterMinutes` (null: only when the app
 /// closes) and `lockOnSleep` (when the screen locks or the computer sleeps).
 ///
@@ -3026,7 +5339,9 @@ pub unsafe extern "C" fn pb_set_preferences(
 }
 
 /// The person used the app just now, in this account: its wait starts
-/// again (the others keep theirs). Skipped while a slow call has the app.
+/// again (the others keep theirs). While the app is busy with a slower call,
+/// it counts all the same: for `pb_tick` at once, and for the account as
+/// soon as that call is done.
 ///
 /// # Safety
 /// `account` is null or a NUL-terminated UTF-8 string, valid for the call.
@@ -3037,7 +5352,21 @@ pub unsafe extern "C" fn pb_used(account: *const c_char) -> *mut c_char {
         accounts.used(&account);
         json!({ "ok": true })
     })
-    .unwrap_or_else(|| out(json!({ "ok": true })))
+    .unwrap_or_else(|| {
+        // Busy: counted now for the time `pb_tick` watches, and told the
+        // account as soon as it can be.
+        let (at, wall) = (Instant::now(), SystemTime::now());
+        if let Some((_, watch)) = WATCHES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .iter_mut()
+            .find(|(id, _)| *id == account)
+        {
+            watch.used(at, wall);
+        }
+        ask(Asked::Used { id: account, wall });
+        out(json!({ "ok": true }))
+    })
 }
 
 /// Whether any account, or local vault, is unlocked now: the app keeps
@@ -3053,12 +5382,19 @@ fn any_unlocked(accounts: &Accounts) -> bool {
 /// just now, `reason` why the first did ("idle", "screenLocked", "slept"),
 /// and `unlocked` whether any still is; with the accounts as they are now
 /// (`active`, `accounts`, as `pb_accounts`), so the screens see one that
-/// locked or unlocked some other way (autofill, say). While a slow call has
-/// the app, `busy` is true, and the next tick decides.
+/// locked or unlocked some other way (autofill, say). While the app is busy
+/// with a slower call, `busy` is true, and each account whose time is up by
+/// what the accounts last said (and any use since), or that locks because
+/// the app left the screen or the computer slept meanwhile, is in
+/// `lockedNow`: it locks, or signs out where its policy says so, as soon as
+/// that call is done, before anything can read it, and the screens show it
+/// locked now. `open` has the others that were unlocked as that call began:
+/// one the screens show unlocked that isn't among them locked some other way
+/// before it, and they show it locked too.
 #[no_mangle]
 pub extern "C" fn pb_tick() -> *mut c_char {
     // Asked outside the app's lock: on Linux it's a D-Bus call.
-    let readings = autolock::readings();
+    let readings = tick_readings();
     with_accounts_now(|accounts| {
         let locked = accounts.tick(&readings);
         let mut answer = accounts_json(accounts);
@@ -3068,7 +5404,45 @@ pub extern "C" fn pb_tick() -> *mut c_char {
         answer["unlocked"] = json!(any_unlocked(accounts));
         answer
     })
-    .unwrap_or_else(|| out(json!({ "busy": true, "locked": false, "unlocked": true })))
+    .unwrap_or_else(|| {
+        // Busy: each account whose time is up, as the accounts last had it
+        // and with any use since, locks as soon as the slower call is done
+        // (`notices`); the screens show it locked now (`lockedNow`).
+        let (now, wall) = (Instant::now(), SystemTime::now());
+        // The app left the screen, or the computer slept, meanwhile: those
+        // that lock for it do so as that call ends, too.
+        let left = LEFT_NOTICE.load(Ordering::SeqCst);
+        let slept = SLEEP_NOTICE.load(Ordering::SeqCst);
+        let (mut due, mut open) = (Vec::new(), Vec::new());
+        WATCHES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .retain_mut(|(id, watch)| {
+                let why = (slept && watch.locks_on_sleep())
+                    .then_some(Reason::Slept)
+                    .or_else(|| watch.due(&readings, now, wall))
+                    .or((left && watch.locks_on_leaving()).then_some(Reason::Idle));
+                match why {
+                    Some(why) => {
+                        ask(Asked::TimeUp(id.clone(), why));
+                        due.push(id.clone());
+                        // Locked by its time, the computer may still sleep
+                        // before the call is done, which ends more.
+                        watch.close();
+                    }
+                    None if !watch.is_closed() => open.push(id.clone()),
+                    None => {}
+                }
+                !why.is_some_and(Reason::away)
+            });
+        out(json!({
+            "busy": true,
+            "locked": !due.is_empty(),
+            "lockedNow": due,
+            "open": open,
+            "unlocked": true,
+        }))
+    })
 }
 
 /// The app left the screen (a phone's app switcher or home): each account
@@ -5329,15 +7703,28 @@ pub unsafe extern "C" fn pb_sign_in_requests(account: *const c_char) -> *mut c_c
     out(std::thread::scope(|scope| {
         scope
             .spawn(|| {
-                let mut call = None;
-                let asked = app_value(&account, |app| match app.sign_in_requests_call() {
-                    Ok(c) => {
-                        call = Some(c);
+                let mut prep = None;
+                let asked = app_value(&account, |app| match app.sign_in_requests_prep() {
+                    Ok(p) => {
+                        prep = Some(p);
                         json!({ "ok": true })
                     }
                     Err(e) => failed(e),
                 });
-                let Some(call) = call else { return asked };
+                let Some(prep) = prep else { return asked };
+                // The session refreshed, if it needs it, with the app let go.
+                let call = match prep.call() {
+                    Ok((call, refreshed)) => {
+                        if let Some(refreshed) = &refreshed {
+                            let _ = app_value(&account, |app| {
+                                app.sign_in_requests_refreshed(&prep, refreshed);
+                                Value::Null
+                            });
+                        }
+                        call
+                    }
+                    Err(e) => return not_refreshed(&account, e),
+                };
                 let fetched = call.fetch();
                 let checks = call.fetch_new_devices();
                 send_activity_when_due(&account);
@@ -5366,17 +7753,40 @@ pub unsafe extern "C" fn pb_sign_in_requests(account: *const c_char) -> *mut c_c
     }))
 }
 
+/// Why a session refreshed with the app let go wasn't. Where the server said
+/// the session is over, what that takes with it (`App::settle_session`) is
+/// done before this answers, as for a call that has the app: a phone may
+/// stop PassBundle right after a push's calls.
+fn not_refreshed(account: &str, why: Error) -> Value {
+    if why.signed_out() {
+        let _ = app_value(account, |_| Value::Null);
+    }
+    failed(why)
+}
+
 /// Sends what waits for an account's organizations' event logs, if a
 /// minute has gone by since the last try (app/activity.rs), without holding
 /// the app while its server is asked. What isn't taken waits.
 fn send_activity_when_due(account: &str) {
-    let mut call = None;
+    let mut prep = None;
     app_value(account, |app| {
-        call = app.activity_call(true).ok().flatten();
+        prep = app.activity_prep(true).ok().flatten();
         Value::Null
     });
-    let Some(call) = call else { return };
-    let (taken, _) = call.send();
+    let Some(prep) = prep else { return };
+    // The session refreshed, if it needs it, with the app let go.
+    let taken = match prep.call() {
+        Ok((call, refreshed)) => {
+            if let Some(refreshed) = &refreshed {
+                app_value(account, |app| {
+                    app.activity_refreshed(&prep, refreshed);
+                    Value::Null
+                });
+            }
+            call.send().0
+        }
+        Err(_) => Vec::new(),
+    };
     app_value(account, |app| {
         app.activity_sent(&taken);
         Value::Null
@@ -5384,35 +7794,48 @@ fn send_activity_when_due(account: &str) {
 }
 
 /// Push to phones (push.rs; DESIGN.md in the meta repo, "Push to phones"):
-/// an account's push call, made with the app held (locking the account
-/// first if its time is up), then `then` without holding it, on a thread of
-/// the core's own, as the sign-in requests are asked. Locked or not: the
-/// phone's own code asks when a message comes, with PassBundle closed.
+/// an account's push call, made ready without asking the server (locking
+/// the account first if its time is up), then, with the core free for the
+/// app's other calls, the session refreshed if it needs it and `then`, on a
+/// thread of the core's own, as the sign-in requests are asked. Locked or
+/// not: the phone's own code asks when a message comes, with PassBundle
+/// closed.
 fn push_value(account: &str, then: impl FnOnce(&crate::push::PushCall) -> Value + Send) -> Value {
     std::thread::scope(|scope| {
         scope
             .spawn(|| {
-                let mut call = None;
+                let mut prep = None;
                 let asked = accounts_value(|accounts| {
                     lock_if_due(accounts);
                     if account.is_empty() {
                         return failed(Error::SignedOut);
                     }
                     on_account(accounts, account, NotLocal::Account, |app| {
-                        match app.push_call() {
-                            Ok(c) => {
-                                call = Some(c);
+                        match app.push_prep() {
+                            Ok(p) => {
+                                prep = Some(p);
                                 json!({ "ok": true })
                             }
                             Err(e) => failed(e),
                         }
                     })
                 });
-                match call {
-                    Some(call) => catch_unwind(AssertUnwindSafe(|| then(&call)))
-                        .unwrap_or_else(|_| json!({ "ok": false, "error": STOPPED })),
-                    None => asked,
-                }
+                let Some(prep) = prep else { return asked };
+                // The session refreshed, if it needs it, with the app let go.
+                let call = match prep.call(None) {
+                    Ok((call, refreshed)) => {
+                        if let Some(refreshed) = &refreshed {
+                            let _ = app_value(account, |app| {
+                                app.push_refreshed(&prep, refreshed);
+                                Value::Null
+                            });
+                        }
+                        call
+                    }
+                    Err(e) => return not_refreshed(account, e),
+                };
+                catch_unwind(AssertUnwindSafe(|| then(&call)))
+                    .unwrap_or_else(|_| json!({ "ok": false, "error": STOPPED }))
             })
             .join()
             .unwrap_or_else(|_| json!({ "ok": false, "error": STOPPED }))
@@ -5456,13 +7879,17 @@ pub(crate) fn push_unregister(account: &str) -> Value {
 }
 
 /// How many sign-ins wait for the account's answer, for a message that
-/// says one does: `{ok, requests, checks}`, numbers only, never which.
-/// Locked or not.
+/// says one does, and how many requests to get back into it wait that
+/// this device didn't start and wasn't told "It's me" of: `{ok, requests,
+/// checks, recoveries}`, numbers only, never which. Locked or not.
 pub(crate) fn waiting_sign_ins(account: &str) -> Value {
     push_value(account, |call| match call.waiting() {
-        Ok(waiting) => {
-            json!({ "ok": true, "requests": waiting.requests, "checks": waiting.checks })
-        }
+        Ok(waiting) => json!({
+            "ok": true,
+            "requests": waiting.requests,
+            "checks": waiting.checks,
+            "recoveries": waiting.recoveries,
+        }),
         Err(e) => failed(e),
     })
 }
@@ -5658,6 +8085,61 @@ pub unsafe extern "C" fn pb_confirm_approval_with_biometric(account: *const c_ch
                     failed(Error::Refused(why))
                 }
                 Err(e) => failed(e),
+            });
+            if out_of_date {
+                let _ = agent.remove();
+            }
+            answer
+        },
+    )
+}
+
+/// Windows Hello through the desktop agent while the account is unlocked,
+/// from the reset's own dialog: the unlock made for a new master password
+/// from this device (`pb_reset_challenge`). `{ok, confirmed}`, `confirmed`
+/// false if the person cancelled; it confirms no sign-in's approval. Phones
+/// and the Mac give their own prompt's key instead (android.rs,
+/// `pb_reset_confirm_with_key`).
+///
+/// # Safety
+/// `account` is null or a NUL-terminated UTF-8 string, valid for the call.
+#[cfg(not(phone))]
+#[no_mangle]
+pub unsafe extern "C" fn pb_reset_confirm_biometric(account: *const c_char) -> *mut c_char {
+    let account = text(account);
+    // As `pb_confirm_approval_with_biometric`: the agent asks without the
+    // accounts held. It confirms no sign-in's approval.
+    gathered_then(
+        |accounts| {
+            if accounts.is_local(&account) {
+                return Err(NotLocal::Account.refused());
+            }
+            match accounts.app(&account) {
+                Some(app) => app.agent_target(),
+                None => App::nobody().agent_target(),
+            }
+            .map_err(failed)
+        },
+        |target| {
+            let mut agent = match target.connect_once_started() {
+                Ok(agent) => agent,
+                Err(e) => return failed(e),
+            };
+            let key = match agent.unlock_to_approve() {
+                Ok(Some(key)) => key,
+                Ok(None) => return json!({ "ok": true, "confirmed": false }),
+                Err(e) => return failed(e),
+            };
+            let mut out_of_date = false;
+            let answer = app_value(&account, |app| {
+                match app.confirm_reset_with_agent_key(key) {
+                    Ok(()) => json!({ "ok": true, "confirmed": true }),
+                    Err(Error::Refused(why)) => {
+                        out_of_date = true;
+                        failed(Error::Refused(why))
+                    }
+                    Err(e) => failed(e),
+                }
             });
             if out_of_date {
                 let _ = agent.remove();
@@ -7434,7 +9916,9 @@ pub extern "C" fn pb_local_restore_cancel() -> *mut c_char {
 pub unsafe extern "C" fn pb_free(ptr: *mut c_char) {
     if !ptr.is_null() {
         // SAFETY: ptr came from CString::into_raw in this module and is freed once.
-        drop(unsafe { CString::from_raw(ptr) });
+        drop(Zeroizing::new(
+            unsafe { CString::from_raw(ptr) }.into_bytes_with_nul(),
+        ));
     }
 }
 

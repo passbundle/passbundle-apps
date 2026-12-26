@@ -10,8 +10,13 @@
 // archived, or put in the trash together, and the trash restores them or
 // deletes them for good (selection.dart). Above the list, someone no rule
 // requires two-step login of is nudged to set it up, or to add something
-// stronger than email codes (two_step_nudge.dart). On a phone, the phone says
+// stronger than email codes (two_step_nudge.dart); in the nudge's place, the
+// second step's check-up while it's due, and the line for the second week
+// after skipping it at sign-up. On a phone, the phone says
 // expiration reminders while PassBundle is closed too (closed_reminders.dart).
+// Right after each unlock's sync, before anything else is offered over the
+// vault, it asks whether someone is getting back into an account, and while
+// the vault is open, every 10 seconds (recovery_notices.dart).
 //
 // A vault that stays on this device (local_vault.dart; DESIGN.md in the meta
 // repo, "The screens (piece 7)") shows here too, without what it doesn't
@@ -28,6 +33,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'access_lost.dart';
 import 'accounts.dart';
 import 'attaching.dart';
 import 'autofill_offer.dart';
@@ -44,6 +50,7 @@ import 'master_password.dart';
 import 'new_item.dart';
 import 'own_health.dart';
 import 'places.dart';
+import 'recovery_notices.dart';
 import 'selection.dart';
 import 'send.dart';
 import 'settings.dart';
@@ -55,6 +62,22 @@ import 'unlock_offer.dart';
 import 'updates.dart';
 import 'widgets.dart';
 import 'window_chrome.dart';
+
+/// Over the vault once a change to the account turned this device's PIN
+/// off (the PIN was tied to what the account had: "Unlock with a PIN",
+/// `madeFor`): why, as the core knows it ([why] "masterPassword", a new one
+/// set from this device), or neutrally where it doesn't (found out of date
+/// at an unlock or a sync: a new master password, sign-in settings, or key
+/// set elsewhere); and a new PIN offered only where one may be set
+/// ([mayHaveOne]: no organization's policy forbids it).
+String pinTurnedOffWords(String? why, {required bool mayHaveOne}) => [
+  why == 'masterPassword'
+      ? 'Unlocking with a PIN is off on this device now, because your '
+            'master password changed.'
+      : 'Unlocking with a PIN is off on this device now, because your '
+            "account's sign-in changed.",
+  if (mayHaveOne) 'You can set a new PIN in Settings.',
+].join(' ');
 
 /// Where a vault opens when the screens switch to its account from
 /// another one's: from "All accounts" (an item picked there), choosing the
@@ -130,6 +153,8 @@ class VaultScreen extends StatefulWidget {
     this.onOpenIn,
     this.local = false,
     this.readOnlyWords,
+    this.onUnlockSynced,
+    this.held = const {},
   });
 
   final Core core;
@@ -167,6 +192,16 @@ class VaultScreen extends StatefulWidget {
   /// Shows another account's vault, opening [VaultStart] there: what's
   /// picked from another account is opened in its own account.
   final void Function(String account, VaultStart start)? onOpenIn;
+
+  /// The unlock's sync of this account is done: true when it asks for a new
+  /// master password now ("This wasn't me", or an organization's policy), and
+  /// the vault gives way to that (main.dart, must_change_password.dart).
+  final Future<bool> Function(String account)? onUnlockSynced;
+
+  /// The accounts unlocked here that main.dart's gate holds behind a new
+  /// master password: their items stay out of
+  /// "All accounts" and its bulk actions until it's set (the review, RA-R3).
+  final Set<String> held;
 
   @override
   State<VaultScreen> createState() => VaultScreenState();
@@ -263,6 +298,26 @@ class VaultScreenState extends State<VaultScreen> {
   /// server's answer at the last sync.
   String? twoStepNudge;
 
+  /// In the nudge's place, for the second week after skipping the second
+  /// step at sign-up here: the skip's line, in its server's form, or null.
+  String? twoStepSkipped;
+
+  /// In the nudge's place while it's due: the check-up the last sync
+  /// answered (`providers`, `securityKey`), or null.
+  Map<String, dynamic>? twoStepCheckup;
+
+  /// The organizations that can't let the person in until they turn on
+  /// two-step login, by name, as the last sync answered.
+  List<String> twoStepNeeded = const [];
+
+  /// What the person can no longer reach (access_lost.dart), until they
+  /// close it, and the line about two-step login that may go with it.
+  List<String> accessLost = const [];
+  String? accessLostTwoStep;
+
+  /// Signed out, whether what organizations shared went with the session.
+  bool sharedGone = false;
+
   /// Set it up opened the web vault's two-step settings in the browser:
   /// coming back to the app syncs, so a method just set up there ends the
   /// nudge here.
@@ -282,10 +337,15 @@ class VaultScreenState extends State<VaultScreen> {
     onShow: () {
       WidgetsBinding.instance.addPostFrameCallback((_) => saveOffered());
       WidgetsBinding.instance.scheduleFrame();
-      // Sign-ins waiting for an answer: asked for again at once.
+      // Sign-ins waiting for an answer, and requests to get into an
+      // account: asked for again at once.
       signInRequests.resume();
+      recoveryNotices.resume();
     },
-    onHide: signInRequests.pause,
+    onHide: () {
+      signInRequests.pause();
+      recoveryNotices.pause();
+    },
     // Back from setting up two-step login in the browser: the vault syncs,
     // which asks the server about the nudge again.
     onResume: () {
@@ -328,34 +388,161 @@ class VaultScreenState extends State<VaultScreen> {
     choose(Filter.expiring);
   }
 
-  /// A sign-in waiting for this account's answer prompts over the vault:
-  /// a new device's check first (it waits on its number), then a request to
-  /// sign in with a device.
+  /// What waits for an answer prompts over the vault, one at a time: a
+  /// request to get into an account first (recovery_notices.dart), then a
+  /// new device's check (it waits on its number), then a request to sign in
+  /// with a device.
   Future<void> promptForSignIns() async {
-    if (prompting || !mounted) return;
-    final check = signInRequests.unpromptedCheck();
-    final request = check == null ? signInRequests.unprompted() : null;
-    if (check == null && request == null) return;
+    if (await promptOnce() && mounted) unawaited(promptForSignIns());
+  }
+
+  /// One prompt, if anything waits for one: true once it's answered.
+  Future<bool> promptOnce() async {
+    if (prompting || !mounted) return false;
+    final recovery = recoveryNotices.unprompted();
+    final check = recovery == null ? signInRequests.unpromptedCheck() : null;
+    final request = recovery == null && check == null
+        ? signInRequests.unprompted()
+        : null;
+    if (recovery == null && check == null && request == null) return false;
     prompting = true;
-    if (check != null) {
+    if (recovery != null) {
+      await reviewRecoveryRequest(context, recovery);
+    } else if (check != null) {
       await reviewNewDeviceCheck(context, check, email: widget.email);
     } else if (request != null) {
       await reviewSignInRequest(context, request, email: widget.email);
     }
     prompting = false;
-    if (mounted) unawaited(promptForSignIns());
+    return true;
+  }
+
+  /// The lines about getting back in changed: the banner shows the next.
+  void recoveryChanged() {
+    if (mounted) setState(() {});
+  }
+
+  /// A change to the account turned this device's PIN off: the PIN's
+  /// status as the core answered it (`turnedOff`, `turnedOffWhy`, and
+  /// whether a policy forbids one), shown until it's closed or a PIN is set
+  /// again (the core keeps it until then). Null with nothing to say.
+  Map<String, dynamic>? pinTurnedOff;
+
+  /// Whether the core says so now, for the account shown: at open, after
+  /// each sync, and as soon as a PIN is set ([Core.pinChanged]).
+  Future<void> checkPinTurnedOff() async {
+    if (widget.local) return;
+    final account = Core.account;
+    final status = await Core.pinStatus(account);
+    if (!mounted || Core.account != account) return;
+    final off = status['turnedOff'] == true ? status : null;
+    if (off?.toString() != pinTurnedOff?.toString()) {
+      setState(() => pinTurnedOff = off);
+    }
+  }
+
+  /// The line about the PIN: Settings, where a new one is set (where one
+  /// may be), and Close.
+  Widget? get pinTurnedOffBanner {
+    final status = pinTurnedOff;
+    if (status == null) return null;
+    final mayHaveOne = status['status'] != 'policy';
+    Future<void> said() async {
+      setState(() => pinTurnedOff = null);
+      await Core.pinTurnedOffSaid(Core.account);
+    }
+
+    return MaterialBanner(
+      key: const ValueKey('pin-turned-off'),
+      content: Text(
+        pinTurnedOffWords(
+          status['turnedOffWhy'] as String?,
+          mayHaveOne: mayHaveOne,
+        ),
+      ),
+      leading: const Icon(Icons.pin_outlined),
+      actions: [
+        TextButton(onPressed: said, child: const Text('Close')),
+        if (mayHaveOne)
+          TextButton(
+            onPressed: () async {
+              await said();
+              openSettings();
+            },
+            child: const Text('Settings'),
+          ),
+      ],
+    );
+  }
+
+  /// What the core has to say about access the person lost, now.
+  void checkAccessLost() {
+    if (widget.local) return;
+    final lost = widget.core.accessLost();
+    accessLost = ((lost['lines'] as List?) ?? const []).cast<String>();
+    accessLostTwoStep = lost['twoStep'] as String?;
+  }
+
+  Widget? get accessLostBanner {
+    if (accessLost.isEmpty) return null;
+    void said() {
+      widget.core.accessLostSaid();
+      setState(checkAccessLost);
+    }
+
+    return AccessLostBanner(
+      lines: accessLost,
+      twoStep: accessLostTwoStep,
+      onClose: said,
+      onSetUp: () {
+        said();
+        unawaited(setUpTwoStep());
+      },
+    );
+  }
+
+  /// The two-step login an organization waits for: this account's, as the
+  /// nudge is.
+  Widget? get twoStepNeededBanner =>
+      twoStepNeeded.isEmpty || filter == Filter.everyAccount
+      ? null
+      : TwoStepNeededBanner(names: twoStepNeeded, onSetUp: setUpTwoStep);
+
+  /// A call said its session is over: if it's this vault's, a sync says so
+  /// here (without asking the server: there's no session to ask with), and
+  /// what went with it leaves the screens. Once the call is done with the
+  /// core.
+  bool _askOnceIdle = false;
+  void sessionMayBeOver() {
+    if (!mounted || widget.local || syncing || signedOut) return;
+    if (busy.value) {
+      _askOnceIdle = true;
+      return;
+    }
+    if (widget.core.accessLost()['withoutSession'] == true) unawaited(sync());
+  }
+
+  void _idleAgain() {
+    if (busy.value || !_askOnceIdle) return;
+    _askOnceIdle = false;
+    sessionMayBeOver();
   }
 
   @override
   void initState() {
     super.initState();
     if (widget.start case final start?) filter = start.filter;
+    checkAccessLost();
+    Core.signedOutSaid.addListener(sessionMayBeOver);
+    busy.addListener(_idleAgain);
     reload();
     lifecycle;
     updates?.addListener(updateFound);
     settingsAsked.addListener(openSettings);
     expiringAsked.addListener(showExpiringIfAsked);
     vaultChanged.addListener(reload);
+    recoveryNotices.addListener(recoveryChanged);
+    Core.pinChanged.addListener(checkPinTurnedOff);
     // Read now, before the first sync has the core.
     final offer = widget.offerBiometric && mayOfferBiometric(widget.core);
     WidgetsBinding.instance.addPostFrameCallback((_) async {
@@ -363,10 +550,15 @@ class VaultScreenState extends State<VaultScreen> {
       // enrolls everyone (core.dart, recoveryAtUnlock), for this account,
       // then the check a master password set here waits for, if it couldn't
       // be checked against leaked passwords when it was (master_password.dart).
-      if (widget.syncOnOpen) {
-        final account = Core.account;
+      final account = Core.account;
+      final synced = widget.syncOnOpen ? sync(opening: true) : null;
+      // A new master password set here, a reset, or a recovery may have
+      // turned the PIN off as it signed in again: said over the vault.
+      if (synced == null) unawaited(checkPinTurnedOff());
+      if (synced != null) {
         unawaited(() async {
-          await sync();
+          await synced;
+          unawaited(Core.signingKeyCheck(account));
           await Core.recoveryAtUnlock(account);
           if (!mounted) return;
           await checkMasterPasswordAtUnlock(
@@ -393,6 +585,30 @@ class VaultScreenState extends State<VaultScreen> {
         if (start.newItem) unawaited(newItem(ask: false));
         if (start.save case final save?) {
           unawaited(edit(save['id'] as String?, save));
+        }
+      }
+      // Once the unlock's sync is in, before anything else is offered over
+      // the vault: "This wasn't me", as the server says now (main.dart),
+      // then what's waiting to get into an account, each request prompted
+      // for, and its lines (recovery_notices.dart).
+      if (synced != null) {
+        await synced;
+        if (!mounted) return;
+        final gaveWay = widget.onUnlockSynced?.call(account);
+        if (gaveWay != null && await gaveWay || !mounted) return;
+        if (signedOut || offline != null) {
+          // The server didn't answer the sync, so it won't list what's
+          // waiting either: only what this device keeps can show (its
+          // lines), and nothing offered waits for it.
+          unawaited(recoveryNotices.start());
+        } else {
+          // Part of the unlock: what's offered waits for it, and for each
+          // prompt. It doesn't hold the core while the server is asked, so
+          // the screens go on reading (a search, say).
+          await recoveryNotices.start();
+          if (!mounted) return;
+          while (mounted && await promptOnce()) {}
+          if (!mounted) return;
         }
       }
       // A sign-in to save opens the editor; the offer waits for another time.
@@ -441,6 +657,10 @@ class VaultScreenState extends State<VaultScreen> {
       if (widget.syncOnOpen) {
         signInRequests.addListener(promptForSignIns);
         signInRequests.start();
+        // And requests to get into an account from now on, with anything
+        // that came while the offers were up.
+        recoveryNotices.addListener(promptForSignIns);
+        unawaited(promptForSignIns());
       }
     });
   }
@@ -452,18 +672,31 @@ class VaultScreenState extends State<VaultScreen> {
     super.didUpdateWidget(old);
     String unlocked(AccountsMenu? menu) =>
         [for (final a in menu?.unlocked ?? const <AccountEntry>[]) a.id].join(',');
-    if (unlocked(old.menu) != unlocked(widget.menu)) reload();
+    final heldChanged =
+        old.held.length != widget.held.length ||
+        !old.held.containsAll(widget.held);
+    if (unlocked(old.menu) != unlocked(widget.menu) || heldChanged) {
+      reload();
+    }
   }
 
   @override
   void dispose() {
+    opening?.stop();
+    if (opened case final waiting? when !waiting.isCompleted) waiting.complete();
     reminding?.cancel();
     signInRequests.removeListener(promptForSignIns);
     signInRequests.stop();
+    recoveryNotices.removeListener(promptForSignIns);
+    recoveryNotices.removeListener(recoveryChanged);
+    Core.pinChanged.removeListener(checkPinTurnedOff);
+    recoveryNotices.stop();
     updates?.removeListener(updateFound);
     settingsAsked.removeListener(openSettings);
     expiringAsked.removeListener(showExpiringIfAsked);
     vaultChanged.removeListener(reload);
+    Core.signedOutSaid.removeListener(sessionMayBeOver);
+    busy.removeListener(_idleAgain);
     lifecycle.dispose();
     search.dispose();
     // The vault closed (it locked, or the person signed out): its websites'
@@ -530,7 +763,12 @@ class VaultScreenState extends State<VaultScreen> {
       all = widget.core.list(searching);
       everything = searching.isEmpty ? all : widget.core.list('');
       everyAccount = several
-          ? widget.core.listAll(filter == Filter.everyAccount ? query : '')
+          ? [
+              for (final i in widget.core.listAll(
+                filter == Filter.everyAccount ? query : '',
+              ))
+                if (!widget.held.contains(i['account'])) i,
+            ]
           : const [];
       final allArchived = widget.core.archived('');
       archived = searching.isEmpty ? allArchived : widget.core.archived(searching);
@@ -576,10 +814,11 @@ class VaultScreenState extends State<VaultScreen> {
     });
   }
 
-  Future<void> sync() async {
+  /// Brings the vault up to date; [opening], as it opens after an unlock.
+  Future<void> sync({bool opening = false}) async {
     if (syncing) return;
     setState(() => syncing = true);
-    final answer = await whileBusy(Core.sync);
+    final answer = await whileBusy(opening ? Core.syncOpening : Core.sync);
     if (!mounted) return;
     setState(() {
       syncing = false;
@@ -589,13 +828,24 @@ class VaultScreenState extends State<VaultScreen> {
           : null;
       // Offline, signed out, or a server without it: no nudge.
       twoStepNudge = answer.ok ? twoStepNudgeOf(answer.body) : null;
+      twoStepSkipped = answer.ok ? twoStepSkippedOf(answer.body) : null;
+      twoStepCheckup = answer.ok ? twoStepCheckupOf(answer.body) : null;
+      twoStepNeeded = ((answer.body['twoStepNeeded'] as List?) ?? const [])
+          .cast<String>();
+      sharedGone = answer.body['sharedGone'] == true;
     });
     if (!answer.ok && !answer.signedOut && !answer.offline) {
       showMessage(context, answer.error ?? 'Couldn\'t sync.');
     }
     reload();
+    final told = accessLost.length;
+    setState(checkAccessLost);
+    if (answer.ok || sharedGone) closeWhatsGone();
+    if (sharedGone || accessLost.length > told) unawaited(Core.forgetCopied());
     // iOS's suggestions above the keyboard, from what's in the vault now.
     Core.suggest();
+    // A new master password the sync brought may have turned the PIN off.
+    unawaited(checkPinTurnedOff());
   }
 
   /// Offline, said once and quietly: what the vault shows is this device's
@@ -1099,12 +1349,22 @@ class VaultScreenState extends State<VaultScreen> {
     }
     if (!mounted || nowhereToAdd()) return;
     final wide = isWide(context);
+    final kinds = widget.core.ifFree(
+      () => (
+        templates: widget.core.templates(),
+        restricted: widget.core.restrictedKinds(),
+      ),
+    );
+    if (kinds == null) {
+      await whenFree(() => newItem(ask: false));
+      return;
+    }
     final choice = await chooseNewItem(
       context,
-      templates: widget.core.templates(),
+      templates: kinds.templates,
       asDialog: wide,
       onWebVault: widget.server == null ? null : () => openWebVault('/#/vault'),
-      restricted: widget.core.restrictedKinds(),
+      restricted: kinds.restricted,
     );
     if (choice == null || !mounted) return;
     await edit(null, null, choice);
@@ -1115,7 +1375,14 @@ class VaultScreenState extends State<VaultScreen> {
   /// never their values (core/src/templates.rs, `from_item`), unsaved until
   /// the person saves it.
   Future<void> saveAsTemplate(String id) async {
-    final start = widget.core.templateFromItem(id);
+    final read = widget.core.ifFree(
+      () => (start: widget.core.templateFromItem(id)),
+    );
+    if (read == null) {
+      await whenFree(() => saveAsTemplate(id));
+      return;
+    }
+    final start = read.start;
     if (start == null || !mounted || nowhereToAdd()) return;
     await edit(
       null,
@@ -1127,6 +1394,37 @@ class VaultScreenState extends State<VaultScreen> {
         name: start['name'] as String?,
       ),
     );
+  }
+
+  /// New item, Edit, or Save as template, pressed while the core was busy
+  /// with a slower call (a sync): it says so, and opens once the core is
+  /// free, unless this vault is gone or another account is shown by then.
+  /// The last one pressed is the one that opens. Done when what it opened
+  /// is (the item's pane reads it again then), or once it won't open.
+  WhenFree? opening;
+  Completer<void>? opened;
+
+  Future<void> whenFree(Future<void> Function() open) {
+    showMessage(context, 'Syncing... It opens in a moment.');
+    final account = Core.account;
+    opening?.stop();
+    if (opened case final before? when !before.isCompleted) before.complete();
+    final done = opened = Completer<void>();
+    void finish() {
+      if (!done.isCompleted) done.complete();
+    }
+
+    opening = WhenFree(() {
+      if (!mounted || Core.account != account) {
+        finish();
+        return true;
+      }
+      if (widget.core.accountsNow() == null) return false;
+      opening = null;
+      open().whenComplete(finish);
+      return true;
+    })..start();
+    return done.future;
   }
 
   /// Where an organization keeps items out of Personal and the person has
@@ -1148,18 +1446,26 @@ class VaultScreenState extends State<VaultScreen> {
     // person's own logins, where an organization keeps items out of
     // Personal: the server refuses a change to it (`keptOutBy`), so it
     // goes in a new login, where a new item goes.
+    final editing = editId == null
+        ? (item: null)
+        : widget.core.ifFree(() => (item: widget.core.item(editId)));
+    if (editing == null) {
+      await whenFree(() => edit(editId, prefill, choice));
+      return;
+    }
     final keptOut =
         editId != null &&
         prefill != null &&
-        widget.core.item(editId)?['keptOutBy'] != null;
+        editing.item?['keptOutBy'] != null;
     final id = keptOut ? null : editId;
     if (id == null && nowhereToAdd()) return;
     final wide = isWide(context);
+    final name = id == null ? null : editing.item?['name'] as String?;
     // An item that asks for the master password gets it before its editor
     // opens, so the editor shows its secrets, not blanks (Android's "Save
     // to PassBundle" opens the editor straight away).
     if (id != null) {
-      final item = widget.core.item(id);
+      final item = editing.item;
       if (item != null &&
           item['reprompt'] == true &&
           item['mayUse'] != true &&
@@ -1179,6 +1485,10 @@ class VaultScreenState extends State<VaultScreen> {
       asDialog: wide,
     );
     if (saved == null || !mounted) return;
+    if (saved.gone) {
+      showMessage(context, notSavedWords(name ?? 'It'), seconds: 8);
+      return;
+    }
     reload();
     setState(() => selected = saved.id.isEmpty ? selected : saved.id);
     // Saved either way; without the sync after it, the rest of the vault
@@ -1495,33 +1805,37 @@ class VaultScreenState extends State<VaultScreen> {
   /// On a phone, an item opens on its own page.
   void open(String id) => Navigator.of(context).push(
     MaterialPageRoute<void>(
-      builder: (_) => ItemPane(
+      builder: (_) => ShowsItem<void>(
         core: widget.core,
         id: id,
-        places: places,
-        server: widget.server,
-        readOnly: readOnly,
-        phone: true,
-        atRisk: atRisk(health[id]),
-        onEdit: () => edit(id),
-        onSaveAsTemplate: () => saveAsTemplate(id),
-        onChanged: reload,
-        onTrash: (name) async {
-          if (await trash(id, name) && mounted) Navigator.of(context).pop();
-        },
-        onArchive: (name, on) async {
-          if (await archive(id, name, on) && mounted) {
-            Navigator.of(context).pop();
-          }
-        },
-        onRestore: (name) async {
-          if (await restore(id, name) && mounted) Navigator.of(context).pop();
-        },
-        onDeleteForever: (name) async {
-          if (await deleteForever(id, name) && mounted) {
-            Navigator.of(context).pop();
-          }
-        },
+        child: ItemPane(
+          core: widget.core,
+          id: id,
+          places: places,
+          server: widget.server,
+          readOnly: readOnly,
+          phone: true,
+          atRisk: atRisk(health[id]),
+          onEdit: () => edit(id),
+          onSaveAsTemplate: () => saveAsTemplate(id),
+          onChanged: reload,
+          onTrash: (name) async {
+            if (await trash(id, name) && mounted) Navigator.of(context).pop();
+          },
+          onArchive: (name, on) async {
+            if (await archive(id, name, on) && mounted) {
+              Navigator.of(context).pop();
+            }
+          },
+          onRestore: (name) async {
+            if (await restore(id, name) && mounted) Navigator.of(context).pop();
+          },
+          onDeleteForever: (name) async {
+            if (await deleteForever(id, name) && mounted) {
+              Navigator.of(context).pop();
+            }
+          },
+        ),
       ),
     ),
   );
@@ -1554,15 +1868,56 @@ class VaultScreenState extends State<VaultScreen> {
 
   /// The nudge about two-step login, above the list (two_step_nudge.dart):
   /// this account's, so none in "All accounts", which lists several
-  /// accounts' items.
+  /// accounts' items. In its place, the check-up's line while it's due, or
+  /// the skip's line in its week.
   Widget? get twoStepNudgeBanner {
+    if (filter == Filter.everyAccount) return null;
+    if (twoStepCheckup != null) {
+      return TwoStepCheckupBanner(
+        onCheck: checkTwoStep,
+        onNotNow: notNowCheckup,
+      );
+    }
+    if (twoStepSkipped case final form?) {
+      return TwoStepSkippedBanner(
+        form: form,
+        onSetUp: setUpTwoStep,
+        onNotNow: notNowSkipped,
+      );
+    }
     final nudge = twoStepNudge;
-    if (nudge == null || filter == Filter.everyAccount) return null;
+    if (nudge == null) return null;
     return TwoStepNudgeBanner(
       nudge: nudge,
       onSetUp: setUpTwoStep,
       onNotNow: notNowTwoStep,
     );
+  }
+
+  /// "Check it": the line goes once a check worked.
+  Future<void> checkTwoStep() async {
+    final checkup = twoStepCheckup;
+    if (checkup == null) return;
+    final works = await checkSecondStep(
+      context,
+      account: Core.account,
+      checkup: checkup,
+      onSettings: setUpTwoStep,
+    );
+    if (works && mounted) setState(() => twoStepCheckup = null);
+  }
+
+  /// "Not now" to the check-up: hidden here until tomorrow.
+  Future<void> notNowCheckup() async {
+    setState(() => twoStepCheckup = null);
+    await whileBusy(() => Core.twoStepCheckupNotNow(Core.account));
+  }
+
+  /// "Not now" to the skip's line: the skip is let go here, and the usual
+  /// nudge comes back with the next sync.
+  Future<void> notNowSkipped() async {
+    setState(() => twoStepSkipped = null);
+    await whileBusy(() => Core.twoStepSkippedNotNow(Core.account));
   }
 
   /// Set it up: the web vault's two-step login settings, in the browser.
@@ -1586,15 +1941,35 @@ class VaultScreenState extends State<VaultScreen> {
     await whileBusy(Core.dismissTwoStepNudge);
   }
 
-  /// The banners under the list's search: signed out or offline, what's
-  /// expiring, and the nudge about two-step login.
+  /// The next line about getting back into an account (a recovery another
+  /// device finished, what ended lately, the server's line about email):
+  /// one at a time, each with its action and Close (recovery_notices.dart).
+  Widget? get recoveryBanner {
+    if (recoveryNotices.lines.isEmpty) return null;
+    final line = recoveryNotices.lines.first;
+    return RecoveryLineBanner(
+      key: ValueKey(line.key),
+      line: line,
+      several: recoveryNotices.several,
+      onClose: () => recoveryNotices.closed(line),
+      onAction: (action) => lineAction(context, line, action),
+    );
+  }
+
+  /// The banners under the list's search: getting back into an account,
+  /// signed out or offline, what's expiring, and the nudge about two-step
+  /// login.
   Widget? get banners {
     final showing = [
       ?readOnlyBanner,
+      ?recoveryBanner,
+      ?pinTurnedOffBanner,
       ?backupBanner,
       ?signedOutBanner,
+      ?accessLostBanner,
       ?offlineBanner,
       ?reminderBanner,
+      ?twoStepNeededBanner,
       ?twoStepNudgeBanner,
     ];
     if (showing.isEmpty) return null;
@@ -1627,9 +2002,7 @@ class VaultScreenState extends State<VaultScreen> {
 
   Widget? get signedOutBanner => signedOut
       ? MaterialBanner(
-          content: const Text(
-            'You\'ve been signed out on the server. Sign in again to get changes.',
-          ),
+          content: Text(sharedGone ? signedOutSharedGoneWords : signedOutWords),
           leading: const Icon(Icons.cloud_off_outlined),
           actions: [
             TextButton(
@@ -1813,8 +2186,10 @@ class VaultScreenState extends State<VaultScreen> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               ?readOnlyBanner,
+              ?recoveryBanner,
               ?backupBanner,
               ?signedOutBanner,
+              ?accessLostBanner,
               ?offlineBanner,
               ?reminderBanner,
               Expanded(
@@ -2044,6 +2419,7 @@ class VaultScreenState extends State<VaultScreen> {
         ),
         // The nudge about two-step login, above the list (on the Items tab
         // only).
+        ?twoStepNeededBanner,
         ?twoStepNudgeBanner,
         Expanded(
           child: widget.local
@@ -2585,6 +2961,11 @@ class VaultScreenState extends State<VaultScreen> {
     );
   });
 }
+
+/// What a tap that can't wait says while the core is busy with a slower call
+/// (a sync): its screen does nothing, and the person tries again.
+void sayItsSyncing(BuildContext context) =>
+    showMessage(context, 'Syncing... Try again in a moment.');
 
 /// A quiet note at the bottom, with what to do next when there's an
 /// [action]: its label, and what it does. [inPlace] puts it where the one
@@ -4201,16 +4582,113 @@ class _ItemPaneState extends State<ItemPane> {
   final fieldCodes = <int, Map<String, dynamic>?>{};
   Timer? ticker;
 
+  /// The account it's in, as it opened: what comes back once another is
+  /// shown is dropped.
+  final account = Core.account;
+
+  /// The core was busy with a slower call (a sync) as it opened, or as it
+  /// was read again: "Syncing..." where its details go, until they're read.
+  late final reader = WhenFree(readWhenFree);
+
+  /// A secret the person asked to see, or to copy, while the core was
+  /// busy: its button says so, and it's done once the core is free, unless
+  /// they've left the item, or locked, by then.
+  String? revealing;
+  ({String label, String what, bool secret})? copying;
+
+  /// How many times this copy was tried ([Core.copyIfFree]'s `settled`).
+  var copyTries = 0;
+  late final revealer = WhenFree(
+    () => revealing == null || revealNow(revealing!),
+    failed: () {
+      // Nothing shown; Reveal can be pressed again.
+      if (mounted) setState(() => revealing = null);
+    },
+  );
+  late final copier = WhenFree(
+    () async => copying == null || await copyNow(copying!),
+    failed: copyFailed,
+  );
+
+  /// A copy that couldn't be made: its button is free again, and it says so.
+  void copyFailed() {
+    if (!mounted) return;
+    setState(() => copying = null);
+    showMessage(context, 'Couldn\'t copy.');
+  }
+
   @override
   void initState() {
     super.initState();
-    item = widget.core.item(widget.id);
-    viewed();
-    tick();
+    if (read()) {
+      tick();
+    } else {
+      reader.start();
+    }
     ticker = Timer.periodic(const Duration(seconds: 1), (_) => tick());
     uploadingHere = uploading.value?.isFor(widget.id) ?? false;
     uploading.addListener(uploadChanged);
   }
+
+  /// Reads it, if the core is free, and with [viewed], as its details show,
+  /// tells an organization's item's event log, as upstream's apps do
+  /// (core.dart, [Core.activity]); not while it waits for the master
+  /// password: once that's given. False while the core is busy.
+  bool read({bool viewed = true}) {
+    final read = widget.core.ifFree(() {
+      final item = widget.core.item(widget.id);
+      if (viewed && item != null && !waitsForPassword(item)) {
+        widget.core.activity(widget.id, 'viewed');
+      }
+      return (item: item);
+    });
+    if (read == null) return false;
+    item = read.item;
+    return true;
+  }
+
+  /// Whether what it asked the core for no longer applies: it's closed,
+  /// its page is on its way out (Back), or another account is shown.
+  bool get left =>
+      !mounted ||
+      ModalRoute.of(context)?.isActive == false ||
+      Core.account != account;
+
+  /// [read], once the core is free: whether it's done (or no longer
+  /// wanted).
+  bool readWhenFree() {
+    if (left) return true;
+    if (!read()) return false;
+    setState(() {});
+    tick();
+    return true;
+  }
+
+  /// Reads it again after a change here (an edit, a restored version, a
+  /// favorite), without telling its event log again: now, or once the core
+  /// is free, showing it as it was meanwhile. With [forget], what was
+  /// revealed and the codes go once it's read.
+  void reread({bool forget = false}) {
+    void done() => setState(() {
+      if (forget) {
+        revealed.clear();
+        fieldCodes.clear();
+      }
+    });
+    if (read(viewed: false)) {
+      done();
+      return;
+    }
+    rereader?.stop();
+    rereader = WhenFree(() {
+      if (left) return true;
+      if (!read(viewed: false)) return false;
+      done();
+      return true;
+    })..start();
+  }
+
+  WhenFree? rereader;
 
   void tick() {
     final fields = ((item?['fields'] as List?) ?? const [])
@@ -4220,11 +4698,20 @@ class _ItemPaneState extends State<ItemPane> {
         if (fields[i]['kind'] == 'totp') i,
     ];
     if (busy.value || (item?['hasTotp'] != true && codeFields.isEmpty)) return;
+    final hasTotp = item?['hasTotp'] == true;
+    final codes = widget.core.ifFree(
+      () => (
+        totp: hasTotp ? widget.core.totp(widget.id) : null,
+        fields: {
+          for (final i in codeFields) i: widget.core.fieldCode(widget.id, i),
+        },
+      ),
+    );
+    // While the core is busy, the codes shown stay a second longer.
+    if (codes == null) return;
     setState(() {
-      if (item?['hasTotp'] == true) totp = widget.core.totp(widget.id);
-      for (final i in codeFields) {
-        fieldCodes[i] = widget.core.fieldCode(widget.id, i);
-      }
+      if (hasTotp) totp = codes.totp;
+      fieldCodes.addAll(codes.fields);
     });
   }
 
@@ -4232,6 +4719,10 @@ class _ItemPaneState extends State<ItemPane> {
   void dispose() {
     uploading.removeListener(uploadChanged);
     ticker?.cancel();
+    reader.stop();
+    rereader?.stop();
+    revealer.stop();
+    copier.stop();
     masterPassword.dispose();
     super.dispose();
   }
@@ -4246,7 +4737,10 @@ class _ItemPaneState extends State<ItemPane> {
     final here = uploading.value?.isFor(widget.id) ?? false;
     setState(() {
       if (uploadingHere && !here && !busy.value) {
-        item = widget.core.item(widget.id);
+        // As it is now, if the core is free; else as it was.
+        item =
+            widget.core.ifFree(() => (item: widget.core.item(widget.id)))?.item ??
+            item;
       }
       uploadingHere = here;
     });
@@ -4256,42 +4750,72 @@ class _ItemPaneState extends State<ItemPane> {
   Future<void> edit() async {
     await widget.onEdit();
     if (!mounted) return;
-    setState(() {
-      item = widget.core.item(widget.id);
-      revealed.clear();
-      fieldCodes.clear();
-    });
+    reread(forget: true);
   }
 
   /// Whether the item waits for the master password before its details show.
   static bool waitsForPassword(Map<String, dynamic> item) =>
       item['reprompt'] == true && item['mayUse'] != true;
 
-  /// Its details show: an organization's item tells its event log, as
-  /// upstream's apps do (core.dart, [Core.activity]). Not while it waits for
-  /// the master password: once that's given.
-  void viewed() {
-    final item = this.item;
-    if (item != null && !waitsForPassword(item)) {
-      widget.core.activity(widget.id, 'viewed');
+  void toggle(String what) {
+    if (revealed.containsKey(what)) {
+      setState(() => revealed.remove(what));
+      return;
     }
+    if (revealing != null) return;
+    try {
+      if (revealNow(what)) return;
+    } catch (_) {
+      // Nothing shown.
+      return;
+    }
+    setState(() => revealing = what);
+    revealer.start();
   }
 
-  void toggle(String what) => setState(() {
-    if (asksAgain()) return;
-    if (revealed.remove(what) == null) {
-      final secret = widget.core.reveal(widget.id, what);
-      if (secret != null) {
-        revealed[what] = secret;
-        widget.core.activity(widget.id, 'shown:$what');
-      }
+  /// Shows a secret ([toggle]), if the core is free: false while it's busy.
+  /// Nothing once the person has left the item, or the account shown is
+  /// another; and nothing after a lock, which the core applies first.
+  bool revealNow(String what) {
+    if (left) {
+      revealing = null;
+      return true;
     }
-  });
+    final shown = widget.core.ifFree(() {
+      final fresh = widget.core.item(widget.id);
+      if (fresh != null &&
+          fresh['reprompt'] == true &&
+          fresh['mayUse'] != true) {
+        return (asks: fresh, secret: null as String?);
+      }
+      final secret = widget.core.reveal(widget.id, what);
+      if (secret != null) widget.core.activity(widget.id, 'shown:$what');
+      return (asks: null as Map<String, dynamic>?, secret: secret);
+    });
+    if (shown == null) return false;
+    setState(() {
+      revealing = null;
+      if (shown.asks case final fresh?) {
+        // It asks for the master password again first (asksAgain).
+        item = fresh;
+        revealed.clear();
+      } else if (shown.secret case final secret?) {
+        revealed[what] = secret;
+      }
+    });
+    return true;
+  }
 
   /// Whether the item asks for the master password again now (it was given
   /// for another item since): then the pane asks before anything else.
   bool asksAgain() {
-    final fresh = widget.core.item(widget.id);
+    final read = widget.core.ifFree(() => (item: widget.core.item(widget.id)));
+    if (read == null) {
+      // Nothing waits for a slower call (a sync): the person tries again.
+      sayItsSyncing(context);
+      return true;
+    }
+    final fresh = read.item;
     if (fresh == null || fresh['reprompt'] != true || fresh['mayUse'] == true) {
       return false;
     }
@@ -4315,7 +4839,7 @@ class _ItemPaneState extends State<ItemPane> {
       );
       return;
     }
-    setState(() => item = widget.core.item(widget.id));
+    reread();
     widget.onChanged?.call();
   }
 
@@ -4333,10 +4857,7 @@ class _ItemPaneState extends State<ItemPane> {
       asDialog: !widget.phone,
     );
     if (!restored || !mounted) return;
-    setState(() {
-      item = widget.core.item(widget.id);
-      revealed.clear();
-    });
+    reread(forget: true);
     widget.onChanged?.call();
     showMessage(context, 'Version restored');
   }
@@ -4507,20 +5028,59 @@ class _ItemPaneState extends State<ItemPane> {
 
   /// Through the core, so the value never passes through Dart; secrets clear after 30 seconds.
   Future<void> copy(String label, String what, {bool secret = true}) async {
-    if (asksAgain()) {
-      setState(() {});
+    if (copying != null) return;
+    copyTries = 0;
+    final asked = (label: label, what: what, secret: secret);
+    try {
+      if (await copyNow(asked) || !mounted) return;
+    } catch (_) {
+      copyFailed();
       return;
     }
-    final answer = await widget.core.copy(widget.id, what);
-    if (!mounted) return;
+    setState(() => copying = asked);
+    copier.start();
+  }
+
+  /// Copies ([copy]), if the core is free: false while it's busy. Nothing
+  /// once the person has left the item, or the account shown is another;
+  /// and nothing after a lock, which the core applies first.
+  Future<bool> copyNow(({String label, String what, bool secret}) asked) async {
+    if (left) {
+      copying = null;
+      return true;
+    }
+    final fresh = widget.core.ifFree(
+      () => (item: widget.core.item(widget.id)),
+    );
+    if (fresh == null) return false;
+    if (fresh.item case final f?
+        when f['reprompt'] == true && f['mayUse'] != true) {
+      // It asks for the master password again first (asksAgain).
+      setState(() {
+        copying = null;
+        item = f;
+        revealed.clear();
+      });
+      return true;
+    }
+    // Gone while that was on its way: nothing said.
+    final answer = await widget.core.copyIfFree(
+      widget.id,
+      asked.what,
+      settled: ++copyTries > 3,
+    );
+    if (answer == null) return false;
+    if (!mounted || left) return true;
+    setState(() => copying = null);
     showMessage(
       context,
       answer.ok
-          ? (secret
-                ? 'Copied the $label. It clears in 30 seconds.'
-                : 'Copied the $label')
+          ? (asked.secret
+                ? 'Copied the ${asked.label}. It clears in 30 seconds.'
+                : 'Copied the ${asked.label}')
           : answer.error ?? 'Couldn\'t copy.',
     );
+    return true;
   }
 
   /// The master password, for an item that asks for it again.
@@ -4541,13 +5101,16 @@ class _ItemPaneState extends State<ItemPane> {
     masterPassword.clear();
     setState(() {
       confirming = false;
-      if (answer.ok) {
-        item = widget.core.item(widget.id);
-        viewed();
-      } else {
-        promptError = answer.error;
-      }
+      if (!answer.ok) promptError = answer.error;
     });
+    if (answer.ok) {
+      if (read()) {
+        setState(() {});
+      } else {
+        setState(() => item = null);
+        reader.start();
+      }
+    }
     tick();
   }
 
@@ -4607,9 +5170,14 @@ class _ItemPaneState extends State<ItemPane> {
   Widget build(BuildContext context) {
     final item = this.item;
     if (item == null) {
+      // Read once the core is free: Back, Lock, and the list beside it work
+      // meanwhile.
+      final syncing = reader.waiting
+          ? const Center(key: Key('item-syncing'), child: Text('Syncing...'))
+          : null;
       return widget.phone
-          ? Scaffold(appBar: AppBar())
-          : const SizedBox.shrink();
+          ? Scaffold(appBar: AppBar(), body: syncing)
+          : syncing ?? const SizedBox.shrink();
     }
     final asking = waitsForPassword(item);
     final body = asking
@@ -4796,10 +5364,16 @@ class _ItemPaneState extends State<ItemPane> {
           onPressed: onPressed,
         );
     final copyGlyph = Glyph(Glyphs.copy, size: 20, color: scheme.primary);
+    // Asked while the core was busy: done once it's free.
+    const waiting = SizedBox(
+      width: 20,
+      height: 20,
+      child: CircularProgressIndicator(strokeWidth: 2),
+    );
     Widget copyButton(String label, String what, {bool secret = true}) =>
         action(
           'Copy ${label.toLowerCase()}',
-          copyGlyph,
+          copying?.what == what ? waiting : copyGlyph,
           () => copy(label, what, secret: secret),
         );
     // Whether the person's shared folder lets them see the item's secrets.
@@ -4820,11 +5394,13 @@ class _ItemPaneState extends State<ItemPane> {
         if (sees || what == 'notes')
           IconButton(
             tooltip: revealed.containsKey(what) ? 'Hide' : 'Reveal',
-            icon: Glyph(
-              revealed.containsKey(what) ? Glyphs.eyeOff : Glyphs.eye,
-              size: 20,
-              color: c.muted,
-            ),
+            icon: revealing == what
+                ? waiting
+                : Glyph(
+                    revealed.containsKey(what) ? Glyphs.eyeOff : Glyphs.eye,
+                    size: 20,
+                    color: c.muted,
+                  ),
             onPressed: () => toggle(what),
           ),
         if (sees || what == 'notes') copyButton(label.toLowerCase(), what),

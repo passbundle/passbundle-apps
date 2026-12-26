@@ -15,18 +15,42 @@
 // vault's words, and on PassBundle's server links to the website's contact
 // page. "Use single sign-on" signs in with the organization's single sign-on
 // instead (sso.dart), as does a password sign-in an organization requires it
-// for; the master password unlocks after it.
+// for; the master password unlocks after it. "Forgot your master password?",
+// under the master password on both screens, gets back into the account by
+// its server and email (getting_back.dart), and the sign-in screen offers a
+// request this device keeps ("Go to it"); after a password sign-in on a
+// server that sends email, the two-step screen offers "I lost my second
+// step" (lost_second_step.dart). A recovery that turned two-step login off
+// offers "Add a second step" after it, as sign-up does. A new master password
+// set in Settings (account_password.dart) signs in again here when that
+// sign-in waits on a step or doesn't finish. While an account is locked, its
+// lock screen says when someone is getting back into it, and nothing more
+// (recovery_notices.dart, "Notices and Cancel" in DESIGN.md in the meta repo).
+// Where its PIN or biometrics are on, the lock screen's "Forgot your master
+// password?" first offers "Set a new master password on this device"
+// (unlocked_reset.dart; "A device that still unlocks (D47.5)"), and at a "do
+// you still remember it" check (core/src/remember_check.rs: 3 days after the
+// account's first unlock here or a new master password, a month after that,
+// then every three months) it asks for the master password this time, with
+// the local vaults' words, "Not now", and "I don't remember it".
 import 'package:flutter/material.dart';
 
 import 'accounts.dart';
 import 'core.dart';
 import 'device_sign_in.dart';
+import 'getting_back.dart';
+import 'local_vault.dart' show rememberedWords;
+import 'lost_second_step.dart';
 import 'master_password.dart';
 import 'new_device.dart';
+import 'recovery_notices.dart' show lockedLine;
 import 'secret_copy.dart';
+import 'sign_up_recovery.dart';
+import 'sign_up_second_step.dart';
 import 'sso.dart';
 import 'theme.dart';
 import 'two_step.dart';
+import 'unlocked_reset.dart';
 import 'widgets.dart';
 
 final _measuring = testSetting('PB_MEASURE') == '1';
@@ -83,15 +107,20 @@ class SignInScreen extends StatefulWidget {
     this.server,
     this.email,
     required this.onSignedIn,
+    this.onSetup,
     this.onCancel,
     this.adding = false,
     this.creating = false,
     this.backLabel,
+    this.gettingBack,
+    this.resume,
+    this.afterPasswordChange,
   });
 
   final String? server;
   final String? email;
   final VoidCallback onSignedIn;
+  final VoidCallback? onSetup;
 
   /// Back to the vault kept on this device, when there is one, or to the
   /// first screen ([backLabel]).
@@ -107,6 +136,21 @@ class SignInScreen extends StatefulWidget {
   /// What [onCancel] says, where it isn't "Cancel" (adding) or "Back to my
   /// vault": "Back", to the first screen.
   final String? backLabel;
+
+  /// The lock screen's "Forgot your master password?": opens on getting back
+  /// into that account (its server and email), and leaving it is [onCancel],
+  /// back to the lock screen. Nothing of the account is signed out.
+  final ({String server, String email})? gettingBack;
+
+  /// The first screen's "Go to it": opens on the wait of the request this
+  /// device keeps for that server and email.
+  final ({String server, String email})? resume;
+
+  /// Settings' "Change master password" for this account went through, and
+  /// the core signed in again with the new one (account_password.dart): its
+  /// answer, for a step it waits on (two-step login, as a password sign-in
+  /// has it), or why it didn't finish, under the master password.
+  final Answer? afterPasswordChange;
 
   @override
   State<SignInScreen> createState() => _SignInScreenState();
@@ -206,7 +250,7 @@ class _SignInScreenState extends State<SignInScreen> {
   /// The form for making an account goes once its server is known to take
   /// none: back to signing in, which says so. Inside setState.
   void leaveFormIfClosed() {
-    if (!creating || !closedHere) return;
+    if (!creating || working || !closedHere) return;
     leaveCreating();
     refused = null;
   }
@@ -220,6 +264,7 @@ class _SignInScreenState extends State<SignInScreen> {
       leaveFormIfClosed();
     });
     askAboutNewAccounts();
+    askKept();
   }
 
   /// Opens the website's contact page in the browser.
@@ -231,7 +276,179 @@ class _SignInScreenState extends State<SignInScreen> {
   @override
   void initState() {
     super.initState();
+    if (widget.afterPasswordChange case final answer?) {
+      // Its setState only marks this new element dirty, as it already is.
+      signedIn(answer);
+      if (twoStep case final offer? when widget.server != null) {
+        offerLostSecondStep(widget.server!, offer);
+      }
+      return;
+    }
     askAboutNewAccounts();
+    if (widget.gettingBack case final back?) {
+      gettingBack = (
+        server: back.server,
+        email: back.email,
+        fixed: true,
+        resume: false,
+        stage: null,
+      );
+    } else if (widget.resume case final kept?) {
+      gettingBack = (
+        server: kept.server,
+        email: kept.email,
+        fixed: false,
+        resume: true,
+        stage: null,
+      );
+    }
+    askKept();
+    askKeptAll();
+  }
+
+  /// Getting back in (getting_back.dart), while it shows: for which server
+  /// and email, whether it's the lock screen's account ([fixed]), and where
+  /// it opens (a kept request's wait, or a lost second step's stage).
+  ({
+    String server,
+    String email,
+    bool fixed,
+    bool resume,
+    Map<String, dynamic>? stage,
+  })?
+  gettingBack;
+  final gettingBackKey = GlobalKey<GettingBackScreenState>();
+
+  /// The app opened on this screen: it offers every request kept here.
+  bool get opening => widget.onCancel == null && !widget.adding;
+
+  /// The request kept here for the server and email typed, for its line
+  /// under the email.
+  Map<String, dynamic>? keptHere;
+  int keptAsks = 0;
+
+  /// The requests kept here for other accounts, when the app opens here.
+  List<Map<String, dynamic>> keptElsewhere = const [];
+
+  /// Asks the core for a request kept for the server and email typed, as
+  /// they're typed: only the newest answer shows.
+  Future<void> askKept() async {
+    final asked = ++keptAsks;
+    final to = signInTo;
+    final address = email.text.trim();
+    if (to.isEmpty || !address.contains('@')) {
+      if (keptHere != null) setState(() => keptHere = null);
+      return;
+    }
+    final answer = await gettingBackCalls.kept(to, address);
+    if (!mounted || asked != keptAsks) return;
+    setState(
+      () => keptHere = answer.ok
+          ? answer.body['kept'] as Map<String, dynamic>?
+          : null,
+    );
+  }
+
+  /// Every request kept here, as the app opens on this screen.
+  Future<void> askKeptAll() async {
+    if (!opening) return;
+    final answer = await gettingBackCalls.keptAll();
+    if (!mounted || !answer.ok) return;
+    setState(
+      () => keptElsewhere = [
+        for (final kept in answer.body['kept'] as List? ?? const [])
+          if (KeptRequestLine.offered(kept as Map<String, dynamic>)) kept,
+      ],
+    );
+  }
+
+  /// "Forgot your master password?": for the server and email typed.
+  void forgot() {
+    password.clear();
+    setState(() {
+      error = null;
+      emailError = null;
+      serverError = null;
+      gettingBack = (
+        server: signInTo,
+        email: email.text.trim(),
+        fixed: false,
+        resume: false,
+        stage: null,
+      );
+    });
+  }
+
+  /// "Go to it": the wait of a request kept here.
+  void goToKept(String server, String address) {
+    password.clear();
+    setState(() {
+      error = null;
+      gettingBack = (
+        server: server,
+        email: address,
+        fixed: false,
+        resume: true,
+        stage: null,
+      );
+    });
+  }
+
+  /// Back from getting back in, with the email as it was typed there; to
+  /// the lock screen where it came from there.
+  void leftGettingBack(String address) {
+    final fixed = gettingBack?.fixed ?? false;
+    setState(() {
+      gettingBack = null;
+      error = null;
+      if (!fixed && address.isNotEmpty) email.text = address;
+    });
+    if (fixed) {
+      widget.onCancel?.call();
+      return;
+    }
+    askKept();
+    askKeptAll();
+  }
+
+  /// A recovery finished, or a lost second step's wait: signed in as a
+  /// sign-in is. Where two-step login is off now, "Add a second step" comes
+  /// before the vault, as after sign-up.
+  void recovered(
+    Answer answer, {
+    required bool endsTwoStep,
+    Map<String, dynamic>? config,
+  }) {
+    setState(() {
+      gettingBack = null;
+      losing = false;
+      secondStepAfter = endsTwoStep && config != null ? config : null;
+    });
+    signedIn(answer);
+  }
+
+  /// A password sign-in's second step can be gotten past with an email's
+  /// code here ("I lost my second step"): this server sends email. Null
+  /// until it's known, and for every other sign-in's second step.
+  bool? lostOffered;
+
+  /// "I lost my second step"'s page shows (lost_second_step.dart).
+  bool losing = false;
+
+  /// The method the two-step screen shows first, from the lost second
+  /// step's page: its two-step recovery code.
+  Method? twoStepStart;
+
+  /// After a recovery that turned two-step login off: "Add a second step",
+  /// with what the server says about getting back in, for its Skip.
+  Map<String, dynamic>? secondStepAfter;
+
+  /// Asks whether this server sends email, for "I lost my second step" on
+  /// the second step [step] of a password sign-in.
+  Future<void> offerLostSecondStep(String server, Object step) async {
+    final config = await gettingBackCalls.config(server);
+    if (!mounted || !identical(twoStep, step)) return;
+    setState(() => lostOffered = config.ok && config.body['sendsEmail'] == true);
   }
 
   /// An answer about the server rather than the email or master password,
@@ -248,6 +465,7 @@ class _SignInScreenState extends State<SignInScreen> {
 
   @override
   void dispose() {
+    if (creating) Core.signUpDrop();
     serverFocus.dispose();
     super.dispose();
   }
@@ -255,6 +473,26 @@ class _SignInScreenState extends State<SignInScreen> {
   late final email = TextEditingController(text: widget.email ?? '');
   final password = TextEditingController();
   String? error;
+  final recovery = GlobalKey<SignUpRecoveryState>();
+  final setup = GlobalKey<SignUpSecondStepState>();
+  Map<String, dynamic>? recoveryConfig;
+  bool? registeredStrict;
+  String? settingUp;
+
+  void openAfterSignIn() {
+    if (registeredStrict == null && secondStepAfter == null) {
+      widget.onSignedIn();
+      return;
+    }
+    setState(() {
+      working = false;
+      twoStep = null;
+      newDevice = null;
+      settingUp = Core.account;
+    });
+    widget.onSetup?.call();
+  }
+
   bool working = false;
   bool hidden = true;
 
@@ -382,11 +620,15 @@ class _SignInScreenState extends State<SignInScreen> {
       error = null;
       serverError = null;
     });
+    final server = signInTo;
     final answer = await whileBusy(
-      () => Core.signIn(signInTo, email.text.trim(), typed),
+      () => Core.signIn(server, email.text.trim(), typed),
     );
     if (!mounted || aboutTheServer(answer)) return;
     signedIn(answer);
+    if (answer.ok && answer.body['step'] == 'twoFactor' && twoStep != null) {
+      offerLostSecondStep(server, twoStep!);
+    }
   }
 
   /// Where signing in got to: the vault, two-step login, the new-device
@@ -396,6 +638,8 @@ class _SignInScreenState extends State<SignInScreen> {
       setState(() {
         working = false;
         twoStep = answer.body;
+        twoStepStart = null;
+        lostOffered = null;
         newDevice = null;
         sso = null;
         error = null;
@@ -417,7 +661,7 @@ class _SignInScreenState extends State<SignInScreen> {
         error = null;
       });
     } else if (answer.ok) {
-      widget.onSignedIn();
+      openAfterSignIn();
     } else if (answer.body['sso'] case final String identifier) {
       // The password checked out, and an organization requires its single
       // sign-on: that sign-in, with its identifier filled in.
@@ -461,7 +705,9 @@ class _SignInScreenState extends State<SignInScreen> {
   /// Back to signing in from making an account: the new master password's
   /// fields emptied, and the sign-in's master password hidden again, as a
   /// suggestion shown here left it. Inside setState.
-  void leaveCreating() {
+  void leaveCreating({bool drop = true}) {
+    if (drop) Core.signUpDrop();
+    recoveryConfig = null;
     creating = false;
     error = null;
     formErrors = const {};
@@ -508,14 +754,76 @@ class _SignInScreenState extends State<SignInScreen> {
       serverError = null;
       refused = null;
     });
-    final answer = await whileBusy(
-      () => Core.signUp(
+    final prepared = await whileBusy(
+      () => Core.signUpPrepare(
         signInTo,
         email.text.trim(),
         name.text.trim(),
         typed,
       ),
     );
+    if (!mounted || !creating) {
+      await Core.signUpDrop();
+      return;
+    }
+    if (!prepared.ok) {
+      registrationAnswer(prepared);
+      return;
+    }
+    final config = await Core.serverRecoveryConfig(signInTo);
+    if (!mounted || !creating || !config.ok) {
+      await Core.signUpDrop();
+      if (mounted && creating) registrationAnswer(config);
+      return;
+    }
+    setState(() {
+      working = false;
+      strength = null;
+      hidden = true;
+      recoveryConfig = config.body;
+    });
+  }
+
+  Future<void> leaveRecovery(bool cancel) async {
+    await Core.signUpDrop();
+    if (!mounted) return;
+    setState(() {
+      recoveryConfig = null;
+      if (cancel) leaveCreating(drop: false);
+    });
+  }
+
+  Future<void> finishAccount(bool strict) async {
+    setState(() => working = true);
+    final answer = await whileBusy(() => Core.signUpFinish(strict));
+    if (!answer.ok) await Core.signUpDrop();
+    if (!mounted) {
+      if (answer.body['account'] case final String account) {
+        await Core.twoStepSetupDone(account);
+      }
+      return;
+    }
+    setState(() {
+      working = false;
+      if (answer.ok) {
+        registeredStrict = strict;
+        creating = false;
+      } else {
+        recoveryConfig = null;
+      }
+    });
+    registrationAnswer(answer);
+    // A sheet was shown, and the server never took it (DESIGN.md in the meta
+    // repo, "Settled in the web build": a sheet shown and not saved says so).
+    if (mounted && !answer.ok && !strict && answer.body['accountMade'] != true) {
+      setState(() => error = [
+        if (error case final said? when said.isNotEmpty) said,
+        "Your account wasn't made, so the recovery code you wrote down won't work. You'll get a new one when you try again.",
+      ].join(' '));
+    }
+  }
+
+  void registrationAnswer(Answer answer) {
     if (!mounted || aboutTheServer(answer)) return;
     final why = answer.body['newAccounts'];
     if (!answer.ok && (why == 'closed' || why == 'address')) {
@@ -570,6 +878,17 @@ class _SignInScreenState extends State<SignInScreen> {
     });
   }
 
+  void abandonChallenge() {
+    registeredStrict = null;
+    recoveryConfig = null;
+    secondStepAfter = null;
+    newDevice = null;
+    twoStep = null;
+    twoStepStart = null;
+    lostOffered = null;
+    losing = false;
+  }
+
   /// Android's Back goes back a step: from two-step login, the new-device
   /// check, single sign-on, or making an account to signing in, and from
   /// adding an account to the one shown, before it leaves the app. Not while
@@ -582,11 +901,21 @@ class _SignInScreenState extends State<SignInScreen> {
         deviceRequest == null &&
         sso == null &&
         ssoUnlock == null &&
-        !creating &&
+        gettingBack == null &&
+        !losing &&
+        !creating && settingUp == null &&
         widget.onCancel == null,
     onPopInvokedWithResult: (popped, _) {
       if (popped || working) return;
-      if (deviceRequest != null) {
+      if (settingUp != null) {
+        setup.currentState?.skip();
+      } else if (gettingBackKey.currentState case final back?) {
+        back.back();
+      } else if (losing) {
+        setState(() => losing = false);
+      } else if (recovery.currentState != null) {
+        recovery.currentState!.back();
+      } else if (deviceRequest != null) {
         // The request is given up, and its key with it.
         deviceSignInCalls.giveUp();
         backToPassword(null);
@@ -597,13 +926,13 @@ class _SignInScreenState extends State<SignInScreen> {
         setState(() => sso = null);
       } else if (newDevice != null) {
         setState(() {
-          newDevice = null;
+          abandonChallenge();
           error = null;
         });
       } else if (twoStep != null) {
         // The two-step screen stops a security key or Duo it was waiting on.
         setState(() {
-          twoStep = null;
+          abandonChallenge();
           error = null;
         });
       } else if (creating) {
@@ -616,6 +945,55 @@ class _SignInScreenState extends State<SignInScreen> {
   );
 
   Widget _screen(BuildContext context) {
+    if (settingUp case final account?) {
+      // After sign-up, or after a recovery that turned two-step login off
+      // (which made a new recovery code: never Strict).
+      final config = secondStepAfter ?? recoveryConfig!;
+      return SignUpSecondStep(key: setup, account: account, server: _sameServer(signInTo),
+        strict: registeredStrict ?? false, email: config['sendsEmail'] == true,
+        check: config['newDeviceCheck'] == true, done: widget.onSignedIn);
+    }
+    if (gettingBack case final back?) {
+      return GettingBackScreen(
+        key: gettingBackKey,
+        server: back.server,
+        email: back.email,
+        fixed: back.fixed,
+        resume: back.resume,
+        stage: back.stage,
+        onSignedIn: recovered,
+        onLeave: leftGettingBack,
+      );
+    }
+    if (losing) {
+      return LostSecondStepScreen(
+        onUseRecoveryCode: () => setState(() {
+          losing = false;
+          twoStepStart = Method.recoveryCode;
+        }),
+        onStage: (stage) => setState(() {
+          losing = false;
+          twoStep = null;
+          gettingBack = (
+            server: signInTo,
+            email: email.text.trim(),
+            fixed: false,
+            resume: false,
+            stage: stage,
+          );
+        }),
+        onSignedIn: (answer) {
+          setState(() => losing = false);
+          signedIn(answer);
+        },
+        onBack: () => setState(() => losing = false),
+      );
+    }
+    if (creating && recoveryConfig != null) {
+      return SignUpRecovery(key: recovery, server: signInTo, email: email.text.trim(),
+        sendsEmail: recoveryConfig!['sendsEmail'] == true, leave: leaveRecovery,
+        finish: finishAccount);
+    }
     final asked = deviceRequest;
     if (asked != null) {
       return DeviceSignInScreen(
@@ -623,7 +1001,7 @@ class _SignInScreenState extends State<SignInScreen> {
         key: ObjectKey(asked),
         server: deviceServer,
         answer: asked,
-        onSignedIn: widget.onSignedIn,
+        onSignedIn: openAfterSignIn,
         onTwoStep: (offer) => setState(() {
           deviceRequest = null;
           twoStep = offer;
@@ -636,7 +1014,7 @@ class _SignInScreenState extends State<SignInScreen> {
         key: ValueKey(account),
         email: account,
         server: signInTo,
-        onSignedIn: widget.onSignedIn,
+        onSignedIn: openAfterSignIn,
         onStartOver: startOverAfterSso,
       );
     }
@@ -646,12 +1024,12 @@ class _SignInScreenState extends State<SignInScreen> {
         // Each sign-in's check starts afresh.
         key: ObjectKey(held),
         answer: held,
-        onSignedIn: widget.onSignedIn,
+        onSignedIn: openAfterSignIn,
         onTwoStep: (offer) => setState(() {
           newDevice = null;
           twoStep = offer;
         }),
-        onStartOver: () => setState(() => newDevice = null),
+        onStartOver: () => setState(abandonChallenge),
       );
     }
     final step = twoStep;
@@ -660,7 +1038,11 @@ class _SignInScreenState extends State<SignInScreen> {
         // Each sign-in's second step starts afresh.
         key: ObjectKey(step),
         offer: step,
-        onSignedIn: widget.onSignedIn,
+        start: twoStepStart,
+        onLostSecondStep: lostOffered == true
+            ? () => setState(() => losing = true)
+            : null,
+        onSignedIn: openAfterSignIn,
         onNewDevice: (held) => setState(() {
           twoStep = null;
           newDevice = held;
@@ -669,7 +1051,7 @@ class _SignInScreenState extends State<SignInScreen> {
           twoStep = null;
           ssoUnlock = answer['email'] as String? ?? email.text.trim();
         }),
-        onStartOver: () => setState(() => twoStep = null),
+        onStartOver: () => setState(abandonChallenge),
       );
     }
     if (sso case final chosen?) {
@@ -694,6 +1076,22 @@ class _SignInScreenState extends State<SignInScreen> {
               ? null
               : 'Your organization\'s server: ${Uri.tryParse(managed!)?.host ?? managed}',
         ),
+        // Requests this device keeps for other accounts, as the app opens.
+        for (final kept in keptElsewhere)
+          if (!_isTyped(kept))
+            KeptRequestLine(
+              kept: kept,
+              account: [
+                kept['email'] as String? ?? '',
+                if (_sameServer(kept['server'] as String? ?? '') !=
+                    _sameServer(ours))
+                  Uri.tryParse(kept['server'] as String? ?? '')?.host ?? '',
+              ].where((part) => part.isNotEmpty).join(', '),
+              onGo: () => goToKept(
+                kept['server'] as String? ?? '',
+                kept['email'] as String? ?? '',
+              ),
+            ),
         if (selfHosted) _serverField(),
         TextField(
           controller: email,
@@ -702,6 +1100,7 @@ class _SignInScreenState extends State<SignInScreen> {
           autofillHints: const [AutofillHints.email],
           onChanged: (_) {
             if (emailError != null) setState(() => emailError = null);
+            askKept();
           },
           decoration: InputDecoration(
             labelText: 'Email',
@@ -709,6 +1108,13 @@ class _SignInScreenState extends State<SignInScreen> {
           ),
         ),
         const SizedBox(height: 12),
+        // A request this device keeps for the account typed: its wait,
+        // rather than starting again.
+        if (keptHere case final kept? when KeptRequestLine.offered(kept))
+          KeptRequestLine(
+            kept: kept,
+            onGo: () => goToKept(signInTo, email.text.trim()),
+          ),
         SecretCopy(
           child: TextField(
             controller: password,
@@ -737,7 +1143,12 @@ class _SignInScreenState extends State<SignInScreen> {
             ),
           ),
         ),
-        const SizedBox(height: 16),
+        forgotLink(
+          context,
+          key: const ValueKey('forgot-master-password'),
+          onPressed: working ? null : forgot,
+        ),
+        const SizedBox(height: 8),
         WorkingButton(
           label: 'Sign in',
           // Asking to sign in with a device spins its own button.
@@ -810,6 +1221,13 @@ class _SignInScreenState extends State<SignInScreen> {
     );
   }
 
+  /// Whether a request kept here is for the server and email typed, whose
+  /// own line is under the email.
+  bool _isTyped(Map<String, dynamic> kept) =>
+      _sameServer(kept['server'] as String? ?? '') == _sameServer(signInTo) &&
+      (kept['email'] as String? ?? '').toLowerCase() ==
+          email.text.trim().toLowerCase();
+
   /// A link that isn't the screen's main way on: in the muted color.
   Widget _quiet(String label, VoidCallback? onPressed) => TextButton(
     style: TextButton.styleFrom(foregroundColor: context.colors.muted),
@@ -829,11 +1247,14 @@ class _SignInScreenState extends State<SignInScreen> {
         autocorrect: false,
         // Another address is another server: what was said about the last
         // one goes, and what's known about this one shows.
-        onChanged: (_) => setState(() {
-          serverError = null;
-          refused = null;
-          leaveFormIfClosed();
-        }),
+        onChanged: (_) {
+          setState(() {
+            serverError = null;
+            refused = null;
+            leaveFormIfClosed();
+          });
+          askKept();
+        },
         decoration: InputDecoration(
           labelText: 'Server',
           hintText: 'vault.example.com',
@@ -1050,6 +1471,26 @@ class _SignInScreenState extends State<SignInScreen> {
   }
 }
 
+/// "Forgot your master password?", small, under a master password field:
+/// on the sign-in screen and the lock screen.
+Widget forgotLink(
+  BuildContext context, {
+  Key? key,
+  required VoidCallback? onPressed,
+}) => Align(
+  alignment: Alignment.centerRight,
+  child: TextButton(
+    key: key,
+    style: TextButton.styleFrom(
+      padding: const EdgeInsets.symmetric(horizontal: 4),
+      minimumSize: const Size(0, 32),
+      textStyle: const TextStyle(fontSize: 13),
+    ),
+    onPressed: onPressed,
+    child: const Text(forgotTitle),
+  ),
+);
+
 /// How strong a new master password is, as it's typed: four bars and a
 /// word, by zxcvbn in the core (the measure the web vault's and Health's
 /// is): weak in red, good in amber, strong in green, as an item's password
@@ -1120,10 +1561,34 @@ class UnlockScreen extends StatefulWidget {
     this.menu,
     this.promptBiometric = false,
     this.onPrompted,
+    this.onForgot,
+    this.onReset,
+    this.recoveryWaiting = false,
+    this.notice,
   });
 
   final String email;
   final String server;
+
+  /// What happened to the account while nobody could see it, said over the
+  /// field: whether its master password changed, or that locking ended a
+  /// sign-in to it (main.dart).
+  final String? Function(BuildContext)? notice;
+
+  /// Someone is getting back into this account (recovery_notices.dart,
+  /// `LockedRecoveries`): one line says so, with nothing about the request
+  /// while it's locked.
+  final bool recoveryWaiting;
+
+  /// "Forgot your master password?": getting back into this account by its
+  /// server and email (getting_back.dart). Nothing is signed out (the web
+  /// build's review, RW-R7); its finish signs this account in again here.
+  final VoidCallback? onForgot;
+
+  /// "Set a new master password on this device" (unlocked_reset.dart), or
+  /// "I don't remember it" at a "do you still remember it" check: the
+  /// unlock made for it opened the vault, and the reset's pages come next.
+  final VoidCallback? onReset;
 
   /// On a phone, as the app opens or comes back to the front locked: ask
   /// for the biometric by itself, once ([onPrompted] says it was), rather
@@ -1169,12 +1634,36 @@ class _UnlockScreenState extends State<UnlockScreen> {
   /// The prompt asked for by itself is up ([promptIfAsked]).
   bool prompting = false;
 
+  /// "Do you still remember it" is due (core/src/remember_check.rs), and
+  /// asks for the master password this time while a PIN or biometrics is
+  /// on ([checking]), until "Not now".
+  bool rememberDue = false;
+  bool get checking => rememberKnown && rememberDue && (pinOn || method != null);
+
+  /// Whether the core has said if the check is due: not while it's busy
+  /// with a slower call (a sync) as the screen opens. Until it has, the
+  /// screen asks for the master password, without saying the check is due,
+  /// and then offers the PIN or biometrics by itself if it isn't.
+  bool rememberKnown = true;
+
   @override
   void initState() {
     super.initState();
     if (_measuring) {
       WidgetsBinding.instance.addPostFrameCallback((_) => unlock());
     } else {
+      // While the core is busy with a slower call, the master password is
+      // asked for until the check says otherwise.
+      final account = Core.account;
+      final check = Core().rememberCheckIfFree(account);
+      rememberKnown = check != null;
+      rememberDue = check?['due'] == true;
+      if (check == null) {
+        Core.rememberCheckLater(account).then((answer) {
+          if (!mounted || account != Core.account) return;
+          rememberChecked(answer.body['due'] == true);
+        });
+      }
       Core.biometricStatus().then((status) {
         if (!mounted) return;
         final setUp = status['status'] == 'setUp';
@@ -1191,8 +1680,10 @@ class _UnlockScreenState extends State<UnlockScreen> {
       Core.pinStatus().then((status) {
         if (!mounted || status['status'] != 'on') return;
         // The PIN's field, unless the person is already typing their
-        // master password (or unlocking): then only the way to it.
-        final switching = !working && password.text.isEmpty;
+        // master password (or unlocking), or the check asks for it: then
+        // only the way to it.
+        final switching =
+            !working && password.text.isEmpty && rememberKnown && !rememberDue;
         setState(() {
           pinOn = true;
           if (switching) usingPin = true;
@@ -1203,6 +1694,22 @@ class _UnlockScreenState extends State<UnlockScreen> {
         }
       });
     }
+  }
+
+  /// The check said, after the screen opened while the core was busy: if
+  /// it isn't due, the PIN's field or the biometric prompt comes by itself,
+  /// unless the person has started typing their master password, which
+  /// stays.
+  void rememberChecked(bool due) {
+    final switching = !due && !working && password.text.isEmpty;
+    setState(() {
+      rememberKnown = true;
+      rememberDue = due;
+      if (switching && pinOn) usingPin = true;
+    });
+    if (!switching) return;
+    if (pinOn && (!isPhone || method == null)) focusField();
+    if (method != null) promptIfAsked();
   }
 
   /// The field shown, once it's drawn: the PIN's or the master password's.
@@ -1250,7 +1757,9 @@ class _UnlockScreenState extends State<UnlockScreen> {
         !widget.promptBiometric ||
         method == null ||
         working ||
-        prompting) {
+        prompting ||
+        !rememberKnown ||
+        checking) {
       return;
     }
     prompting = true;
@@ -1307,6 +1816,55 @@ class _UnlockScreenState extends State<UnlockScreen> {
     focusField();
   }
 
+  /// "Forgot your master password?" under the master password: the
+  /// recovery code's path ([UnlockScreen.onForgot]), after the reset from a
+  /// device that still unlocks where that applies ([resetFromThisDevice]).
+  Future<void> forgot() async {
+    password.clear();
+    if (await resetFromThisDevice()) return;
+    if (mounted) widget.onForgot?.call();
+  }
+
+  /// The reset from a device that still unlocks (DESIGN.md in the meta
+  /// repo, "A device that still unlocks (D47.5)"; unlocked_reset.dart): where
+  /// this account's PIN or biometrics are on ([pinOn], [method]), "Set a new
+  /// master password on this device" first, beside "Use my recovery code".
+  /// True when it took over (or the person picked neither); false for the
+  /// recovery code's path.
+  Future<bool> resetFromThisDevice() async {
+    if (widget.onReset == null || (!pinOn && method == null)) return false;
+    final way = await askHowToGetBackIn(context);
+    if (way == 'code') return false;
+    if (way == 'here') await resetHere();
+    return true;
+  }
+
+  /// The unlock made for the reset ([unlockForReset]), then its pages
+  /// ([UnlockScreen.onReset]).
+  Future<void> resetHere() async {
+    password.clear();
+    setState(() => error = null);
+    final unlocked = await unlockForReset(
+      context,
+      locked: true,
+      pinOn: pinOn,
+      method: method,
+    );
+    if (unlocked && mounted) widget.onReset?.call();
+  }
+
+  /// "Not now" to the check: it asks again in a day; the PIN and
+  /// biometrics as on any other day.
+  void notNow() {
+    Core().rememberCheckNotNow(Core.account);
+    setState(() {
+      rememberDue = false;
+      error = null;
+      if (pinOn && password.text.isEmpty) usingPin = true;
+    });
+    focusField();
+  }
+
   Future<void> unlock() async {
     final typed = password.text;
     password.clear();
@@ -1336,7 +1894,33 @@ class _UnlockScreenState extends State<UnlockScreen> {
         widget.email,
         detail: Uri.tryParse(widget.server)?.host ?? widget.server,
       ),
-      if (usingPin)
+      if (widget.recoveryWaiting) ...[
+        lockedRecoveryLine(context),
+        const SizedBox(height: 16),
+      ],
+      if (widget.notice?.call(context) case final said?)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 16),
+          child: Semantics(
+            liveRegion: true,
+            child: Text(
+              said,
+              key: const ValueKey('lock-screen-notice'),
+              textAlign: TextAlign.center,
+            ),
+          ),
+        ),
+      if (checking)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 14),
+          child: Text(
+            rememberedWords,
+            key: const ValueKey('remember-check'),
+            textAlign: TextAlign.center,
+            style: TextStyle(color: context.colors.muted, fontSize: 14),
+          ),
+        ),
+      if (usingPin && !checking && rememberKnown)
         SecretCopy(
           child: TextField(
             key: const ValueKey('unlock-pin'),
@@ -1397,13 +1981,39 @@ class _UnlockScreenState extends State<UnlockScreen> {
             ),
           ),
         ),
-      const SizedBox(height: 16),
+      if ((!usingPin || checking || !rememberKnown) && widget.onForgot != null)
+        forgotLink(
+          context,
+          key: const ValueKey('forgot-master-password'),
+          onPressed: working ? null : forgot,
+        ),
+      SizedBox(
+        height:
+            (!usingPin || checking || !rememberKnown) &&
+                widget.onForgot != null
+            ? 8
+            : 16,
+      ),
       WorkingButton(
         label: 'Unlock',
         working: working,
-        onPressed: usingPin ? unlockWithPin : unlock,
+        onPressed: usingPin && !checking && rememberKnown
+            ? unlockWithPin
+            : unlock,
       ),
-      if (pinOn)
+      if (checking) ...[
+        TextButton(
+          key: const ValueKey('remember-check-not-now'),
+          onPressed: working ? null : notNow,
+          child: const Text('Not now'),
+        ),
+        if (widget.onReset != null)
+          TextButton(
+            key: const ValueKey('remember-check-forgot'),
+            onPressed: working ? null : resetHere,
+            child: const Text(dontRemember),
+          ),
+      ] else if (pinOn && rememberKnown)
         TextButton(
           key: const ValueKey('pin-or-password'),
           onPressed: working ? null : () => usePin(!usingPin),
@@ -1413,7 +2023,7 @@ class _UnlockScreenState extends State<UnlockScreen> {
                 : 'Use your PIN instead',
           ),
         ),
-      if (method != null) ...[
+      if (method != null && !checking && rememberKnown) ...[
         const SizedBox(height: 10),
         OutlinedButton.icon(
           // As tall as Unlock above it.
@@ -1455,5 +2065,34 @@ class _UnlockScreenState extends State<UnlockScreen> {
         child: const Text('Sign out'),
       ),
     ],
+  );
+}
+
+/// The lock screen's line while someone is getting back into the account:
+/// read out as it shows.
+Widget lockedRecoveryLine(BuildContext context) {
+  final scheme = Theme.of(context).colorScheme;
+  return Semantics(
+    liveRegion: true,
+    child: Container(
+      key: const ValueKey('locked-recovery-line'),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: scheme.errorContainer,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.shield_outlined, color: scheme.onErrorContainer),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              lockedLine,
+              style: TextStyle(color: scheme.onErrorContainer),
+            ),
+          ),
+        ],
+      ),
+    ),
   );
 }

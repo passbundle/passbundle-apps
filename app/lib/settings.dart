@@ -10,8 +10,11 @@
 // The account shown, and signing out of it, which says which; on a phone,
 // importing and exporting a file (transfer.dart), and the web vault.
 // Sign-ins from other devices waiting for an answer
-// (sign_in_requests.dart). On Android and the Mac, updates from PassBundle's
-// releases (updates.dart). On macOS and Windows, whether screenshots of
+// (sign_in_requests.dart). An account's Security: its own "Change master
+// password" where it has one (account_password.dart), "Getting back in"
+// (getting_back_in.dart), and "Sign-in history" (sign_in_history.dart). On
+// Android and the Mac, updates from PassBundle's releases (updates.dart). On
+// macOS and Windows, whether screenshots of
 // PassBundle are allowed (window_chrome.dart). The plans, where the server
 // enforces them (plan.dart). On a phone, which organizations see how many of
 // the person's own passwords are weak, reused, or exposed (own_health.dart),
@@ -31,16 +34,19 @@
 // shown, on computers and Android, "Restore a backup" ([RestoreScreen]).
 import 'package:flutter/material.dart';
 
+import 'account_password.dart';
 import 'accounts.dart';
 import 'autofill_offer.dart';
 import 'closed_reminders.dart';
 import 'core.dart';
+import 'getting_back_in.dart';
 import 'icons.dart';
 import 'local_vault.dart';
 import 'own_health.dart';
 import 'passkey_ask_again.dart';
 import 'pin.dart';
 import 'plan.dart';
+import 'sign_in_history.dart';
 import 'sign_in_requests.dart';
 import 'theme.dart';
 import 'transfer.dart';
@@ -158,59 +164,110 @@ class SettingsList extends StatefulWidget {
 
 class _SettingsListState extends State<SettingsList> {
   final core = Core();
-  late Map<String, dynamic> preferences = core.preferences();
-  late final Map<String, dynamic> policy = core.lockPolicy();
+  late Map<String, dynamic> preferences;
+  late Map<String, dynamic> policy;
 
   /// On a phone, the organizations whose admins see how many of the
   /// person's own passwords are weak, reused, or exposed (own_health.dart).
-  late final List<String> seenBy = isPhone && !widget.local
-      ? core.ownHealthSeenBy()
-      : const [];
+  late List<String> seenBy;
 
   /// The account's organizations that see what the person does with their
   /// items here, by name ([activityLine]).
-  late final List<String> activitySeenBy = widget.local
-      ? const []
-      : core.activitySeenBy();
+  late List<String> activitySeenBy;
   Map<String, dynamic>? status;
 
   /// Unlocking with a PIN, as the core says (Core.pinStatus).
   Map<String, dynamic>? pin;
 
   /// Whether PassBundle's windows may be in screenshots (macOS and Windows).
-  late bool screenshots = keepsOutOfScreenshots && core.screenshotsAllowed();
+  late bool screenshots;
 
   /// Browsers trusted for Android's autofill (none elsewhere).
   List<Map<String, String>> browsers = const [];
 
   /// A local vault's: when it was last backed up (`pb_local_backup_status`),
   /// read again once one is saved.
-  late Map<String, dynamic> backupStatus = widget.local
-      ? core.localBackupStatus(Core.account)
-      : const {};
+  late Map<String, dynamic> backupStatus;
 
   /// A local vault's website icon setting (`pb_local_icons`): its own, the
   /// device's, and whether they're on for it.
-  late Map<String, dynamic> localIcons = widget.local
-      ? core.localIcons(Core.account)
-      : const {};
+  late Map<String, dynamic> localIcons;
 
   /// The device's website icon setting, for the local vaults that use it.
-  late bool localIconsDevice = core.localIconsDevice();
+  late bool localIconsDevice;
 
   /// Restoring a backup, where the app has local vaults: whether this
   /// device allows it now, and why not (`pb_local_allowed`), asked first.
   VoidCallback? get onRestore => widget.onRestore ?? widget.menu?.onRestore;
-  late final Map<String, dynamic>? restoreAllowed = onRestore == null
-      ? null
-      : core.localVaultsAllowed();
+  late Map<String, dynamic>? restoreAllowed;
+
+  /// Whether what's above is read ([read]): "Syncing..." in its place until
+  /// then, while a slower call (a sync) has the core.
+  bool ready = false;
+  late final reader = WhenFree(() {
+    if (!mounted || !read()) return !mounted;
+    setState(() {});
+    return true;
+  });
+
+  /// Reads the settings, if the core is free: false while it's busy.
+  bool read() {
+    final read = core.ifFree(
+      () => (
+        preferences: core.preferences(),
+        policy: core.lockPolicy(),
+        seenBy: isPhone && !widget.local
+            ? core.ownHealthSeenBy()
+            : const <String>[],
+        activitySeenBy: widget.local
+            ? const <String>[]
+            : core.activitySeenBy(),
+        screenshots: keepsOutOfScreenshots && core.screenshotsAllowed(),
+        backupStatus: widget.local
+            ? core.localBackupStatus(Core.account)
+            : const <String, dynamic>{},
+        localIcons: widget.local
+            ? core.localIcons(Core.account)
+            : const <String, dynamic>{},
+        localIconsDevice: core.localIconsDevice(),
+        restoreAllowed: onRestore == null ? null : core.localVaultsAllowed(),
+      ),
+    );
+    if (read == null) return false;
+    preferences = read.preferences;
+    policy = read.policy;
+    seenBy = read.seenBy;
+    activitySeenBy = read.activitySeenBy;
+    screenshots = read.screenshots;
+    backupStatus = read.backupStatus;
+    localIcons = read.localIcons;
+    localIconsDevice = read.localIconsDevice;
+    restoreAllowed = read.restoreAllowed;
+    ready = true;
+    return true;
+  }
+
+  @override
+  void dispose() {
+    reader.stop();
+    super.dispose();
+  }
+
+  /// The account has a master password (`Core.recoveryFlags`): its own
+  /// "Change master password" shows, beside Getting back in.
+  bool masterPassword = false;
   bool working = false;
   String? note;
   late ThemeMode? mode = widget.mode;
 
   void choose(Map<String, dynamic> changes) {
     final next = {...preferences, ...changes};
-    final answer = core.setPreferences(next);
+    final answer = core.ifFree(() => core.setPreferences(next));
+    if (answer == null) {
+      // Nothing waits for a slower call (a sync): the person tries again.
+      setState(() => note = 'Syncing... Try again in a moment.');
+      return;
+    }
     setState(() {
       if (answer.ok) {
         preferences = next;
@@ -224,6 +281,14 @@ class _SettingsListState extends State<SettingsList> {
   @override
   void initState() {
     super.initState();
+    if (!read()) reader.start();
+    if (!widget.local && widget.email != null) {
+      Core.recoveryFlags(Core.account).then((flags) {
+        if (mounted && flags.body['masterPassword'] == true) {
+          setState(() => masterPassword = true);
+        }
+      });
+    }
     refresh();
   }
 
@@ -632,6 +697,13 @@ class _SettingsListState extends State<SettingsList> {
 
   @override
   Widget build(BuildContext context) {
+    if (!ready) {
+      // Back and Lock work meanwhile; it fills in once the core is free.
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 48),
+        child: Center(key: Key('settings-syncing'), child: Text('Syncing...')),
+      );
+    }
     final scheme = Theme.of(context).colorScheme;
     final sleepNote = [
       if (!isPhone) 'Or when its screen locks',
@@ -770,6 +842,45 @@ class _SettingsListState extends State<SettingsList> {
           SignInRequestsSettings(
             email: email,
             touchIdOn: isMac && status?['status'] == 'setUp',
+          ),
+        // The account's master password, how it gets back in, and where
+        // it's signed in (account_password.dart, getting_back_in.dart,
+        // sign_in_history.dart). A local vault has its own Change master
+        // password, and none of the rest.
+        if (!widget.local && email != null && webVault != null)
+          SettingsGroup(
+            key: const ValueKey('settings-security'),
+            title: 'Security',
+            children: [
+              if (masterPassword)
+                ListTile(
+                  key: const ValueKey('settings-account-password'),
+                  leading: const Icon(Icons.password_rounded),
+                  title: const Text('Change master password'),
+                  onTap: () => changeAccountPassword(
+                    context,
+                    account: Core.account,
+                    email: email,
+                  ),
+                ),
+              ListTile(
+                key: const ValueKey('settings-getting-back-in'),
+                leading: const Icon(Icons.support_outlined),
+                title: const Text('Getting back in'),
+                onTap: () => openGettingBackIn(
+                  context,
+                  account: Core.account,
+                  email: email,
+                  server: webVault,
+                ),
+              ),
+              ListTile(
+                key: const ValueKey('settings-sign-in-history'),
+                leading: const Icon(Icons.history_rounded),
+                title: const Text('Sign-in history'),
+                onTap: () => openSignInHistory(context, account: Core.account),
+              ),
+            ],
           ),
         // Asking again before a passkey sign-in: the account's own setting,
         // and what its organizations ask (meta DESIGN.md, "Asking again

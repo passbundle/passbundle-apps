@@ -251,6 +251,7 @@ fn every_call_on(on: &On, walked: &mut Walked) {
         // An account's: a server, the account's keys, organizations, Send,
         // version history, sign-in requests, and push.
         put("pb_sync", pb_sync(id));
+        put("pb_sync_opening", pb_sync_opening(id));
         put("pb_sync_settings", pb_sync_settings(id));
         put(
             "pb_recovery_at_unlock",
@@ -275,6 +276,114 @@ fn every_call_on(on: &On, walked: &mut Walked) {
             pb_set_passkey_ask_again(id, every_site.as_ptr(), none.as_ptr(), not_it.as_ptr()),
         );
         // The same: an account isn't deleted, and nothing is sent.
+        put("pb_signing_key_check", pb_signing_key_check(id));
+        put("pb_recovery_flags", pb_recovery_flags(id));
+        put("pb_recovery_flags_now", pb_recovery_flags_now(id));
+        put("pb_recovered_notice", pb_recovered_notice(id));
+        put(
+            "pb_recovered_notice_seen",
+            pb_recovered_notice_seen(id, gone.as_ptr()),
+        );
+        put(
+            "pb_recovered_not_me",
+            pb_recovered_not_me(id, gone.as_ptr()),
+        );
+        put("pb_recovery_settings", pb_recovery_settings(id));
+        put(
+            "pb_recovery_set_waits",
+            pb_recovery_set_waits(id, not_it.as_ptr(), -1, -1),
+        );
+        put(
+            "pb_recovery_new_code",
+            pb_recovery_new_code(id, not_it.as_ptr()),
+        );
+        put("pb_recovery_new_code_save", pb_recovery_new_code_save(id));
+        put("pb_recovery_new_code_drop", pb_recovery_new_code_drop(id));
+        put(
+            "pb_recovery_code_off",
+            pb_recovery_code_off(id, not_it.as_ptr()),
+        );
+        put(
+            "pb_recovery_strict_on",
+            pb_recovery_strict_on(id, not_it.as_ptr()),
+        );
+        put(
+            "pb_recovery_strict_off",
+            pb_recovery_strict_off(id, not_it.as_ptr(), false),
+        );
+        put("pb_recovery_waiting", pb_recovery_waiting(id));
+        let its_me = c("itsMe");
+        put(
+            "pb_recovery_seen",
+            pb_recovery_seen(id, gone.as_ptr(), its_me.as_ptr()),
+        );
+        put("pb_recovery_waiting_kept", pb_recovery_waiting_kept(id));
+        put("pb_recovery_waiting_now", pb_recovery_waiting_now(id));
+        put("pb_recovery_cancel", pb_recovery_cancel(id, gone.as_ptr()));
+        put("pb_sign_ins", pb_sign_ins(id));
+        put("pb_sign_out_device", pb_sign_out_device(id, gone.as_ptr()));
+        put("pb_two_step_checkup", pb_two_step_checkup(id));
+        put(
+            "pb_two_step_checkup_not_now",
+            pb_two_step_checkup_not_now(id),
+        );
+        put(
+            "pb_two_step_checkup_answer",
+            pb_two_step_checkup_answer(id, 0, not_it.as_ptr()),
+        );
+        put(
+            "pb_two_step_checkup_key_request",
+            pb_two_step_checkup_key_request(id),
+        );
+        put(
+            "pb_two_step_checkup_key_answer",
+            pb_two_step_checkup_key_answer(id, none.as_ptr(), false),
+        );
+        put("pb_two_step_skipped", pb_two_step_skipped(id));
+        put("pb_two_step_setup_done", pb_two_step_setup_done(id));
+        put("pb_authenticator_start", pb_authenticator_start(id));
+        put(
+            "pb_authenticator_finish",
+            pb_authenticator_finish(id, not_it.as_ptr(), not_it.as_ptr()),
+        );
+        put(
+            "pb_change_master_password",
+            pb_change_master_password(id, not_it.as_ptr(), not_it.as_ptr()),
+        );
+        // A new master password from this device: nothing unlocked it for
+        // one, so nothing is sent.
+        put(
+            "pb_reset_confirm_pin",
+            pb_reset_confirm_pin(id, not_it.as_ptr()),
+        );
+        put("pb_reset_challenge", pb_reset_challenge(id, false, -1));
+        put(
+            "pb_reset_email_code",
+            pb_reset_email_code(id, not_it.as_ptr()),
+        );
+        put(
+            "pb_reset_new_password",
+            pb_reset_new_password(id, not_it.as_ptr()),
+        );
+        put("pb_reset_save", pb_reset_save(id, -1, none.as_ptr()));
+        put("pb_reset_key_request", pb_reset_key_request(id));
+        put(
+            "pb_reset_key_answer",
+            pb_reset_key_answer(id, none.as_ptr(), false),
+        );
+        put("pb_reset_duo_address", pb_reset_duo_address(id));
+        put(
+            "pb_reset_duo_finish",
+            pb_reset_duo_finish(id, none.as_ptr()),
+        );
+        put("pb_reset_leave", pb_reset_leave(id));
+        put("pb_remember_check", pb_remember_check(id));
+        put("pb_remember_check_now", pb_remember_check_now(id));
+        put("pb_remember_check_not_now", pb_remember_check_not_now(id));
+        put(
+            "pb_two_step_skipped_not_now",
+            pb_two_step_skipped_not_now(id),
+        );
         put("pb_delete_account", pb_delete_account(id, not_it.as_ptr()));
         put("pb_plans", pb_plans(id));
         put("pb_own_health_seen_by", pb_own_health_seen_by(id));
@@ -355,6 +464,7 @@ fn every_call_on(on: &On, walked: &mut Walked) {
             "pb_confirm_approval_with_biometric",
             pb_confirm_approval_with_biometric(id),
         );
+        put("pb_reset_confirm_biometric", pb_reset_confirm_biometric(id));
         put("pb_approvals", pb_approvals(id));
         put("pb_set_approvals", pb_set_approvals(id, yes.as_ptr()));
         let hash = c("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
@@ -385,10 +495,15 @@ fn every_call_on(on: &On, walked: &mut Walked) {
         let pin = c("4826");
         put("pb_pin_set", pb_pin_set(id, typed.as_ptr(), pin.as_ptr()));
         put("pb_pin_unlock", pb_pin_unlock(id, pin.as_ptr()));
+        put("pb_reset_unlock_pin", pb_reset_unlock_pin(id, pin.as_ptr()));
         put("pb_pin_remove", pb_pin_remove(id));
+        put("pb_pin_turned_off_said", pb_pin_turned_off_said(id));
+        put("pb_access_lost", pb_access_lost(id));
+        put("pb_access_lost_said", pb_access_lost_said(id));
         put("pb_biometric_status", pb_biometric_status(id));
         put("pb_biometric_enroll", pb_biometric_enroll(id));
         put("pb_biometric_unlock", pb_biometric_unlock(id));
+        put("pb_reset_unlock_biometric", pb_reset_unlock_biometric(id));
         put("pb_biometric_remove", pb_biometric_remove(id));
         let to_import = file("import.json");
         put(
@@ -443,12 +558,17 @@ fn every_call_on(on: &On, walked: &mut Walked) {
             walked.put("pb_unlock_with_key", answer(why));
             let why = pb_confirm_approval_with_key(id, wrong.as_ptr(), wrong.len());
             walked.put("pb_confirm_approval_with_key", answer(why));
+            let why = pb_reset_unlock_with_key(id, wrong.as_ptr(), wrong.len());
+            walked.put("pb_reset_unlock_with_key", answer(why));
+            let why = pb_reset_confirm_with_key(id, wrong.as_ptr(), wrong.len());
+            walked.put("pb_reset_confirm_with_key", answer(why));
         }
         let mut put = |name: &str, ptr: *mut c_char| walked.put(name, answer(ptr));
 
         // Across every account. All accounts lists the vault's own items,
         // as its own list has them now (a local vault's from piece 7).
         put("pb_accounts", pb_accounts());
+        put("pb_accounts_now", pb_accounts_now());
         put("pb_list beside pb_list_all", pb_list(id, none.as_ptr()));
         put("pb_list_all", pb_list_all(none.as_ptr()));
         let passkey = c(&json!({
@@ -464,11 +584,41 @@ fn every_call_on(on: &On, walked: &mut Walked) {
     }
 }
 
+/// Getting back into an account (getting_back.rs): by server and email,
+/// never a vault's id, since the account may not be on this device. The
+/// account's walk makes each (`the_same_calls_on_an_account_are_written_down`).
+const GETTING_BACK: &str = "getting back into an account: by server and email, never a vault's id";
+
 /// The calls that aren't about a vault, and why: the walk doesn't make
 /// them.
-const NOT_ABOUT_A_VAULT: [(&str, &str); 66] = [
+const NOT_ABOUT_A_VAULT: [(&str, &str); 99] = [
     ("pb_sign_in", "signing in to an account"),
-    ("pb_sign_up", "making an account"),
+    ("pb_recovery_start", GETTING_BACK),
+    ("pb_recovery_second_step", GETTING_BACK),
+    ("pb_recovery_key_request", GETTING_BACK),
+    ("pb_recovery_key_answer", GETTING_BACK),
+    ("pb_recovery_lost_second_step", GETTING_BACK),
+    ("pb_recovery_email_code", GETTING_BACK),
+    ("pb_recovery_kept", GETTING_BACK),
+    ("pb_recovery_kept_all", GETTING_BACK),
+    ("pb_recovery_status", GETTING_BACK),
+    ("pb_recovery_forget", GETTING_BACK),
+    ("pb_recovery_release", GETTING_BACK),
+    ("pb_recovery_new_password", GETTING_BACK),
+    ("pb_recovery_new_sheet", GETTING_BACK),
+    ("pb_recovery_finish", GETTING_BACK),
+    ("pb_recovery_leave", GETTING_BACK),
+    ("pb_lost_second_step_start", GETTING_BACK),
+    ("pb_lost_second_step_finish", GETTING_BACK),
+    ("pb_sign_up_prepare", "making an account"),
+    ("pb_sign_up_recovery_code", "making an account"),
+    ("pb_sign_up_forget_code", "making an account"),
+    ("pb_sign_up_finish", "making an account"),
+    ("pb_sign_up_drop", "making an account"),
+    ("pb_server_recovery_config", "checking a server"),
+    ("pb_recovery_after_cancel", "wording after cancellation"),
+    ("pb_qr", "encoding text"),
+    ("pb_test_signup_sheet", "a test hook"),
     ("pb_finish_sign_in", "signing in: two-step login"),
     ("pb_sign_in_with_device", "signing in with another device"),
     ("pb_device_sign_in_status", "signing in with another device"),
@@ -569,6 +719,14 @@ const NOT_ABOUT_A_VAULT: [(&str, &str); 66] = [
     ("pb_test_browsers", "a test hook"),
     ("pb_test_browsers_read", "a test hook"),
     ("pb_test_managed", "a test hook"),
+    ("pb_test_busy", "a test hook"),
+    ("pb_test_hold", "a test hook"),
+    ("pb_test_held", "a test hook"),
+    ("pb_test_let_go", "a test hook"),
+    ("pb_if_free", "how the screens' next calls wait, for any vault"),
+    ("pb_test_os_quiet", "a test hook"),
+    ("pb_test_used_ago", "a test hook"),
+    ("pb_test_waits_first", "a test hook"),
     (
         "pb_test_network",
         "a test hook: the recorder, for the app's tests",
@@ -614,6 +772,14 @@ fn built_elsewhere() -> Vec<(String, &'static str)> {
             (
                 "pb_confirm_approval_with_key",
                 "the Mac's and the iPhone's only: approving a sign-in, an account's, so it refuses a local vault's id",
+            ),
+            (
+                "pb_reset_unlock_with_key",
+                "the Mac's and the iPhone's only: the unlock made for a new master password from this device, an account's, so it refuses a local vault's id",
+            ),
+            (
+                "pb_reset_confirm_with_key",
+                "the Mac's and the iPhone's only: the unlock made for a new master password from this device, an account's, so it refuses a local vault's id",
             ),
         ] {
             elsewhere.push((name.to_owned(), why));
@@ -1520,6 +1686,8 @@ fn every_call_on_a_local_vault_sends_nothing_and_each_refusal_says_so() {
     // The account menu: the vault made, named and shown, then the one found
     // as the app opened, which local.json doesn't list (piece 7).
     let menu = get("pb_accounts");
+    // Not busy: the same as `pb_accounts`.
+    assert_eq!(get("pb_accounts_now"), menu);
     assert_eq!(menu["active"], json!(id));
     let listed = menu["accounts"].as_array().unwrap();
     assert_eq!(listed.len(), 2, "{menu}");
@@ -1560,6 +1728,7 @@ fn every_call_on_a_local_vault_sends_nothing_and_each_refusal_says_so() {
     for (name, words) in [
         ("pb_sign_out", ACCOUNT),
         ("pb_sync", ACCOUNT),
+        ("pb_sync_opening", ACCOUNT),
         ("pb_sync_settings", ACCOUNT),
         ("pb_recovery_at_unlock", ACCOUNT),
         ("pb_dismiss_two_step_nudge", ACCOUNT),
@@ -1567,6 +1736,57 @@ fn every_call_on_a_local_vault_sends_nothing_and_each_refusal_says_so() {
         ("pb_master_password_leaked_said", ACCOUNT),
         ("pb_passkey_ask_again", ACCOUNT),
         ("pb_set_passkey_ask_again", ACCOUNT),
+        ("pb_signing_key_check", ACCOUNT),
+        ("pb_recovery_flags", ACCOUNT),
+        ("pb_recovery_flags_now", ACCOUNT),
+        ("pb_recovered_notice", ACCOUNT),
+        ("pb_recovered_notice_seen", ACCOUNT),
+        ("pb_recovered_not_me", ACCOUNT),
+        ("pb_recovery_settings", ACCOUNT),
+        ("pb_recovery_set_waits", ACCOUNT),
+        ("pb_recovery_new_code", ACCOUNT),
+        ("pb_recovery_new_code_save", ACCOUNT),
+        ("pb_recovery_new_code_drop", ACCOUNT),
+        ("pb_recovery_code_off", ACCOUNT),
+        ("pb_recovery_strict_on", ACCOUNT),
+        ("pb_recovery_strict_off", ACCOUNT),
+        ("pb_recovery_waiting", ACCOUNT),
+        ("pb_recovery_seen", ACCOUNT),
+        ("pb_recovery_waiting_kept", ACCOUNT),
+        ("pb_recovery_waiting_now", ACCOUNT),
+        ("pb_recovery_cancel", ACCOUNT),
+        ("pb_sign_ins", ACCOUNT),
+        ("pb_sign_out_device", ACCOUNT),
+        ("pb_two_step_checkup", ACCOUNT),
+        ("pb_two_step_checkup_not_now", ACCOUNT),
+        ("pb_two_step_checkup_answer", ACCOUNT),
+        ("pb_two_step_checkup_key_request", ACCOUNT),
+        ("pb_two_step_checkup_key_answer", ACCOUNT),
+        ("pb_two_step_skipped", ACCOUNT),
+        ("pb_two_step_setup_done", ACCOUNT),
+        ("pb_authenticator_start", ACCOUNT),
+        ("pb_authenticator_finish", ACCOUNT),
+        ("pb_change_master_password", ACCOUNT),
+        ("pb_reset_confirm_pin", ACCOUNT),
+        ("pb_pin_turned_off_said", ACCOUNT),
+        ("pb_access_lost", ACCOUNT),
+        ("pb_access_lost_said", ACCOUNT),
+        ("pb_reset_unlock_pin", ACCOUNT),
+        ("pb_reset_unlock_biometric", ACCOUNT),
+        ("pb_reset_confirm_biometric", ACCOUNT),
+        ("pb_reset_challenge", ACCOUNT),
+        ("pb_reset_email_code", ACCOUNT),
+        ("pb_reset_new_password", ACCOUNT),
+        ("pb_reset_save", ACCOUNT),
+        ("pb_reset_key_request", ACCOUNT),
+        ("pb_reset_key_answer", ACCOUNT),
+        ("pb_reset_duo_address", ACCOUNT),
+        ("pb_reset_duo_finish", ACCOUNT),
+        ("pb_reset_leave", ACCOUNT),
+        ("pb_remember_check", ACCOUNT),
+        ("pb_remember_check_now", ACCOUNT),
+        ("pb_remember_check_not_now", ACCOUNT),
+        ("pb_two_step_skipped_not_now", ACCOUNT),
         ("pb_delete_account", ACCOUNT),
         ("pb_plans", ACCOUNT),
         ("pb_own_health_seen_by", ACCOUNT),
@@ -1623,6 +1843,8 @@ fn every_call_on_a_local_vault_sends_nothing_and_each_refusal_says_so() {
         assert_eq!(get("pb_user_key")["given"], true);
         assert_eq!(get("pb_unlock_with_key"), "");
         assert_eq!(get("pb_confirm_approval_with_key"), ACCOUNT);
+        assert_eq!(get("pb_reset_unlock_with_key"), ACCOUNT);
+        assert_eq!(get("pb_reset_confirm_with_key"), ACCOUNT);
     }
 
     // Every function is made here, or listed with why.
@@ -2051,6 +2273,8 @@ fn the_same_calls_on_an_account_are_written_down() {
         dir: dir.clone(),
     };
     let mut walked = Walked::default();
+    // First: the stand-in's thread doesn't outlive every call below.
+    getting_back(&url, &email, &mut walked);
     every_call_on(&on, &mut walked);
     unsafe {
         let account = c(&id);
@@ -2073,5 +2297,309 @@ fn the_same_calls_on_an_account_are_written_down() {
     for (name, answer) in &walked.answers {
         assert_ne!(answer["local"], true, "{name}: {answer}");
     }
+    // Unlocked with the master password: no unlock made for a reset, so
+    // its challenge sends nothing.
+    assert_eq!(
+        walked.get("pb_reset_challenge")["error"],
+        "Unlock again to set a new master password on this device."
+    );
+    assert!(
+        !asked.iter().any(|a| a.contains("without-current")),
+        "{asked:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Getting back into the walk's account, by its server and email: each call
+/// answers what it has to with nothing started (nothing is sent for words
+/// that aren't a code, or for steps with none before them), and the one with
+/// a code's words goes to the account's server (whose stand-in answers it as
+/// a sign-in, which isn't a step).
+fn getting_back(url: &str, email: &str, walked: &mut Walked) {
+    let (server, mail) = (c(url), c(email));
+    let none = c("");
+    let not_words = c("not a recovery code");
+    let key = passbundle_core::crypto::SymmetricKey::generate();
+    let words = c(&passbundle_core::recovery_code::make(&key).unwrap().code);
+    let mut put = |name: &str, ptr: *mut c_char| walked.put(name, answer(ptr));
+    unsafe {
+        put(
+            "pb_recovery_kept",
+            pb_recovery_kept(server.as_ptr(), mail.as_ptr()),
+        );
+        put("pb_recovery_kept_all", pb_recovery_kept_all());
+        put(
+            "pb_recovery_status",
+            pb_recovery_status(server.as_ptr(), mail.as_ptr()),
+        );
+        put(
+            "pb_recovery_forget",
+            pb_recovery_forget(server.as_ptr(), mail.as_ptr()),
+        );
+        put(
+            "pb_recovery_start not words",
+            pb_recovery_start(server.as_ptr(), mail.as_ptr(), not_words.as_ptr(), false),
+        );
+        put(
+            "pb_recovery_start",
+            pb_recovery_start(server.as_ptr(), mail.as_ptr(), words.as_ptr(), false),
+        );
+        put(
+            "pb_recovery_second_step",
+            pb_recovery_second_step(0, none.as_ptr()),
+        );
+        put("pb_recovery_key_request", pb_recovery_key_request());
+        put(
+            "pb_recovery_key_answer",
+            pb_recovery_key_answer(none.as_ptr(), false),
+        );
+        put(
+            "pb_recovery_lost_second_step",
+            pb_recovery_lost_second_step(),
+        );
+        let code = c("12345678");
+        put(
+            "pb_recovery_email_code",
+            pb_recovery_email_code(code.as_ptr()),
+        );
+        put(
+            "pb_recovery_release",
+            pb_recovery_release(server.as_ptr(), mail.as_ptr(), words.as_ptr()),
+        );
+        let password = c("Seven mallards fly west past 25 yellow boats!");
+        put(
+            "pb_recovery_new_password",
+            pb_recovery_new_password(password.as_ptr()),
+        );
+        put("pb_recovery_new_sheet", pb_recovery_new_sheet());
+        put("pb_recovery_finish", pb_recovery_finish());
+        put("pb_recovery_leave", pb_recovery_leave());
+        put("pb_lost_second_step_start", pb_lost_second_step_start());
+        put(
+            "pb_lost_second_step_finish",
+            pb_lost_second_step_finish(server.as_ptr(), mail.as_ptr(), password.as_ptr()),
+        );
+    }
+    let said = |name: &str| {
+        walked.get(name)["error"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    assert_eq!(
+        walked.get("pb_recovery_kept"),
+        &json!({ "ok": true, "kept": null })
+    );
+    assert_eq!(
+        walked.get("pb_recovery_kept_all"),
+        &json!({ "ok": true, "kept": [] })
+    );
+    assert_eq!(walked.get("pb_recovery_forget"), &json!({ "ok": true }));
+    assert_eq!(walked.get("pb_recovery_leave"), &json!({ "ok": true }));
+    let nothing_kept = "PassBundle on this device isn't getting back into that account. Start again with your recovery code.";
+    assert_eq!(said("pb_recovery_status"), nothing_kept);
+    assert_eq!(said("pb_lost_second_step_finish"), nothing_kept);
+    assert_eq!(
+        said("pb_recovery_start not words"),
+        "Word 1 isn't one of the recovery code's words. Check it."
+    );
+    // Its answer is a sign-in's, not a step's: unreadable, and nothing kept.
+    assert_eq!(walked.get("pb_recovery_start")["ok"], false);
+    assert!(said("pb_recovery_start").contains("account recovery answer"));
+    let steps_first = "Start getting back in with your recovery code first.";
+    for name in [
+        "pb_recovery_key_request",
+        "pb_recovery_lost_second_step",
+        "pb_recovery_email_code",
+    ] {
+        assert_eq!(said(name), steps_first, "{name}");
+    }
+    assert_eq!(
+        said("pb_recovery_second_step"),
+        "Enter the code from your authenticator app."
+    );
+    assert_eq!(
+        said("pb_recovery_key_answer"),
+        "Ask for the security key check first."
+    );
+    let open_first = "Type your recovery code again to open your vault first.";
+    for name in [
+        "pb_recovery_new_password",
+        "pb_recovery_new_sheet",
+        "pb_recovery_finish",
+    ] {
+        assert_eq!(said(name), open_first, "{name}");
+    }
+    assert_eq!(said("pb_recovery_release"), nothing_kept);
+    assert_eq!(
+        said("pb_lost_second_step_start"),
+        "Sign in with your master password first, then choose I lost my second step."
+    );
+}
+
+/// The phones' autofill right after its unlock (`pb_recovery_waiting_now`;
+/// the review, RA-R4): it asks the account's server what's waiting, so a
+/// request that started since the app's last list is counted, and the count
+/// kept is the server's now. Signed out, nothing is asked, and the answer
+/// says it wasn't. A stand-in of its own: the walk's above stops answering
+/// partway through.
+#[test]
+fn autofill_after_an_unlock_asks_what_is_waiting() {
+    let v = core_vectors();
+    let email = v["account"]["salt"].as_str().unwrap().to_owned();
+    let password = v["account"]["password"].as_str().unwrap().to_owned();
+    let account = v["account"]["pbkdf2"].clone();
+    // Nothing the first time it's asked (the app's own list), then a
+    // request from another device.
+    let asked_waiting = std::sync::atomic::AtomicUsize::new(0);
+    let open = json!({"id": "r1", "kind": "code", "stage": "waiting",
+        "startedAt": "2026-12-23T10:41:00.000000Z", "endsAt": "2026-12-26T10:41:00.000000Z",
+        "thisDevice": false, "approved": false, "endsTwoStep": false, "mayCancel": true,
+        "device": "Web vault in Firefox", "deviceType": 10, "ipAddress": null,
+        "location": null, "organization": null});
+    let (url, log) =
+        stand_in::stand_in_answering(vec![], &[], move |method, path| match (method, path) {
+            ("GET", "/api/keykeeper/recovery/waiting") => {
+                let first = asked_waiting.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+                let data = if first { json!([]) } else { json!([open]) };
+                Some((
+                    200,
+                    json!({"data": data, "recent": [],
+                        "waits": {"code": {"hours": 72, "lowered": null},
+                            "secondStep": {"hours": 168, "lowered": null}},
+                        "notice": null, "serverDate": "2026-12-23T10:41:00.000000Z",
+                        "locationSource": null}),
+                ))
+            }
+            ("POST", "/identity/accounts/prelogin") => Some((200, account["prelogin"].clone())),
+            ("POST", "/identity/connect/token") => Some((
+                200,
+                json!({
+                    "access_token": "a.b.c", "expires_in": 3600, "refresh_token": "next",
+                    "token_type": "Bearer", "Key": account["protectedUserKey"],
+                }),
+            )),
+            _ => None,
+        });
+    let network = Recorder::start(Mode::Record);
+    let dir = folder("autofill-asks");
+    let app = c(dir.to_str().unwrap());
+    unsafe {
+        answer(pb_open(app.as_ptr(), true));
+        let (server, mail, typed) = (c(&url), c(&email), c(&password));
+        let signed_in = answer(pb_sign_in(server.as_ptr(), mail.as_ptr(), typed.as_ptr()));
+        assert_eq!(signed_in["step"], "done", "{signed_in}");
+        let id = c(signed_in["account"].as_str().unwrap());
+        let listed = answer(pb_recovery_waiting(id.as_ptr()));
+        assert_eq!(listed["data"], json!([]), "{listed}");
+        assert_eq!(answer(pb_recovery_waiting_kept(id.as_ptr()))["waiting"], 0);
+        // What the app last heard said nothing waited; the server says one
+        // does now.
+        assert_eq!(
+            answer(pb_recovery_waiting_now(id.as_ptr())),
+            json!({"ok": true, "waiting": 1, "asked": true})
+        );
+        assert_eq!(answer(pb_recovery_waiting_kept(id.as_ptr()))["waiting"], 1);
+        // Signed out: nothing asked.
+        answer(pb_sign_out(id.as_ptr()));
+        let gone = answer(pb_recovery_waiting_now(id.as_ptr()));
+        assert_ne!(gone["asked"], true, "{gone}");
+    }
+    drop(network);
+    let asked: Vec<String> = log.lock().unwrap().iter().map(|(a, _)| a.clone()).collect();
+    let lists = asked
+        .iter()
+        .filter(|a| a.as_str() == "GET /api/keykeeper/recovery/waiting")
+        .count();
+    assert_eq!(lists, 2, "{asked:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Autofill's ask after an unlock never holds the core while it waits on the
+/// server (the recheck's RA2-1): an unlock's session has no access token
+/// yet, so the ask refreshes it first, and with the server slow, another
+/// call meanwhile (here every account's items; on Android, the list
+/// autofill hands back opens the core first, on its main thread; on the
+/// iPhone, a picked login's password) answers at once.
+#[test]
+fn another_call_does_not_wait_for_autofills_ask() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+    let v = core_vectors();
+    let email = v["account"]["salt"].as_str().unwrap().to_owned();
+    let password = v["account"]["password"].as_str().unwrap().to_owned();
+    let account = v["account"]["pbkdf2"].clone();
+    let slow = Arc::new(AtomicBool::new(false));
+    let slow_server = slow.clone();
+    let (url, _log) = stand_in::stand_in_answering(vec![], &[], move |method, path| {
+        match (method, path) {
+            ("GET", "/api/keykeeper/recovery/waiting") => Some((
+                200,
+                json!({"data": [], "recent": [],
+                    "waits": {"code": {"hours": 72, "lowered": null},
+                        "secondStep": {"hours": 168, "lowered": null}},
+                    "notice": null, "serverDate": "2026-12-23T10:41:00.000000Z",
+                    "locationSource": null}),
+            )),
+            ("POST", "/identity/accounts/prelogin") => Some((200, account["prelogin"].clone())),
+            ("POST", "/identity/connect/token") => {
+                // A slow server (a proxy waiting on it) once autofill asks.
+                if slow_server.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_secs(6));
+                }
+                Some((
+                    200,
+                    json!({
+                        "access_token": "a.b.c", "expires_in": 3600, "refresh_token": "next",
+                        "token_type": "Bearer", "Key": account["protectedUserKey"],
+                    }),
+                ))
+            }
+            _ => None,
+        }
+    });
+    let network = Recorder::start(Mode::Record);
+    let dir = folder("autofill-lock");
+    let app = c(dir.to_str().unwrap());
+    unsafe {
+        answer(pb_open(app.as_ptr(), true));
+        let (server, mail, typed) = (c(&url), c(&email), c(&password));
+        let signed_in = answer(pb_sign_in(server.as_ptr(), mail.as_ptr(), typed.as_ptr()));
+        assert_eq!(signed_in["step"], "done", "{signed_in}");
+        let id = c(signed_in["account"].as_str().unwrap());
+        // Locked, then unlocked as autofill unlocks it.
+        answer(pb_lock(id.as_ptr()));
+        let unlocked = answer(pb_unlock(id.as_ptr(), typed.as_ptr()));
+        assert_eq!(unlocked["ok"], true, "{unlocked}");
+        slow.store(true, Ordering::SeqCst);
+        let asking_for = id.clone();
+        let asking = std::thread::spawn(move || {
+            let started = Instant::now();
+            let now = answer(pb_recovery_waiting_now(asking_for.as_ptr()));
+            (now, started.elapsed())
+        });
+        std::thread::sleep(Duration::from_millis(500));
+        let started = Instant::now();
+        let query = c("");
+        let listed = answer(pb_list_all(query.as_ptr()));
+        let waited = started.elapsed();
+        let (now, asked_in) = asking.join().unwrap();
+        assert!(listed.as_array().is_some_and(|l| !l.is_empty()), "{listed}");
+        assert!(
+            waited < Duration::from_secs(2),
+            "another call waited {waited:?} for autofill's ask ({now} in {asked_in:?})"
+        );
+        // The ask itself gives up within its few seconds, counting what
+        // the app last heard.
+        assert!(asked_in < Duration::from_secs(6), "{now} in {asked_in:?}");
+        assert_eq!(now["ok"], true, "{now}");
+        // With the server back, the next ask is answered.
+        slow.store(false, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(1500));
+        let again = answer(pb_recovery_waiting_now(id.as_ptr()));
+        assert_eq!(again, json!({"ok": true, "waiting": 0, "asked": true}));
+    }
+    drop(network);
     let _ = std::fs::remove_dir_all(&dir);
 }

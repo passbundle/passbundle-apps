@@ -114,7 +114,7 @@ Future<Answer> _upload(
   void letGo() {
     if (!uploadHasCore) return;
     uploadHasCore = false;
-    busy.value = false;
+    busy.value = slowCallRunning;
   }
 
   void poll() {

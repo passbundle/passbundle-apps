@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::access_lost::{self, AccessLost};
 use crate::autolock::Preferences;
 use crate::error::{Error, Result};
 use crate::generator;
@@ -117,6 +118,10 @@ const SEALED_REFRESH_TOKEN: &str = "session.sealed";
 
 /// The expiration reminders a phone has waiting for the account (expiration.rs).
 const REMINDER_SCHEDULE: &str = "schedule.json";
+
+/// Marks a kept sync whose session the server ended (`end_session`), until
+/// the next one: an empty file.
+const SESSION_ENDED: &str = "session-ended";
 
 impl Store {
     /// The app's own folder: the OS's local app data folder (AppData\Local on
@@ -256,13 +261,98 @@ impl Store {
         )
     }
 
-    /// The last sync, as the server sent it.
+    /// The last sync, as the server sent it. Once the server has ended the
+    /// session, what organizations shared isn't in it, for any reader and
+    /// from the moment that's marked (`end_session`).
     pub fn sync(&self) -> Option<String> {
-        self.read("sync.json")
+        let text = self.read("sync.json")?;
+        Some(match self.session_ended() {
+            true => access_lost::without_shared(&text).unwrap_or(text),
+            false => text,
+        })
     }
 
     pub fn save_sync(&self, text: &str) -> Result<()> {
-        self.write("sync.json", text)
+        self.write("sync.json", text)?;
+        // Only once it's written: stopped before, the old one still reads
+        // without what was shared.
+        self.remove(SESSION_ENDED);
+        Ok(())
+    }
+
+    fn session_ended(&self) -> bool {
+        self.path(SESSION_ENDED).is_some_and(|p| p.is_file())
+    }
+
+    /// The server ended the session: what organizations shared leaves the
+    /// kept sync, and the reminders kept for its items, until the next one
+    /// comes (access_lost.rs). Marked first, by a file of its own, so
+    /// stopping partway loses none of it: the kept sync reads without it at
+    /// once (`sync`), and `finish_ended_session` does the rest, now or the
+    /// next time the app opens. An error is that it couldn't be marked.
+    /// Nothing changes for an account that's in no organization.
+    pub(crate) fn end_session(&self) -> Result<()> {
+        let shared = self
+            .read("sync.json")
+            .is_some_and(|text| access_lost::without_shared(&text).is_some());
+        if shared {
+            self.write(SESSION_ENDED, "")?;
+            let _ = self.finish_ended_session();
+        }
+        Ok(())
+    }
+
+    /// What `end_session` marked and didn't get to. The kept sync keeps its
+    /// time, which says how old the copy is. One that can't be read or
+    /// written now stays marked, for the next time.
+    pub(crate) fn finish_ended_session(&self) -> Result<()> {
+        if !self.session_ended() {
+            return Ok(());
+        }
+        let kept = self.read_existing("sync.json").map_err(disk)?;
+        if let Some(own) = kept.and_then(|text| access_lost::without_shared(&text)) {
+            let ids = access_lost::item_ids(&own);
+            let mut shown = self.shown_reminders();
+            shown.retain(|id, _| ids.contains(id));
+            let _ = self.save_shown_reminders(&shown);
+            if self.has_reminder_schedule() {
+                let mut schedule = self.reminder_schedule();
+                schedule
+                    .values_mut()
+                    .for_each(|due| due.retain(|id, _| ids.contains(id)));
+                schedule.retain(|_, due| !due.is_empty());
+                let _ = self.save_reminder_schedule(&schedule);
+            }
+            let path = self.path("sync.json").ok_or(Error::SignedOut)?;
+            let synced = fs::metadata(&path).and_then(|m| m.modified());
+            self.write("sync.json", &own)?;
+            if let Ok(synced) = synced {
+                let _ = fs::OpenOptions::new()
+                    .write(true)
+                    .open(&path)
+                    .and_then(|file| file.set_modified(synced));
+            }
+        }
+        self.remove(SESSION_ENDED);
+        Ok(())
+    }
+
+    /// What the person can't reach anymore and hasn't been told
+    /// (access_lost.rs).
+    pub(crate) fn access_lost(&self) -> AccessLost {
+        self.read(access_lost::FILE)
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn save_access_lost(&self, lost: &AccessLost) -> Result<()> {
+        if lost.is_empty() {
+            return self.remove_existing(access_lost::FILE);
+        }
+        self.write(
+            access_lost::FILE,
+            &serde_json::to_string_pretty(lost).expect("a notice always serializes"),
+        )
     }
 
     /// How long ago the last sync was kept, by its file's time.
@@ -300,6 +390,9 @@ impl Store {
             REMINDER_SCHEDULE,
             SEALED_REFRESH_TOKEN,
             crate::pin::FILE,
+            crate::master_password_policy::WEAK,
+            SESSION_ENDED,
+            access_lost::FILE,
         ] {
             self.remove(name);
         }

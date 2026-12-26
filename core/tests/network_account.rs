@@ -19,6 +19,7 @@ use std::time::Duration;
 use passbundle_core::activity::Event;
 use passbundle_core::app::{App, Step as SignInStep};
 use passbundle_core::asset_links;
+use passbundle_core::crypto::SymmetricKey;
 use passbundle_core::error::Error;
 use passbundle_core::health::OwnCounts;
 use passbundle_core::kdf::Prelogin;
@@ -82,7 +83,8 @@ fn paths() -> BTreeSet<Vec<String>> {
     // Windows' git gives the source Windows' line endings.
     let code = include_str!("../src/server.rs").replace("\r\n", "\n");
     let (code, _) = code.split_once("\n#[cfg(test)]\nmod tests {").unwrap();
-    code.lines()
+    let paths: BTreeSet<Vec<String>> = code
+        .lines()
         .filter(|line| !line.trim_start().starts_with("//"))
         .flat_map(|line| line.split('"').skip(1).step_by(2))
         .filter(|text| {
@@ -96,7 +98,9 @@ fn paths() -> BTreeSet<Vec<String>> {
                 .map(str::to_owned)
                 .collect()
         })
-        .collect()
+        .collect();
+    assert!(paths.len() > 50, "read from server.rs: {paths:?}");
+    paths
 }
 
 fn parts(path: &str) -> impl Iterator<Item = &str> {
@@ -153,6 +157,73 @@ fn signed_in(server: &Server, password: &str) -> Session {
     }
 }
 
+/// Account recovery requests shared by the network and redirect walks.
+fn recovery_requests() -> Vec<passbundle_core::server::RecoveryRequest<'static>> {
+    use passbundle_core::server::RecoveryRequest::*;
+    vec![
+        Challenge,
+        Register {
+            hash: "hash",
+            public: "public",
+            challenge: "challenge",
+            signature: "signature",
+        },
+        Settings,
+        WayBack,
+        TrustedContacts,
+        Waits {
+            hash: "hash",
+            code: Some(72),
+            second: None,
+        },
+        Code {
+            hash: "hash",
+            proof: "proof",
+            wrap: "wrap",
+        },
+        CodeOff("hash"),
+        StrictOn("hash"),
+        StrictOff("hash", false),
+        Waiting,
+        Cancel("request-1"),
+        NotMe("request-1"),
+        SignIns,
+        SignOut("device-1"),
+        Checkup,
+        KeyRequest,
+        Check(0, "123456"),
+        Authenticator("hash"),
+        Activate {
+            key: "key",
+            code: "123456",
+            verification: "test",
+        },
+        Password {
+            current: "hash",
+            new: "new",
+            key: "wrap",
+        },
+        ResetChallenge {
+            send_code: false,
+            provider: Some(1),
+        },
+        Reset {
+            hash: "hash",
+            key: "wrap",
+            kdf: &RESET_KDF,
+            challenge: "challenge",
+            signature: "signature",
+            email_code: Some("12345678"),
+            second_step: Some((0, "123456")),
+        },
+    ]
+}
+
+/// The KDF settings a reset's request carries.
+const RESET_KDF: passbundle_core::kdf::Kdf = passbundle_core::kdf::Kdf::Pbkdf2 {
+    iterations: 600_000,
+};
+
 /// Every call the core has to the account's server. Each one's answer is
 /// read by its own tests, so here it may be one the call refuses: that it
 /// was asked, and written down, is what counts.
@@ -172,6 +243,7 @@ fn call_everything(server: &Server, session: &mut Session, password: &str) {
     let _ = server.settings(session);
     let _ = server.save_settings(session, "2.a|b|c");
     let _ = server.own_health_seen_by(session);
+    let _ = server.two_step_needed(session);
     let counts = OwnCounts {
         logins: 1,
         weak: 0,
@@ -182,6 +254,31 @@ fn call_everything(server: &Server, session: &mut Session, password: &str) {
     let _ = server.dismiss_two_step_nudge(session);
     let _ = server.set_passkey_ask_again(session, "chosenSites", Some("2.a|b|c"), "hash");
     let _ = server.delete_account(session, "hash");
+    let _ = server.recovery_config();
+    for request in recovery_requests() {
+        let _ = server.recovery(session, request);
+    }
+    // Getting back in (getting_back.rs): the recovery code's grant, a
+    // request's status, the finish, and the password grant after a lost
+    // second step's wait (its start is `ask_for_a_code`'s).
+    let _ = server.recovery_code_grant(
+        &[("username", EMAIL), ("keykeeperRecoveryProof", "proof")],
+        &["proof"],
+    );
+    let _ = server.recovery_status("request-1", "token");
+    let key = SymmetricKey::generate();
+    let _ = server.recovery_finish("session", json!({}), &key, &key);
+    let prelogin: Prelogin =
+        serde_json::from_value(core_vectors()["account"]["pbkdf2"]["prelogin"].clone()).unwrap();
+    let _ = server.sign_in_past_lost_second_step(
+        &prelogin,
+        EMAIL,
+        password,
+        &[
+            ("keykeeperRecoveryId", "request-1"),
+            ("keykeeperRecoveryToken", "token"),
+        ],
+    );
     let _ = server.organization_keys(session, ORG);
     let wrapped = core_vectors()["keys"]["encryptedOrganizationKey"].clone();
     let _ = server.enroll_in_recovery(session, ORG, "user-1", wrapped.as_str().unwrap());
@@ -250,13 +347,15 @@ fn wait_for_approval(url: &str, password: &str) {
     let _ = server.new_device_email(&mut pending);
 }
 
-/// Two-step login with a code by email.
+/// Two-step login with a code by email, and "I lost my second step" on the
+/// same sign-in (getting_back.rs).
 fn ask_for_a_code(url: &str, password: &str) {
     let server = Server::new(url, Device::this_one("d")).unwrap();
-    let Ok(SignIn::NeedsTwoFactor(pending)) = server.sign_in(EMAIL, password) else {
+    let Ok(SignIn::NeedsTwoFactor(mut pending)) = server.sign_in(EMAIL, password) else {
         panic!("the stand-in asks for a second step");
     };
     server.send_email_code(&pending).unwrap();
+    let _ = server.send_lost_second_step(&mut pending, &[("keykeeperLostSecondStep", "start")]);
 }
 
 /// An updater's settings for a stand-in for GitHub, with nothing installed.
@@ -299,7 +398,6 @@ fn every_kind_of_request_an_account_makes_is_written_down_for_its_server() {
     });
 
     let paths = paths();
-    assert!(paths.len() > 50, "read from server.rs: {paths:?}");
     let mut covered = BTreeSet::new();
     let network = Recorder::start(Mode::Record);
     let mut check = |url: &str, log: &Asked| {
@@ -468,11 +566,46 @@ fn no_request_an_account_makes_follows_a_redirect() {
     // there. Plain HTTP elsewhere isn't said.
     let not_a_server = Err(Error::NotAServer(host.clone()));
     assert_eq!(server.check(), not_a_server);
+    assert_eq!(server.recovery_config().map(|_| ()), not_a_server);
+    for request in recovery_requests() {
+        redirected(
+            "recovery",
+            server.recovery(&mut session, request).map(|_| ()),
+        );
+    }
     assert_eq!(server.prelogin(EMAIL).map(|_| ()), not_a_server);
     assert_eq!(server.sign_in(EMAIL, password).map(|_| ()), not_a_server);
 
     let prelogin: Prelogin =
         serde_json::from_value(v["account"]["pbkdf2"]["prelogin"].clone()).unwrap();
+    redirected(
+        "recovery code grant",
+        server
+            .recovery_code_grant(&[("username", EMAIL)], &[])
+            .map(|_| ()),
+    );
+    redirected(
+        "recovery status",
+        server.recovery_status("request-1", "token").map(|_| ()),
+    );
+    let key = SymmetricKey::generate();
+    redirected(
+        "recovery finish",
+        server
+            .recovery_finish("session", json!({}), &key, &key)
+            .map(|_| ()),
+    );
+    redirected(
+        "lost second step",
+        server
+            .sign_in_past_lost_second_step(
+                &prelogin,
+                EMAIL,
+                password,
+                &[("keykeeperLostSecondStep", "start")],
+            )
+            .map(|_| ()),
+    );
     let account = NewAccount::make("new@example.test", None, password).unwrap();
     let some = || "thing-1".to_owned();
     let token = session.access_token.clone();
@@ -512,6 +645,10 @@ fn no_request_an_account_makes_follows_a_redirect() {
     redirected(
         "health seen",
         server.own_health_seen_by(&mut session).map(|_| ()),
+    );
+    redirected(
+        "two-step login needed",
+        server.two_step_needed(&mut session).map(|_| ()),
     );
     let counts = OwnCounts {
         logins: 1,

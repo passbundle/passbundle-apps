@@ -5,6 +5,8 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.Parcelable
 import android.text.InputType
 import android.view.KeyEvent
@@ -27,7 +29,8 @@ import org.json.JSONObject
  * in a dialog here first (docs/core.md, "Asking for the master password
  * again"). An app that isn't a browser PassBundle knows asks here, in
  * PassBundle's own dialog, before its web domain counts (Browsers.kt).
- * Signed out, it opens PassBundle to sign in.
+ * Signed out, it opens PassBundle to sign in. After unlocking, where someone
+ * is getting back into the account, one line says so first, with Review.
  */
 class FillActivity : Activity() {
     companion object {
@@ -44,6 +47,8 @@ class FillActivity : Activity() {
         const val UNLOCK = "unlock"
         const val TRUST = "trust"
         const val SIGN_IN = "signIn"
+        /** How long the list waits for the server's answer after an unlock, at most. */
+        const val ASKS_FOR_MS = 5_000L
 
         /** How long the fill's own check waits for checking an app's sites (AppSites.kt). */
         private const val SITES_WAIT_MS = 2000L
@@ -128,6 +133,53 @@ class FillActivity : Activity() {
     }
 
     /**
+     * After unlocking here: the phone asks the account's server what's
+     * waiting first, with the session the unlock opened (Core.recoveryWaitingNow,
+     * off the main thread; where it can't be asked, what the app last heard),
+     * and where a request to get into the account isn't this device's own
+     * (DESIGN.md in the meta repo, "Notices and Cancel"), one line says so,
+     * with Review, which opens PassBundle, whose vault prompts for it; Not
+     * now goes on to the list. A server that hasn't answered within a few
+     * seconds doesn't hold the list up: it comes without the line, and the
+     * app's vault asks again as it opens.
+     */
+    private fun afterUnlock(fields: Fields, account: String) {
+        var settled = false
+        fun settle(now: JSONObject?) {
+            if (settled || isFinishing || isDestroyed) return
+            settled = true
+            showRecoveryLine(fields, now)
+        }
+        Handler(Looper.getMainLooper()).postDelayed({ settle(null) }, ASKS_FOR_MS)
+        Thread {
+            val now = runCatching { JSONObject(Core.recoveryWaitingNow(account) ?: "{}") }.getOrNull()
+            runOnUiThread { settle(now) }
+        }.start()
+    }
+
+    private fun showRecoveryLine(fields: Fields, now: JSONObject?) {
+        if (now == null || !Unlocking.recoveryWaiting(now.optBoolean("ok"), now.optInt("waiting"))) {
+            return handBackList(fields)
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("PassBundle")
+            .setMessage(Unlocking.RECOVERY_LINE)
+            .setPositiveButton("Review") { _, _ ->
+                startActivity(
+                    Intent(this, MainActivity::class.java)
+                        .setAction(Push.OPEN)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                )
+                finishWith(null)
+            }
+            .setNegativeButton("Not now") { _, _ -> handBackList(fields) }
+            .setOnCancelListener { handBackList(fields) }
+            .create()
+        keepPrivate(dialog)
+        dialog.show()
+    }
+
+    /**
      * After unlocking, or trusting a browser: the list to pick from, built
      * the same as when the vault was open (Responses.entries, where every
      * entry is a pick holding no value), never a fill nobody picked; on the
@@ -185,11 +237,11 @@ class FillActivity : Activity() {
         val dialog = AlertDialog.Builder(this)
             .setTitle("PassBundle")
             .setMessage(Unlocking.asks(kind))
-            .setView(password)
             .setPositiveButton("Continue") { _, _ -> confirm(fields, account, item, kind, password) }
             .setNegativeButton("Cancel") { _, _ -> finishWith(null) }
             .setOnCancelListener { finishWith(null) }
             .create()
+        dialog.setField(password)
         password.setOnEditorActionListener { _, action, _ ->
             if (action != EditorInfo.IME_ACTION_GO) return@setOnEditorActionListener false
             dialog.dismiss()
@@ -282,7 +334,7 @@ class FillActivity : Activity() {
         }
         Biometric.unlock(this, account) { unlocked, error ->
             if (isFinishing || isDestroyed) return@unlock
-            if (unlocked) return@unlock handBackList(fields)
+            if (unlocked) return@unlock afterUnlock(fields, account)
             // "Use master password", or the biometric unlock is off now.
             unlockWithMasterPassword(fields, account, label, error)
         }
@@ -300,12 +352,12 @@ class FillActivity : Activity() {
         val dialog = AlertDialog.Builder(this)
             .setTitle("Unlock PassBundle")
             .setMessage(Unlocking.message(label, why))
-            .setView(password)
             // Its listener is set once it shows, so a wrong password keeps it open.
             .setPositiveButton("Unlock", null)
             .setNegativeButton("Cancel") { _, _ -> finishWith(null) }
             .setOnCancelListener { finishWith(null) }
             .create()
+        dialog.setField(password)
         var unlocking = false
         fun submit() {
             if (unlocking) return
@@ -322,7 +374,7 @@ class FillActivity : Activity() {
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     if (answer?.optBoolean("ok") == true) {
                         dialog.dismiss()
-                        return@runOnUiThread handBackList(fields)
+                        return@runOnUiThread afterUnlock(fields, account)
                     }
                     // What went wrong, said in the dialog itself, and asked again.
                     unlocking = false
