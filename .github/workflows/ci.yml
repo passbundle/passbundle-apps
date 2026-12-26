@@ -351,6 +351,8 @@ jobs:
         run: python3 tools/check-sheet.py
       - name: The strace check's own tests
         run: python3 tools/check-strace-test.py
+      - name: The own tests of the check that every test reported a result
+        run: python3 tools/check-tests-ran-test.py
 
   vectors:
     # The test vectors in core/tests/vectors and
@@ -1028,6 +1030,33 @@ jobs:
           git clone --quiet --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
           test "$(git -C "$RUNNER_TEMP/flutter" rev-parse HEAD)" = "$FLUTTER_COMMIT"
           echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      # Flutter runs each test file in a process of its own, with Dart's
+      # profiler on, and on Windows Dart 3.13's profiler can end that process
+      # with nothing printed: it reads another thread's stack without seeing
+      # where that one stops (https://github.com/dart-lang/sdk/issues/64640).
+      # Nothing here reads a profile. PassBundle itself isn't affected: a
+      # release build has the profiler fixed at off, and takes no setting for
+      # it. `flutter test` has no option for this either, so the one line that
+      # turns it on goes, before Flutter's first call, which compiles its tool.
+      # tools/check-tests-ran.py sees that it's off (--no-profiler).
+      #
+      # This step and --no-profiler can go when FLUTTER_VERSION's Dart has that
+      # fixed. The other systems and the releases use Flutter as it is.
+      - name: No Dart profiler in the processes that run the tests (Windows)
+        if: matrix.platform == 'windows'
+        run: |
+          written_for=5fc346839b5d0eef006ed8404392afb4dfae428d
+          file=packages/flutter_tools/lib/src/test/flutter_tester_device.dart
+          line="if (debuggingOptions.enableDartProfiling) '--enable-dart-profiling',"
+          cd "$RUNNER_TEMP/flutter"
+          if [ "$(git rev-parse HEAD)" != "$written_for" ] || [ "$(grep -cF -- "$line" "$file")" != 1 ]; then
+            echo "This step was written for Flutter $written_for, and this is another one." >&2
+            echo "If its Dart has https://github.com/dart-lang/sdk/issues/64640 fixed, take out this step, and --no-profiler below." >&2
+            echo "If not, find the line that turns the profiler on in $file, and put it and the new commit here." >&2
+            exit 1
+          fi
+          sed -i "/'--enable-dart-profiling',/d" "$file"
+          git diff
       - name: Turn off analytics
         run: |
           $FLUTTER config --no-analytics
@@ -1038,11 +1067,28 @@ jobs:
           # The phone tests' fixtures, which aren't committed.
           tools/phone-test-fixtures.sh
           cd app && $FLUTTER analyze
+      # Flutter doesn't say which test file it was when one's process ends
+      # before its tests do, so tools/check-tests-ran.py does. On Windows it
+      # also needs Flutter's long output (-v), which is only kept in tests.txt.
       - name: Tests, against the real core
+        id: tests
         working-directory: app
         run: |
           export PB_TEST_AGENT="$GITHUB_WORKSPACE/agent/target/debug/passbundle-agent$( [ "$RUNNER_OS" = Windows ] && echo .exe)"
-          PB_CORE_LIB="$GITHUB_WORKSPACE/${{ matrix.lib }}" $FLUTTER test --exclude-tags screenshots
+          export PB_CORE_LIB="$GITHUB_WORKSPACE/${{ matrix.lib }}"
+          tests=(test --exclude-tags screenshots --file-reporter json:tests.json)
+          ended=0
+          if [ "${{ matrix.platform }}" = windows ]; then
+            $FLUTTER -v "${tests[@]}" 2>&1 | tee tests.txt | grep --line-buffered -v "^\[[ +]" || ended=$?
+            python ../tools/check-tests-ran.py --report tests.json --output tests.txt --windows --no-profiler || ended=1
+          else
+            $FLUTTER "${tests[@]}" 2>&1 | tee tests.txt || ended=$?
+            python3 ../tools/check-tests-ran.py --report tests.json --output tests.txt || ended=1
+          fi
+          exit "$ended"
+      - name: The end of the tests' long output (Windows)
+        if: failure() && steps.tests.outcome == 'failure' && matrix.platform == 'windows'
+        run: tail -n 80 app/tests.txt
       # The first screen, making a vault that stays on this computer, using
       # it, and deleting it, through the real app (a debug build of
       # app/integration_test/local_vault_test.dart) under strace, following
