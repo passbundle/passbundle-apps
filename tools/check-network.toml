@@ -207,6 +207,10 @@ why = "Tests against a real server on this computer: what another device, a Send
 uses = ["std::net::TcpListener", "std::net::TcpStream"]
 why = "Tests of a slow connection: a stand-in for the server, on this computer, that can leave a request unanswered."
 
+["core/tests/waiting_sign_in.rs"]
+uses = ["tiny_http"]
+why = "Tests: a stand-in for the server, on this computer."
+
 ["core/tests/support/attachment.rs"]
 uses = ["ureq"]
 why = "Tests: uploads a file to the test's server as the other apps do."
@@ -336,6 +340,10 @@ uses = ["HttpServer"]
 why = "Tests: a stand-in for the server, on this computer."
 
 ["app/test/sign_up_recovery_test.dart"]
+uses = ["HttpServer"]
+why = "Tests: a stand-in for the server, on this computer."
+
+["app/test/signing_in_again_test.dart"]
 uses = ["HttpServer"]
 why = "Tests: a stand-in for the server, on this computer."
 
