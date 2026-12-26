@@ -2,7 +2,8 @@
 // say), what the screens ask on a timer skips a turn instead of waiting on
 // the screens' own isolate, the calls that may wait for the server run on an
 // isolate of their own, and the busy flag stays up until every slow call is
-// done. The core is kept busy on purpose here (`Core.testBusy`, a test hook).
+// done. The core is kept busy on purpose here, until the test lets go of it
+// (support.dart, `holdCore`).
 import 'dart:async';
 import 'dart:io';
 
@@ -17,9 +18,6 @@ import 'package:passbundle/widgets.dart';
 
 import 'support.dart';
 
-/// How long the core is kept busy: far longer than anything here may take.
-const busyFor = 1500;
-
 /// The longest the screens' isolate may be kept here.
 const quick = Duration(milliseconds: 400);
 
@@ -30,25 +28,27 @@ void main() {
     'the sign-in requests and recovery checks on a timer skip a turn while the core is busy',
     (tester) async {
       openSample();
-      Core().testBusy(busyFor);
-      final requests = Stopwatch()..start();
-      final listed = CoreSignInRequests().list();
-      requests.stop();
-      expect(requests.elapsed, lessThan(quick));
-      final answer = await tester.runAsync(() => listed);
-      expect(answer!.ok, isFalse);
+      await expectQuick(limit: quick, () async {
+        await holdCore(tester);
+        final requests = Stopwatch()..start();
+        final listed = CoreSignInRequests().list();
+        requests.stop();
+        expectNoWait();
+        final answer = await tester.runAsync(() => listed);
+        expect(answer!.ok, isFalse);
 
-      Core().testBusy(busyFor);
-      final notices = RecoveryNotices();
-      final checked = Stopwatch()..start();
-      notices.start();
-      checked.stop();
-      notices.stop();
-      expect(checked.elapsed, lessThan(quick));
-      // Let that call end before the next test opens the core.
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: busyFor)),
-      );
+        final notices = RecoveryNotices();
+        final checked = Stopwatch()..start();
+        notices.start();
+        checked.stop();
+        notices.stop();
+        expectNoWait();
+        await letCoreGo(tester);
+        return {
+          'the sign-in requests': requests.elapsed,
+          'the recovery checks': checked.elapsed,
+        };
+      });
     },
   );
 
@@ -85,14 +85,18 @@ void main() {
       await tester.pumpAndSettle();
       // Leaving the generator sends its choices; with the core busy, that
       // call is still under way here.
-      Core().testBusy(busyFor);
+      await holdCore(tester);
       await tester.tap(find.byTooltip('Items'));
       await tester.pump();
+      expectNoWait();
       expect(busy.value, isTrue);
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: busyFor + 500)),
-      );
-      await tester.pump();
+      await letCoreGo(tester);
+      for (var i = 0; busy.value && i < 100; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await tester.pump();
+      }
       expect(busy.value, isFalse);
     },
   );

@@ -7,8 +7,8 @@
 //! over, with the app let go or while a sync has it, what organizations
 //! shared is gone before the call answers, while any other answer to a
 //! refresh of the session changes nothing. The app is kept busy on purpose
-//! here (`pb_test_busy`, or a server that doesn't answer). Only with the ffi
-//! and test-hooks features.
+//! here (`pb_test_busy`, `pb_test_hold`, or a server that doesn't answer).
+//! Only with the ffi and test-hooks features.
 #![cfg(all(
     feature = "ffi",
     feature = "test-hooks",
@@ -336,6 +336,37 @@ fn auto_lock_while_the_app_is_busy_is_decided_on_time_and_use_meanwhile_counts()
     }
     assert_eq!(state(&local), "locked");
     answer(pb_test_os_quiet(false));
+}
+
+/// What the app's tests of a slow connection stand on: the core is held until
+/// the test lets go, a call that waits for it finds the hold over, and a hold
+/// nobody lets go of doesn't last.
+#[test]
+fn the_core_is_held_until_a_test_lets_go_and_what_waited_for_it_finds_the_hold_over() {
+    let _bridge = bridge();
+    let most = 30_000;
+    let let_go = || answer(pb_test_let_go())["held"].clone();
+    let held = || answer(pb_test_held())["held"].clone();
+    assert_eq!(held(), false);
+    assert_eq!(let_go(), false);
+
+    // What doesn't wait answers while the core is still held.
+    answer(pb_test_hold(most));
+    assert_eq!(answer(pb_accounts_now())["busy"], true);
+    assert_eq!(held(), true);
+    // Another hold ends the one before it, instead of waiting for it.
+    answer(pb_test_hold(most));
+    assert_eq!(held(), true);
+    assert_eq!(let_go(), true);
+    assert_eq!(held(), false);
+    assert_ne!(answer(pb_accounts_now())["busy"], true);
+
+    // What waits for it only answers once the hold has ended by itself, and
+    // both ways of asking say so.
+    answer(pb_test_hold(50));
+    answer(pb_accounts());
+    assert_eq!(held(), false);
+    assert_eq!(let_go(), false);
 }
 
 #[test]

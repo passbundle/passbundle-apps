@@ -848,6 +848,12 @@ class Core {
     Pointer<Utf8> Function(Uint64),
     Pointer<Utf8> Function(int)
   >('pb_test_busy');
+  late final _testHold = _lib.lookupFunction<
+    Pointer<Utf8> Function(Uint64),
+    Pointer<Utf8> Function(int)
+  >('pb_test_hold');
+  late final _testHeld = _lib.lookupFunction<_Str0, _Str0>('pb_test_held');
+  late final _testLetGo = _lib.lookupFunction<_Str0, _Str0>('pb_test_let_go');
   late final _listAll = _lib.lookupFunction<_Str1, _Str1>('pb_list_all');
   late final _setAccountLabel = _lib.lookupFunction<_Str2, _Str2>(
     'pb_set_account_label',
@@ -1065,6 +1071,17 @@ class Core {
   /// For tests: the core is busy with a call of its own for [ms]
   /// milliseconds (answers once that call has started).
   void testBusy(int ms) => _answer(_testBusy(ms));
+
+  /// For tests: the core is busy with a call of its own until [testLetGo],
+  /// and for [most] at the longest (answers once that call has started).
+  void testHold(Duration most) => _answer(_testHold(most.inMilliseconds));
+
+  /// For tests: whether the core is still held ([testHold]).
+  bool testHeld() => (_answer(_testHeld()) as Map)['held'] == true;
+
+  /// For tests: lets go of the core ([testHold]), and returns once it's
+  /// free, with whether it was still held.
+  bool testLetGo() => (_answer(_testLetGo()) as Map)['held'] == true;
 
   /// For tests: the account shown was last used [seconds] ago, as its wait
   /// to lock by itself counts.

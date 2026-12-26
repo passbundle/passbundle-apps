@@ -591,7 +591,7 @@ const GETTING_BACK: &str = "getting back into an account: by server and email, n
 
 /// The calls that aren't about a vault, and why: the walk doesn't make
 /// them.
-const NOT_ABOUT_A_VAULT: [(&str, &str); 96] = [
+const NOT_ABOUT_A_VAULT: [(&str, &str); 99] = [
     ("pb_sign_in", "signing in to an account"),
     ("pb_recovery_start", GETTING_BACK),
     ("pb_recovery_second_step", GETTING_BACK),
@@ -720,6 +720,9 @@ const NOT_ABOUT_A_VAULT: [(&str, &str); 96] = [
     ("pb_test_browsers_read", "a test hook"),
     ("pb_test_managed", "a test hook"),
     ("pb_test_busy", "a test hook"),
+    ("pb_test_hold", "a test hook"),
+    ("pb_test_held", "a test hook"),
+    ("pb_test_let_go", "a test hook"),
     ("pb_if_free", "how the screens' next calls wait, for any vault"),
     ("pb_test_os_quiet", "a test hook"),
     ("pb_test_used_ago", "a test hook"),

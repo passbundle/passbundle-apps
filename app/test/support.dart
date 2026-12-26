@@ -4,6 +4,7 @@
 // for on this computer.
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:flutter/material.dart' show LinearProgressIndicator;
 import 'package:flutter/services.dart';
@@ -282,6 +283,77 @@ Future<Finder> menuEntry(WidgetTester tester, String label) async {
   );
   await tester.pump();
   return entry;
+}
+
+/// Keeps the core busy, as a slow call (a sync, say) does, until
+/// [letCoreGo], or until this test ends, however it ends. So whether a
+/// screen waited for the core is told by the order of events, not by a
+/// clock: what doesn't wait shows while the core is still held
+/// ([expectNoWait]), however slow the computer is, and what does wait only
+/// shows once the hold has ended by itself, after [_heldAtMost].
+///
+/// Pumps first: what the screens asked for before this has its answer now,
+/// so what they do with it isn't taken for the next tap's.
+Future<void> holdCore(WidgetTester tester) async {
+  await tester.pump();
+  Core().testHold(_heldAtMost);
+  addTearDown(Core().testLetGo);
+}
+
+/// Far longer than the slowest computer takes to draw what a tap shows.
+const _heldAtMost = Duration(seconds: 30);
+
+/// What was just done, a tap and the frame after it, say, didn't wait for
+/// the core: it's still held ([holdCore]).
+void expectNoWait() =>
+    expect(Core().testHeld(), isTrue, reason: 'the tap waited for the core');
+
+/// Lets go of the core, which nothing may have waited for until now
+/// ([expectNoWait]), and gives what waits for it elsewhere a moment, outside
+/// the test's clock.
+Future<void> letCoreGo(WidgetTester tester) async {
+  expect(Core().testLetGo(), isTrue, reason: 'the tap waited for the core');
+  await tester.runAsync(
+    () => Future<void>.delayed(const Duration(milliseconds: 200)),
+  );
+}
+
+/// Lets go of the core in a moment, from an isolate of its own, for a tap
+/// that does wait for the core: this isolate stands still until then.
+Future<void> letCoreGoSoon(WidgetTester tester) => tester.runAsync(() async {
+  final started = ReceivePort();
+  await Isolate.spawn((SendPort port) {
+    port.send(null);
+    sleep(const Duration(milliseconds: 300));
+    Core().testLetGo();
+  }, started.sendPort);
+  await started.first;
+});
+
+/// The longest a tap may keep the screens still.
+const quickTap = Duration(milliseconds: 800);
+
+/// Every tap that [round] makes is quicker than [limit], by the clock: it
+/// says how long each took. The first round isn't judged: the test run
+/// compiles the screens then, which takes as long as the computer is slow.
+/// Nor is one slow tap after it, as the computer may be busy with something
+/// else: the round is made again, six times at most, and each tap's quickest
+/// counts. One that's slow of itself is slow each time.
+Future<void> expectQuick(
+  Future<Map<String, Duration>> Function() round, {
+  Duration limit = quickTap,
+}) async {
+  await round();
+  final quickest = <String, Duration>{};
+  for (var again = 0; again < 6; again++) {
+    for (final MapEntry(key: tap, value: took) in (await round()).entries) {
+      final before = quickest[tap];
+      if (before == null || took < before) quickest[tap] = took;
+    }
+    if (quickest.values.every((took) => took < limit)) return;
+  }
+  quickest.removeWhere((_, took) => took < limit);
+  fail('Slow each time (the limit is $limit): $quickest');
 }
 
 /// How often the app asks the core whether it locked (main.dart, `watch`).

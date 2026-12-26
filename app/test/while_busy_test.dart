@@ -1,7 +1,7 @@
 // The app stays usable on a slow connection: what the person does while the
 // core is busy with a slower call (a sync, say) shows at once, and nothing of
 // the vault shows where it shouldn't meanwhile. The core is kept busy on
-// purpose here (`Core.testBusy`, a test hook).
+// purpose here, until the test lets go of it (support.dart, `holdCore`).
 
 import 'dart:async';
 
@@ -20,11 +20,6 @@ void _wide(WidgetTester tester) {
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
 }
-
-/// Waits, outside the test's clock, for the core's own busy call to end.
-Future<void> _letItEnd(WidgetTester tester, int ms) => tester.runAsync(
-  () => Future<void>.delayed(Duration(milliseconds: ms)),
-);
 
 void main() {
   setUpAll(loadFonts);
@@ -48,13 +43,14 @@ void main() {
       await pumpUntil(tester, find.text('Sign out?'));
       await tester.pumpAndSettle();
 
-      Core().testBusy(1500);
+      await holdCore(tester);
       await tester.tap(find.widgetWithText(FilledButton, 'Sign out'));
       await tester.pump();
+      expectNoWait();
       expect(find.byKey(const Key('signing-out')), findsOneWidget);
       expect(find.text('Example Mail'), findsNothing);
 
-      await _letItEnd(tester, 1700);
+      await letCoreGo(tester);
       // The other account shows, locked.
       await pumpUntil(tester, find.text('Unlock PassBundle'));
       expect(find.byKey(const Key('signing-out')), findsNothing);
@@ -139,9 +135,10 @@ void main() {
       tester,
       find.textContaining('Sign in again to get changes'),
     );
-    Core().testBusy(1500);
+    await holdCore(tester);
     await tester.tap(find.byTooltip('Lock'));
     await tester.pump();
+    expectNoWait();
     expect(find.text('Unlock PassBundle'), findsOneWidget);
     return phone;
   }
@@ -158,7 +155,7 @@ void main() {
       expect(find.widgetWithText(TextField, 'Master password'), findsOneWidget);
       expect(find.text('Unlock with fingerprint'), findsNothing);
 
-      await _letItEnd(tester, 1700);
+      await letCoreGo(tester);
       await pumpUntil(tester, find.text('Unlock with fingerprint'));
       expect(find.byKey(const ValueKey('remember-check')), findsNothing);
     },
@@ -184,9 +181,10 @@ void main() {
       () => Core.setPin(samplePassword, '2580'),
     );
     expect(set?.ok, isTrue, reason: set?.error);
-    Core().testBusy(1500);
+    await holdCore(tester);
     await tester.tap(find.text('Lock'));
     await tester.pump();
+    expectNoWait();
     expect(find.byKey(const ValueKey('unlock-pin')), findsNothing);
     expect(find.byKey(const ValueKey('remember-check')), findsNothing);
   }
@@ -200,7 +198,7 @@ void main() {
         'typed so far',
       );
 
-      await _letItEnd(tester, 1700);
+      await letCoreGo(tester);
       await pumpUntil(
         tester,
         find.byKey(const ValueKey('pin-or-password')),
@@ -215,7 +213,7 @@ void main() {
     (tester) async {
       await lockedWithPinWhileBusy(tester);
 
-      await _letItEnd(tester, 1700);
+      await letCoreGo(tester);
       await pumpUntil(tester, find.byKey(const ValueKey('unlock-pin')));
       expect(find.byKey(const ValueKey('remember-check')), findsNothing);
     },

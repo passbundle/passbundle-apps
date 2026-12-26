@@ -1258,6 +1258,80 @@ pub extern "C" fn pb_test_busy(ms: u64) -> *mut c_char {
     })
 }
 
+/// For the app's tests (the test-hooks feature, never a release): the core
+/// is busy with a call of its own, as in `pb_test_busy`, until the test lets
+/// go of it (`pb_test_let_go`), so what the screens do meanwhile is told by
+/// the order of events, however slow the computer is. A test that never lets
+/// go doesn't hold the core forever: after `most` milliseconds the call ends
+/// by itself. A hold from before is let go of first. Answers once the call
+/// has started.
+#[cfg(feature = "test-hooks")]
+#[no_mangle]
+pub extern "C" fn pb_test_hold(most: u64) -> *mut c_char {
+    caught(|| {
+        let_go();
+        let (has, started) = std::sync::mpsc::channel();
+        let (go, told) = std::sync::mpsc::channel::<()>();
+        let call = std::thread::spawn(move || {
+            OWN_THREAD.set(true);
+            accounts_value(|_| {
+                TEST_HELD.store(true, Ordering::SeqCst);
+                let _ = has.send(());
+                let _ = told.recv_timeout(std::time::Duration::from_millis(most));
+                // Before the accounts are free, so whoever waited for them
+                // finds the hold over.
+                TEST_HELD.store(false, Ordering::SeqCst);
+                Value::Null
+            });
+        });
+        let _ = started.recv();
+        *test_hold() = Some((go, call));
+        json!({ "ok": true })
+    })
+}
+
+/// For the app's tests (the test-hooks feature, never a release): whether
+/// `pb_test_hold` still holds the core. Whatever waited for the core before
+/// this was asked finds it false.
+#[cfg(feature = "test-hooks")]
+#[no_mangle]
+pub extern "C" fn pb_test_held() -> *mut c_char {
+    caught(|| json!({ "held": TEST_HELD.load(Ordering::SeqCst) }))
+}
+
+/// For the app's tests (the test-hooks feature, never a release): lets go of
+/// the core (`pb_test_hold`), and answers once it's free, with whether it was
+/// still held.
+#[cfg(feature = "test-hooks")]
+#[no_mangle]
+pub extern "C" fn pb_test_let_go() -> *mut c_char {
+    caught(|| json!({ "held": let_go() }))
+}
+
+#[cfg(feature = "test-hooks")]
+fn let_go() -> bool {
+    let hold = test_hold().take();
+    let held = TEST_HELD.load(Ordering::SeqCst);
+    if let Some((go, call)) = hold {
+        let _ = go.send(());
+        let _ = call.join();
+    }
+    held
+}
+
+/// What ends the call that holds the core, and its thread.
+#[cfg(feature = "test-hooks")]
+type TestHold = (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>);
+
+#[cfg(feature = "test-hooks")]
+fn test_hold() -> MutexGuard<'static, Option<TestHold>> {
+    static HOLD: Mutex<Option<TestHold>> = Mutex::new(None);
+    HOLD.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+#[cfg(feature = "test-hooks")]
+static TEST_HELD: AtomicBool = AtomicBool::new(false);
+
 /// The screens show this account, or local vault, now; the one they showed
 /// stays as it is, unlocked or locked. Answers as `pb_accounts`, or the
 /// words to show.
