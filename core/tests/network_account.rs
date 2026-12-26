@@ -83,7 +83,8 @@ fn paths() -> BTreeSet<Vec<String>> {
     // Windows' git gives the source Windows' line endings.
     let code = include_str!("../src/server.rs").replace("\r\n", "\n");
     let (code, _) = code.split_once("\n#[cfg(test)]\nmod tests {").unwrap();
-    code.lines()
+    let paths: BTreeSet<Vec<String>> = code
+        .lines()
         .filter(|line| !line.trim_start().starts_with("//"))
         .flat_map(|line| line.split('"').skip(1).step_by(2))
         .filter(|text| {
@@ -97,7 +98,9 @@ fn paths() -> BTreeSet<Vec<String>> {
                 .map(str::to_owned)
                 .collect()
         })
-        .collect()
+        .collect();
+    assert!(paths.len() > 50, "read from server.rs: {paths:?}");
+    paths
 }
 
 fn parts(path: &str) -> impl Iterator<Item = &str> {
@@ -395,7 +398,6 @@ fn every_kind_of_request_an_account_makes_is_written_down_for_its_server() {
     });
 
     let paths = paths();
-    assert!(paths.len() > 50, "read from server.rs: {paths:?}");
     let mut covered = BTreeSet::new();
     let network = Recorder::start(Mode::Record);
     let mut check = |url: &str, log: &Asked| {

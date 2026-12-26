@@ -338,19 +338,30 @@ const quickTap = Duration(milliseconds: 800);
 /// compiles the screens then, which takes as long as the computer is slow.
 /// Nor is one slow tap after it, as the computer may be busy with something
 /// else: the round is made again, six times at most, and each tap's quickest
-/// counts. One that's slow of itself is slow each time.
+/// counts. One that's slow of itself is slow each time. The log has the
+/// times, so a computer that comes near the limit shows before one fails.
 Future<void> expectQuick(
   Future<Map<String, Duration>> Function() round, {
   Duration limit = quickTap,
 }) async {
-  await round();
+  String times(Map<String, Duration> taps) => [
+    for (final MapEntry(key: tap, value: took) in taps.entries)
+      '$tap ${took.inMilliseconds} ms',
+  ].join(', ');
+  final first = await round();
   final quickest = <String, Duration>{};
   for (var again = 0; again < 6; again++) {
     for (final MapEntry(key: tap, value: took) in (await round()).entries) {
       final before = quickest[tap];
       if (before == null || took < before) quickest[tap] = took;
     }
-    if (quickest.values.every((took) => took < limit)) return;
+    if (quickest.values.every((took) => took < limit)) {
+      debugPrint(
+        'Taps, the first time: ${times(first)}. '
+        'After that, at best: ${times(quickest)} (the limit is ${limit.inMilliseconds}).',
+      );
+      return;
+    }
   }
   quickest.removeWhere((_, took) => took < limit);
   fail('Slow each time (the limit is $limit): $quickest');

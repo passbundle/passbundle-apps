@@ -719,6 +719,8 @@ jobs:
             echo "The agent must not depend on these crates." >&2
             exit 1
           fi
+          # It read the crates: the agent needs this one.
+          grep -q '^name = "serde_json"' Cargo.lock || { echo "No crates found in Cargo.lock." >&2; exit 1; }
       - name: Formatting
         run: cargo fmt --check
       - name: Lints
