@@ -272,8 +272,12 @@ class _Server {
     } else if (held != null && held.unheard) {
       final body = utf8.encode(value == null ? '' : jsonEncode(value));
       final socket = await request.response.detachSocket(writeHeaders: false);
-      // From here on, no turn of the event loop: closing a response takes some.
+      // From here on, no turn of the event loop. Closing a response takes some,
+      // and on Windows so does flush(): there, add() itself hands the answer
+      // to the system.
       Timer.run(() => held.turned = true);
+      // The core hanging up afterwards is no failure of the test.
+      socket.done.ignore();
       socket.add([
         ...ascii.encode(
           'HTTP/1.1 $status Answered\r\n'
@@ -283,7 +287,6 @@ class _Server {
         ),
         ...body,
       ]);
-      await socket.flush();
     } else {
       request.response
         ..statusCode = status
