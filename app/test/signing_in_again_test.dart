@@ -10,12 +10,16 @@
 // password", and one set from a device that still unlocks) that comes when
 // the account has locked meanwhile: the code it asks for, or whether the
 // master password changed, on the lock screen; and nothing where the person
-// went on to something else.
+// went on to something else. And a master password that doesn't open the
+// vault kept here, which one changed on another device doesn't: the lock
+// screen says it may have been changed, and offers to sign in with the new
+// one, which leaves that vault as it is until the sign-in is done.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:passbundle/core.dart';
@@ -30,7 +34,8 @@ import 'package:passbundle/getting_back.dart'
 import 'package:passbundle/main.dart';
 import 'package:passbundle/new_device.dart' show NewDeviceScreen;
 import 'package:passbundle/settings.dart' show SettingsDialog;
-import 'package:passbundle/sign_in.dart' show SignInScreen, UnlockScreen;
+import 'package:passbundle/sign_in.dart'
+    show SignInScreen, UnlockScreen, refusedAtUnlock;
 import 'package:passbundle/two_step.dart' show TwoStepScreen;
 import 'package:passbundle/unlock_offer.dart' show declineOffer;
 import 'package:passbundle/unlocked_reset.dart' show whyItWaits;
@@ -72,6 +77,15 @@ const _ended =
     'PassBundle locked before you finished signing in. Unlock, then sign in again.';
 const _endedAfter =
     'PassBundle locked before you finished signing in. Unlock with the new one, then sign in again.';
+
+// The lock screen, to a master password that doesn't open the vault here: the
+// app knows that the server ended the session, or it doesn't.
+const _signedOutHere =
+    "You've been signed out on this device. If your master password was changed, sign in with the new one.";
+const _notRightHere =
+    "That master password isn't right. If you changed it on another device, sign in with the new one.";
+const _pinIsOff =
+    'Unlocking with a PIN is off on this device. Use your master password.';
 
 /// A request the stand-in keeps until the test says: that it was asked for
 /// ([asked]), that it may answer ([answers]), and that it has ([answered]).
@@ -123,6 +137,24 @@ class _Server {
   /// The master password changed here.
   bool changed = false;
 
+  /// The new master password [changedElsewhere] sets: what the server is
+  /// sent for it at a sign-in, and the account's key under it.
+  ({String hash, Object? key})? elsewhere;
+
+  /// The only master password taken, as it's sent at a sign-in; any, if null.
+  String? takesOnly;
+
+  /// Sign-ins with a master password, taken or not.
+  int triedToSignIn = 0;
+
+  /// The master password was changed on another device: this server takes only
+  /// [_new] now, and every session is over.
+  void changedElsewhere() {
+    takesOnly = elsewhere!.hash;
+    profile['key'] = elsewhere!.key;
+    over = true;
+  }
+
   /// What the next request for a path is answered instead, and the one that
   /// waits for the test: for [_token], a sign-in's with the master password.
   final instead = <String, _Instead>{};
@@ -151,6 +183,22 @@ class _Server {
 
   (int, Object?) reply(String path, String text) {
     final signsIn = path == _token && text.contains('grant_type=password');
+    if (signsIn) triedToSignIn++;
+    if (signsIn && takesOnly != null) {
+      final sent = Uri.splitQueryString(text)['password'];
+      if (sent != takesOnly) {
+        return (
+          400,
+          {
+            'error': 'invalid_grant',
+            'error_description': 'Username or password is incorrect. Try again',
+            'ErrorModel': {
+              'Message': 'Username or password is incorrect. Try again',
+            },
+          },
+        );
+      }
+    }
     if (over &&
         !signsIn &&
         path != '/api/config' &&
@@ -210,6 +258,10 @@ class _Server {
       case '/api/sync':
         return (200, sync);
       case _change:
+        elsewhere = (
+          hash: body['newMasterPasswordHash'] as String,
+          key: body['key'],
+        );
         profile['key'] = body['key'];
         changed = true;
         return (200, null);
@@ -336,7 +388,9 @@ void _keepAnother(String dir) {
 /// Signed in to a stand-in, the vault open, which locks after [minutes] (0:
 /// as the app leaves the screen, by the organization's rule, which a computer
 /// takes too), and with [onSleep] as the computer sleeps. With [beside],
-/// another account is kept here too.
+/// another account is kept here too. With [elsewhere], another device's new
+/// master password is ready ([_Server.changedElsewhere]); [mac] is a Mac,
+/// where Touch ID opens the vault.
 Future<_Server> _open(
   WidgetTester t, {
   Size size = _computer,
@@ -344,6 +398,8 @@ Future<_Server> _open(
   bool onSleep = false,
   bool beside = false,
   bool pin = false,
+  bool elsewhere = false,
+  bool mac = false,
 }) async {
   final s = (await t.runAsync(() async {
     final server = _Server(
@@ -367,6 +423,28 @@ Future<_Server> _open(
     ];
   }
   if (size == _phone) PhoneStandIn(t);
+  if (mac) {
+    PhoneStandIn(t, mac: true, status: 'setUp').unlocks = () async {
+      // Touch ID gives it, and the Mac's own code opens the vault with the
+      // key it kept.
+      final unlocked = await Core.unlock(samplePassword);
+      return {'ok': unlocked.ok, 'unlocked': unlocked.ok};
+    };
+  }
+  if (elsewhere) {
+    // The other device sets it now, in a folder of its own, and the server
+    // goes back to the old one until it's said to have changed.
+    final old = s.profile['key'];
+    openEmpty();
+    final answer = await t.runAsync(() async {
+      await Core.signIn(s.url, _email, samplePassword);
+      final id = Core().accounts()['active'] as String;
+      return Core.changeMasterPassword(id, samplePassword, _new);
+    });
+    expect(answer?.ok, isTrue, reason: answer?.error);
+    s.profile['key'] = old;
+    s.changed = false;
+  }
   Core().useDeviceSeal(true);
   addTearDown(() => Core().useDeviceSeal(false));
   final dir = openEmpty();
@@ -508,6 +586,57 @@ void _expectLocked(WidgetTester t, String? said) {
       isSemantics(label: said, isLiveRegion: true),
     );
   }
+}
+
+/// What the lock screen says under the master password's field.
+String? _underPassword(WidgetTester t) => t
+    .widget<TextField>(find.widgetWithText(TextField, 'Master password'))
+    .decoration!
+    .errorText;
+
+final _signInWithTheNewOne = find.byKey(
+  const ValueKey('sign-in-with-the-new-one'),
+);
+
+/// A master password the lock screen refuses, saying [said], with "Sign in"
+/// beside it. Nothing was asked of the server for it.
+Future<void> _refuse(
+  WidgetTester t,
+  _Server s,
+  String typed,
+  String said,
+) async {
+  final tried = s.triedToSignIn;
+  await t.enterText(find.widgetWithText(TextField, 'Master password'), typed);
+  await t.pump();
+  await t.tap(find.widgetWithText(FilledButton, 'Unlock'));
+  await pumpUntil(t, _signInWithTheNewOne);
+  expect(_underPassword(t), said);
+  expect(find.text(said), findsOneWidget);
+  expect(find.widgetWithText(TextButton, 'Sign in'), findsOneWidget);
+  expect(_account()['state'], 'locked');
+  _expectNoVault(t);
+  expect(s.triedToSignIn, tried);
+}
+
+/// "Sign in" there: the sign-in screen for this account, with nothing typed
+/// on it, and nothing sent yet.
+Future<void> _toSignIn(WidgetTester t, _Server s) async {
+  final tried = s.triedToSignIn;
+  await _tap(t, _signInWithTheNewOne);
+  await pumpUntil(t, find.byType(SignInScreen));
+  expect(find.byType(UnlockScreen), findsNothing);
+  _expectNoVault(t);
+  expect(find.widgetWithText(TextField, _email), findsOneWidget);
+  final field = find.widgetWithText(TextField, 'Master password');
+  expect(t.widget<TextField>(field).controller!.text, isEmpty);
+  expect(s.triedToSignIn, tried);
+}
+
+/// The lock screen, as the app shows it within its 2 seconds.
+Future<void> _lock(WidgetTester t) async {
+  Core().lock();
+  await pumpUntil(t, find.byType(UnlockScreen), step: askedIfLocked);
 }
 
 /// Unlocks the lock screen shown with a master password.
@@ -1496,6 +1625,157 @@ void main() {
       },
     );
   }
+
+  for (final (size, where) in [
+    (_computer, 'a computer'),
+    (_phone, 'a phone'),
+  ]) {
+    testWidgets(
+      'on $where, a master password changed on another device, and the session known to be over: the lock screen says so, and "Sign in" with the new one leads through two-step login to the vault',
+      (t) async {
+        final s = await _open(t, size: size, elsewhere: true);
+        s.asksForCode = true;
+        s.changedElsewhere();
+        await t.runAsync(() => whileBusy(() => Core.setFavorite(_mail, false)));
+        await _lock(t);
+        await _refuse(t, s, _new, _signedOutHere);
+        // At the largest text it's all there to read, and so is "Sign in".
+        t.platformDispatcher.textScaleFactorTestValue = 2;
+        addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+        await t.pumpAndSettle();
+        final words = find.text(_signedOutHere);
+        expect(t.renderObject<RenderParagraph>(words).didExceedMaxLines, false);
+        t.platformDispatcher.clearTextScaleFactorTestValue();
+        await t.pumpAndSettle();
+        await _toSignIn(t, s);
+        await _givePassword(t, _new);
+        await pumpUntil(t, find.byType(TwoStepScreen));
+        _expectNoVault(t);
+        await _giveCode(t, s);
+        // The vault here is the new one's now, and the session goes on.
+        await _lock(t);
+        expect(_underPassword(t), isNull);
+        await _refuse(t, s, samplePassword, _notRightHere);
+        await _unlock(t, _new);
+      },
+    );
+  }
+
+  testWidgets(
+    'a locked phone hears that the session is over, and its PIN goes: the new master password is told to sign in, and the old one still opens the vault here',
+    (t) async {
+      final s = await _open(t, size: _phone, pin: true, elsewhere: true);
+      await _lock(t);
+      await pumpUntil(t, find.byKey(const ValueKey('unlock-pin')));
+      s.changedElsewhere();
+      // As the app asks once a minute while it's locked.
+      final id = _account()['id'] as String;
+      await t.runAsync(() => whileBusy(() => Core.recoveryWaiting(id)));
+      await t.enterText(find.byKey(const ValueKey('unlock-pin')), _pin);
+      await t.pump();
+      await t.tap(find.widgetWithText(FilledButton, 'Unlock'));
+      await pumpUntil(t, find.text(_pinIsOff));
+      expect(_signInWithTheNewOne, findsNothing);
+      await _refuse(t, s, _new, _signedOutHere);
+      // Asking for anything else on the screen lets it go.
+      await _unlock(t, samplePassword);
+      await pumpUntil(t, find.widgetWithText(TextButton, 'Sign in'));
+      await _lock(t);
+      await _refuse(t, s, _new, _signedOutHere);
+      await _toSignIn(t, s);
+      await _givePassword(t, _new);
+      await pumpUntil(t, find.byType(VaultScreen));
+      await _lock(t);
+      await _unlock(t, _new);
+    },
+  );
+
+  testWidgets(
+    'on a Mac, which doesn\'t ask its server while locked, a master password changed on another device: it says it may have been changed, and "Sign in" with the new one opens the vault',
+    (t) async {
+      final s = await _open(t, mac: true, elsewhere: true);
+      await _lock(t);
+      s.changedElsewhere();
+      await _refuse(t, s, _new, _notRightHere);
+      await _toSignIn(t, s);
+      // The old one doesn't sign in any more, and the new one does.
+      await _givePassword(t);
+      await pumpUntil(
+        t,
+        find.text("That email or master password isn't right."),
+      );
+      await _givePassword(t, _new);
+      await pumpUntil(t, find.byType(VaultScreen));
+      await _lock(t);
+      await _unlock(t, _new);
+    },
+  );
+
+  testWidgets(
+    'a master password changed on another device, and Touch ID on: it still opens the vault here, which says to sign in again, and the new one does',
+    (t) async {
+      final s = await _open(t, mac: true, elsewhere: true);
+      await _lock(t);
+      s.changedElsewhere();
+      await pumpUntil(t, find.text('Unlock with Touch ID'));
+      await _tap(t, find.text('Unlock with Touch ID'));
+      await pumpUntil(t, find.byType(VaultScreen));
+      await pumpUntil(
+        t,
+        find.textContaining("You've been signed out on the server"),
+      );
+      expect(find.text('Example Mail'), findsWidgets);
+      await _tap(t, find.widgetWithText(TextButton, 'Sign in'));
+      await pumpUntil(t, find.byType(SignInScreen));
+      await _givePassword(t, _new);
+      await pumpUntil(t, find.byType(VaultScreen));
+      expect(
+        find.textContaining("You've been signed out on the server"),
+        findsNothing,
+      );
+      await _lock(t);
+      await _unlock(t, _new);
+    },
+  );
+
+  for (final offline in [false, true]) {
+    testWidgets(
+      'a master password typed wrong${offline ? ', offline' : ''}, then "Sign in", then back: the right one still opens the vault, and nobody was signed out',
+      (t) async {
+        final semantics = t.ensureSemantics();
+        final s = await _open(t);
+        if (offline) await t.runAsync(() => s.http.close(force: true));
+        await _lock(t);
+        await _refuse(t, s, 'not the master password', _notRightHere);
+        await _toSignIn(t, s);
+        if (offline) {
+          // It can't be sent, and the vault here stays as it is.
+          await _givePassword(t);
+          await pumpUntil(t, find.widgetWithText(FilledButton, 'Sign in'));
+          expect(find.byType(SignInScreen), findsOneWidget);
+        }
+        await pumpUntil(t, find.text('Back to my vault'));
+        await _tap(t, find.text('Back to my vault'));
+        await pumpUntil(t, find.byType(UnlockScreen), step: _step);
+        _expectLocked(t, null);
+        expect(_underPassword(t), isNull);
+        expect(_signInWithTheNewOne, findsNothing);
+        await _unlock(t, samplePassword);
+        if (!offline) {
+          final synced = await t.runAsync(() => whileBusy(Core.sync));
+          expect(synced?.ok, isTrue, reason: synced?.error);
+          expect(find.widgetWithText(TextButton, 'Sign in'), findsNothing);
+        }
+        expect(s.triedToSignIn, 1);
+        semantics.dispose();
+      },
+    );
+  }
+
+  test('what the lock screen says to a master password it refuses', () {
+    expect(refusedAtUnlock(signedOut: true), _signedOutHere);
+    expect(refusedAtUnlock(signedOut: false), _notRightHere);
+  });
 
   for (final code in [false, true]) {
     testWidgets(

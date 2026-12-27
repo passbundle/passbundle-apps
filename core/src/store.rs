@@ -123,6 +123,12 @@ const REMINDER_SCHEDULE: &str = "schedule.json";
 /// the next one: an empty file.
 const SESSION_ENDED: &str = "session-ended";
 
+/// Says the server ended the account's session, until a sync is kept again
+/// or the vault is forgotten: an empty file, for every account. It only
+/// picks what the lock screen says to a master password that doesn't open
+/// the vault (`signed_out_by_server`), and never whether one does.
+const SIGNED_OUT_BY_SERVER: &str = "signed-out-by-server";
+
 impl Store {
     /// The app's own folder: the OS's local app data folder (AppData\Local on
     /// Windows, Application Support on macOS, ~/.local/share on Linux), in
@@ -277,11 +283,19 @@ impl Store {
         // Only once it's written: stopped before, the old one still reads
         // without what was shared.
         self.remove(SESSION_ENDED);
+        self.remove(SIGNED_OUT_BY_SERVER);
         Ok(())
     }
 
     fn session_ended(&self) -> bool {
         self.path(SESSION_ENDED).is_some_and(|p| p.is_file())
+    }
+
+    /// Whether the server ended the account's session, and nobody signed in
+    /// to it again on this device since: the vault kept here is then the one
+    /// from before, which a master password changed since doesn't open.
+    pub fn signed_out_by_server(&self) -> bool {
+        self.path(SIGNED_OUT_BY_SERVER).is_some_and(|p| p.is_file())
     }
 
     /// The server ended the session: what organizations shared leaves the
@@ -290,8 +304,13 @@ impl Store {
     /// stopping partway loses none of it: the kept sync reads without it at
     /// once (`sync`), and `finish_ended_session` does the rest, now or the
     /// next time the app opens. An error is that it couldn't be marked.
-    /// Nothing changes for an account that's in no organization.
+    /// Nothing changes in the vault of an account that's in no organization.
+    /// That the session ended is noted for every account
+    /// (`signed_out_by_server`), if the disk takes it.
     pub(crate) fn end_session(&self) -> Result<()> {
+        if self.has_sync() {
+            let _ = self.write(SIGNED_OUT_BY_SERVER, "");
+        }
         let shared = self
             .read("sync.json")
             .is_some_and(|text| access_lost::without_shared(&text).is_some());
@@ -392,6 +411,7 @@ impl Store {
             crate::pin::FILE,
             crate::master_password_policy::WEAK,
             SESSION_ENDED,
+            SIGNED_OUT_BY_SERVER,
             access_lost::FILE,
         ] {
             self.remove(name);

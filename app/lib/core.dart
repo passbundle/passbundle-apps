@@ -2606,6 +2606,10 @@ class Core {
   /// The link a second copy left ([handOverLink]), once, or null.
   String? handedOverLink() => _answer(_handedOverLink()) as String?;
 
+  /// Unlocks the active account with its master password: `{ok, ms}`, or the
+  /// words to show. `wrongPassword` when it doesn't open the vault kept here,
+  /// with `signedOutByServer` when the server is known to have ended the
+  /// session since that vault came down (sign_in.dart, refusedAtUnlock).
   static Future<Answer> unlock(String password) => _background(
     (c, a) => c._with([a, password], (p) => c._answer(c._unlock(p[0], p[1]))),
   );

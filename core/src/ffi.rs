@@ -4291,6 +4291,12 @@ pub extern "C" fn pb_handed_over_link() -> *mut c_char {
     caught(|| json!(crate::two_step::handed_over(&Store::default_dir())))
 }
 
+/// Unlocks an account with its master password: `{ok, ms}`, or the words to
+/// show. One that doesn't open the vault kept here says so (`wrongPassword`),
+/// and whether the server is known to have ended the session since that vault
+/// came down (`signedOutByServer`): the lock screen then says that a master
+/// password changed elsewhere signs in, and offers it.
+///
 /// # Safety
 /// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
 #[no_mangle]
@@ -4301,7 +4307,13 @@ pub unsafe extern "C" fn pb_unlock(account: *const c_char, password: *const c_ch
         let started = Instant::now();
         match app.unlock(&password) {
             Ok(()) => json!({ "ok": true, "ms": started.elapsed().as_millis() as u64 }),
-            Err(e) => failed(e),
+            Err(e) => {
+                let wrong = e == Error::WrongPassword;
+                let mut answer = failed(e);
+                answer["wrongPassword"] = json!(wrong);
+                answer["signedOutByServer"] = json!(wrong && app.signed_out_by_server());
+                answer
+            }
         }
     })
 }

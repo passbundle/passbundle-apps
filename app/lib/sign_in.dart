@@ -1554,6 +1554,19 @@ class PasswordStrength extends StatelessWidget {
   }
 }
 
+/// What the lock screen says to a master password that doesn't open the
+/// vault kept here. That vault opens with the one it had when it came down,
+/// also once the account has a new one: changed somewhere else, set for
+/// someone whose account was recovered, or set from this device after its
+/// wait. Whether the server ended the session is known only where the app
+/// heard it ([signedOut]): a Mac and an iPhone don't ask while they're
+/// locked, and nobody can offline.
+String refusedAtUnlock({required bool signedOut}) => signedOut
+    ? "You've been signed out on this device. If your master password was "
+          'changed, sign in with the new one.'
+    : "That master password isn't right. If you changed it on another "
+          'device, sign in with the new one.';
+
 class UnlockScreen extends StatefulWidget {
   const UnlockScreen({
     super.key,
@@ -1566,6 +1579,7 @@ class UnlockScreen extends StatefulWidget {
     this.onPrompted,
     this.onForgot,
     this.onReset,
+    this.onSignIn,
     this.recoveryWaiting = false,
     this.notice,
   });
@@ -1592,6 +1606,12 @@ class UnlockScreen extends StatefulWidget {
   /// "I don't remember it" at a "do you still remember it" check: the
   /// unlock made for it opened the vault, and the reset's pages come next.
   final VoidCallback? onReset;
+
+  /// "Sign in", offered with a master password that doesn't open the vault
+  /// kept here ([refusedAtUnlock]): signing in to this account again over
+  /// it, as the vault's own "Sign in" does. Nothing is signed out, and the
+  /// vault here stays as it is until that's done.
+  final VoidCallback? onSignIn;
 
   /// On a phone, as the app opens or comes back to the front locked: ask
   /// for the biometric by itself, once ([onPrompted] says it was), rather
@@ -1622,6 +1642,10 @@ class _UnlockScreenState extends State<UnlockScreen> {
   String? error;
   bool working = false;
   bool hidden = true;
+
+  /// The master password typed last didn't open the vault: [error] says it
+  /// may have been changed, and "Sign in" is offered under it.
+  bool refused = false;
 
   /// "Windows Hello" or "Touch ID" when this account can unlock with it here.
   String? method;
@@ -1727,6 +1751,7 @@ class _UnlockScreenState extends State<UnlockScreen> {
     setState(() {
       usingPin = on;
       error = null;
+      refused = false;
       pin.clear();
     });
     focusField();
@@ -1779,6 +1804,7 @@ class _UnlockScreenState extends State<UnlockScreen> {
     setState(() {
       if (!byItself) working = true;
       error = null;
+      refused = false;
     });
     final answer = await whileBusy(Core.unlockWithBiometric);
     if (!mounted) return;
@@ -1846,7 +1872,10 @@ class _UnlockScreenState extends State<UnlockScreen> {
   /// ([UnlockScreen.onReset]).
   Future<void> resetHere() async {
     password.clear();
-    setState(() => error = null);
+    setState(() {
+      error = null;
+      refused = false;
+    });
     final unlocked = await unlockForReset(
       context,
       locked: true,
@@ -1863,6 +1892,7 @@ class _UnlockScreenState extends State<UnlockScreen> {
     setState(() {
       rememberDue = false;
       error = null;
+      refused = false;
       if (pinOn && password.text.isEmpty) usingPin = true;
     });
     focusField();
@@ -1874,6 +1904,7 @@ class _UnlockScreenState extends State<UnlockScreen> {
     setState(() {
       working = true;
       error = null;
+      refused = false;
     });
     final answer = await whileBusy(() => Core.unlock(typed));
     if (!mounted) return;
@@ -1882,7 +1913,13 @@ class _UnlockScreenState extends State<UnlockScreen> {
     } else {
       setState(() {
         working = false;
-        error = answer.error;
+        refused =
+            answer.body['wrongPassword'] == true && widget.onSignIn != null;
+        error = refused
+            ? refusedAtUnlock(
+                signedOut: answer.body['signedOutByServer'] == true,
+              )
+            : answer.error;
       });
     }
   }
@@ -1970,8 +2007,10 @@ class _UnlockScreenState extends State<UnlockScreen> {
             decoration: InputDecoration(
               labelText: 'Master password',
               errorText: error,
-              // Room for why a PIN was turned off, and what to do, in full.
-              errorMaxLines: 3,
+              // Room for why a PIN was turned off, or that the master
+              // password may have changed, and what to do, in full, at the
+              // largest text too.
+              errorMaxLines: 12,
               suffixIcon: IconButton(
                 tooltip: hidden ? 'Show' : 'Hide',
                 icon: Icon(
@@ -1982,6 +2021,20 @@ class _UnlockScreenState extends State<UnlockScreen> {
                 onPressed: () => setState(() => hidden = !hidden),
               ),
             ),
+          ),
+        ),
+      if (refused)
+        Align(
+          alignment: Alignment.centerRight,
+          child: TextButton(
+            key: const ValueKey('sign-in-with-the-new-one'),
+            onPressed: working
+                ? null
+                : () {
+                    password.clear();
+                    widget.onSignIn?.call();
+                  },
+            child: const Text('Sign in'),
           ),
         ),
       if ((!usingPin || checking || !rememberKnown) && widget.onForgot != null)

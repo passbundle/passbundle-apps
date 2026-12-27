@@ -1392,6 +1392,8 @@ class _PassBundleAppState extends State<PassBundleApp> {
           resettingFor = Core.account;
           refresh();
         },
+        // A master password changed since this vault came down.
+        onSignIn: signInAgain,
         promptBiometric: promptBiometric && !saysSomething,
         onPrompted: () => setState(() => biometricAsksTaken = biometricAsks),
         recoveryWaiting: lockedRecoveries.waiting.contains(Core.account),

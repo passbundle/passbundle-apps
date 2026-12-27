@@ -133,6 +133,13 @@ impl App {
                 .is_some_and(|text| access_lost::shared_is_gone(&text))
     }
 
+    /// Whether the server ended this account's session and nobody signed in
+    /// to it again here since (`Store::signed_out_by_server`): known while
+    /// it's locked too, and after a restart.
+    pub fn signed_out_by_server(&self) -> bool {
+        self.store.signed_out_by_server()
+    }
+
     /// Whether the vault is open with no session to bring it up to date: the
     /// server ended it, or none was kept.
     pub fn without_session(&self) -> bool {

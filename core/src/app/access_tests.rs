@@ -18,6 +18,7 @@ const OWN: &str = "3d4e5f60-7182-4930-abc1-d2e3f4051627";
 const FOLDER: &str = "2c3d4e5f-6071-4829-9ab0-c1d2e3f40516";
 const MARK: &str = "session-ended";
 const NOTICE: &str = "access-lost.json";
+const SIGNED_OUT: &str = "signed-out-by-server";
 
 fn over() -> (u16, String) {
     (400, json!({ "error": "invalid_grant" }).to_string())
@@ -151,6 +152,8 @@ fn an_outage_never_empties_the_app() {
             assert_all_here(app);
             assert!(!app.shared_gone(), "{says:?}");
             assert!(on_disk(&folder(app)) == before, "{says:?}: the kept copy");
+            assert!(!app.signed_out_by_server(), "{says:?}");
+            assert!(!folder(app).join(SIGNED_OUT).exists(), "{says:?}");
             // Offline it still opens, with the same session.
             app.lock();
             app.unlock(password).unwrap();
@@ -418,6 +421,8 @@ fn an_account_in_no_organization_keeps_everything() {
         assert!(before == after, "the kept copy, untouched");
         assert!(!app.shared_gone() && app.grant == grant);
         assert_eq!(app.vault().unwrap().items.len(), items);
+        // That the session is over is known all the same.
+        assert!(app.signed_out_by_server());
         app.lock();
         app.unlock(password).unwrap();
         assert_eq!(app.vault().unwrap().items.len(), items);
@@ -536,4 +541,86 @@ fn an_organization_waiting_for_two_step_login_is_asked_about_only_while_one_wait
         state.lock().unwrap().refusal = Some((503, json!({})));
         assert!(app.two_step_needed().is_empty());
     });
+}
+
+/// The lock screen's sentence for a master password that doesn't open the
+/// vault kept here goes by this (ffi.rs, `pb_unlock`): known from the
+/// server's no on, while it's locked and after a restart too, and until the
+/// person signed in again or out.
+#[test]
+fn that_the_server_ended_the_session_is_known_until_the_next_sign_in_or_out() {
+    server(|state, dir| {
+        let v = vectors();
+        let password = v["account"]["password"].as_str().unwrap();
+        let email = v["account"]["salt"].as_str().unwrap();
+        let store = Store::new(&dir.0);
+        let secrets = || Box::new(MemorySecretStore::default());
+        let mut app = App::open(store.clone(), secrets());
+        app.sign_in(SERVER, email, password).unwrap();
+        assert!(!app.signed_out_by_server());
+        // Heard while it's locked, as by the app's look every minute.
+        app.lock();
+        state.lock().unwrap().refresh_says = Some(over());
+        assert!(app.push_call().is_err());
+        assert!(app.settle_session());
+        assert!(app.signed_out_by_server());
+        assert_eq!(std::fs::read(dir.0.join(SIGNED_OUT)).unwrap(), b"");
+        drop(app);
+
+        // After a restart, and with the vault open and locked again: only a
+        // sign-in ends it. What opens the vault here is what did before.
+        let mut app = App::open(store.clone(), secrets());
+        assert!(app.signed_out_by_server());
+        let changed = "Seven mallards fly west past 25 yellow boats!";
+        assert_eq!(app.unlock(changed), Err(Error::WrongPassword));
+        app.unlock(password).unwrap();
+        assert_eq!(app.sync(), Err(Error::SignedOut));
+        app.lock();
+        assert!(app.signed_out_by_server());
+        state.lock().unwrap().refresh_says = None;
+        app.sign_in(SERVER, email, password).unwrap();
+        assert!(!app.signed_out_by_server());
+        assert!(!dir.0.join(SIGNED_OUT).exists());
+
+        // Signing out leaves nothing of it.
+        refused_with(&mut app, &state, over());
+        assert_eq!(app.sync(), Err(Error::SignedOut));
+        assert!(app.signed_out_by_server());
+        app.sign_out();
+        assert!(!dir.0.join(SIGNED_OUT).exists());
+        assert!(!app.signed_out_by_server());
+    });
+}
+
+/// One left behind by accident picks a sentence, and nothing else: the
+/// right master password opens the vault, everything shared is still in it,
+/// and the next sync takes the file away.
+#[test]
+fn a_leftover_note_that_the_session_ended_never_keeps_the_right_password_out() {
+    sample(|app, password, _| {
+        app.lock();
+        app.store.write(SIGNED_OUT, "").unwrap();
+        assert!(app.signed_out_by_server());
+        assert_eq!(
+            app.unlock("not the master password"),
+            Err(Error::WrongPassword)
+        );
+        app.unlock(password).unwrap();
+        assert_all_here(app);
+        app.sync().unwrap();
+        assert_all_here(app);
+        assert!(!app.signed_out_by_server());
+        assert!(!folder(app).join(SIGNED_OUT).exists());
+    });
+}
+
+/// Nothing is written for an account whose vault isn't kept here: its
+/// folder isn't made again.
+#[test]
+fn no_vault_kept_here_no_note() {
+    let dir = super::personal_tests::Folder::new();
+    let store = Store::new(dir.0.join("accounts").join("gone"));
+    store.end_session().unwrap();
+    assert!(!store.signed_out_by_server());
+    assert!(!dir.0.join("accounts").exists());
 }
