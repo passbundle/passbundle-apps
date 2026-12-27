@@ -3,9 +3,10 @@
 //! and off the person's other devices where the OS has a way (Windows:
 //! history, cloud clipboard, and clipboard monitors; macOS: the concealed type
 //! clipboard managers respect, and only on this Mac, never Universal
-//! Clipboard), and clears it after 30 seconds if it's still there. Phones
-//! copy through the app's own native piece instead (docs/phones.md,
-//! "Copying").
+//! Clipboard; Linux: KDE's mark for a password, whose history would put it
+//! back once it's cleared), and clears it after 30 seconds if it's still
+//! there. Phones copy through the app's own native piece instead
+//! (docs/phones.md, "Copying").
 
 #[cfg(not(phone))]
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -109,6 +110,11 @@ pub fn copy_secret(text: &str, clear_after: Duration) -> Result<()> {
                 .exclude_from_cloud()
                 .exclude_from_monitoring()
         };
+        #[cfg(target_os = "linux")]
+        let set = {
+            use arboard::SetExtLinux;
+            set.exclude_from_history()
+        };
         set.text(text)
     })?;
     let mine = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
@@ -166,8 +172,41 @@ pub fn copy_text(_text: &str) -> Result<()> {
 mod tests {
     use super::*;
 
+    /// KDE's mark beside what's on the clipboard, if it's there, as another
+    /// program finds it: arboard only reads text.
+    #[cfg(target_os = "linux")]
+    fn kde_mark() -> Option<String> {
+        use x11rb::connection::Connection;
+        use x11rb::protocol::xproto::{AtomEnum, ConnectionExt, CreateWindowAux, WindowClass};
+        use x11rb::protocol::Event;
+        let (conn, screen) = x11rb::connect(None).unwrap();
+        let atom = |name: &str| {
+            let asked = conn.intern_atom(false, name.as_bytes()).unwrap();
+            asked.reply().unwrap().atom
+        };
+        let (clipboard, mark) = (atom("CLIPBOARD"), atom("x-kde-passwordManagerHint"));
+        let window = conn.generate_id().unwrap();
+        let (root, kind) = (conn.setup().roots[screen].root, WindowClass::INPUT_ONLY);
+        let looks = CreateWindowAux::new();
+        conn.create_window(0, window, root, 0, 0, 1, 1, 0, kind, 0, &looks)
+            .unwrap();
+        conn.convert_selection(window, clipboard, mark, mark, x11rb::CURRENT_TIME)
+            .unwrap();
+        conn.flush().unwrap();
+        loop {
+            if let Event::SelectionNotify(answer) = conn.wait_for_event().unwrap() {
+                if answer.property == x11rb::NONE {
+                    return None;
+                }
+                let value = conn.get_property(false, window, mark, AtomEnum::ANY, 0, 1024);
+                return Some(String::from_utf8(value.unwrap().reply().unwrap().value).unwrap());
+            }
+        }
+    }
+
     /// Uses the real clipboard, so it runs only where PB_TEST_CLIPBOARD is set
-    /// (CI's macOS and Windows machines), never on someone's own computer.
+    /// (CI's machines, Linux on a virtual display), never on someone's own
+    /// computer.
     #[test]
     fn clears_a_secret_later_but_never_what_was_copied_since() {
         if std::env::var_os("PB_TEST_CLIPBOARD").is_none() {
@@ -177,11 +216,15 @@ mod tests {
         let read = || with_clipboard(|c| c.get_text()).unwrap_or_default();
         copy_secret("not-a-real-password-1", Duration::from_millis(500)).unwrap();
         assert_eq!(read(), "not-a-real-password-1");
+        #[cfg(target_os = "linux")]
+        assert_eq!(kde_mark().as_deref(), Some("secret"), "marked for KDE");
         std::thread::sleep(Duration::from_millis(1500));
         assert_eq!(read(), "", "cleared after the delay");
 
         copy_secret("not-a-real-password-2", Duration::from_millis(500)).unwrap();
         copy_text("ana@example.test").unwrap();
+        #[cfg(target_os = "linux")]
+        assert_eq!(kde_mark(), None, "an ordinary copy has no mark");
         std::thread::sleep(Duration::from_millis(1500));
         assert_eq!(read(), "ana@example.test", "what was copied since stays");
 

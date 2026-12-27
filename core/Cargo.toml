@@ -212,6 +212,11 @@ passbundle-release-signature = { path = "../release-signature", features = ["sig
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dev-dependencies]
 passbundle-browsers = { path = "../browsers", features = ["fixtures"] }
 
+# What arboard already brings in: the clipboard's test looks at the mark a
+# secret's copy has beside its text (src/clipboard.rs).
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+x11rb = "0.13"
+
 # The KDFs at full strength in tests, so they take milliseconds, not minutes.
 [profile.dev.package."*"]
 opt-level = 3

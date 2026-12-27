@@ -4,8 +4,8 @@
 //! which takes it once (`keep_typed`, `take_typed`). It never goes in the
 //! generator's history, and locking and signing out drop it. On the
 //! vectors' sample vault kept on this device. The real clipboard only where
-//! PB_TEST_CLIPBOARD is set (CI's macOS and Windows machines), never on
-//! someone's own computer.
+//! PB_TEST_CLIPBOARD is set (CI's machines, Linux on a virtual display),
+//! never on someone's own computer.
 
 use std::path::PathBuf;
 
