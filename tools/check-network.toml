@@ -323,6 +323,10 @@ why = "Tests: a stand-in for the server, on this computer."
 uses = ["HttpServer"]
 why = "Tests: a stand-in for the server, on this computer."
 
+["app/test/saving_over_test.dart"]
+uses = ["HttpServer"]
+why = "Tests: a stand-in for the server, on this computer."
+
 ["app/test/select_several_test.dart"]
 uses = ["HttpServer"]
 why = "Tests: a stand-in for the server, on this computer."

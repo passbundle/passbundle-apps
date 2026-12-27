@@ -1105,6 +1105,8 @@ pub struct ItemDraft {
     /// its picked icon away, Some(Some) gives it one in the field's own
     /// form, and None keeps what the item has.
     pub icon: Option<Option<crate::picked_icon::PickedIcon>>,
+    /// The version of the item this was made from. None for a new item.
+    pub opened: Option<crate::opened::Opened>,
 }
 
 /// An item's expiration date and when it reminds, as the editor sets them:
@@ -1182,6 +1184,7 @@ impl ItemDraft {
             expiration: None,
             reprompt: None,
             icon: None,
+            opened: Some(crate::opened::Opened::of(item)),
         }
     }
 }

@@ -51,6 +51,7 @@ pub mod master_password_policy;
 pub mod matching;
 pub mod net;
 pub mod new_device;
+pub mod opened;
 pub mod passkey;
 pub mod passkey_ask_again;
 pub mod password_rules;

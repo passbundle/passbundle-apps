@@ -25,6 +25,7 @@ use crate::kdf::{normalize_email, Prelogin};
 use crate::lock_policy::LockPolicy;
 use crate::master_password_policy::{self, MasterPasswordPolicy, Measured};
 use crate::new_device;
+use crate::opened::{Opened, SavedHere};
 use crate::secrets::{Secret, SecretStore};
 use crate::security_key::{KeyAnswer, SecurityKeyRequest};
 use crate::server::{
@@ -267,6 +268,8 @@ pub struct App {
     /// opened (history.rs): to show a version's secrets, or restore it,
     /// without asking again. Forgotten when the vault locks.
     history: Option<History>,
+    /// What the last editor to save an item made of it.
+    saved_here: Option<SavedHere>,
     /// The generator's last password or passphrase, which its Copy copies
     /// (as `value("", "generated")`), so it clears like any secret. Forgotten
     /// when the vault locks.
@@ -404,6 +407,12 @@ pub(crate) const BIOMETRICS_AFTER_PIN: Error =
 const REMOVED_KIND: Error =
     Error::Refused("an organization you're in doesn't allow that kind of item");
 
+/// Saving an item whose editor was open since before the version that's here
+/// now (`Opened`).
+const CHANGED_ELSEWHERE: Error = Error::Refused(
+    "This item was changed somewhere else while you had it open, so your changes weren't saved. What you typed is still here: copy what you need, then open the item again",
+);
+
 /// A new item nobody picked a place for (`App::new_item_place`), where an
 /// organization keeps items out of Personal and the person has no shared
 /// folder to add to: the import's words for it (transfer.dart in the app).
@@ -517,6 +526,7 @@ impl App {
             grant: 0,
             autolock: AutoLock::new(Instant::now(), SystemTime::now()),
             history: None,
+            saved_here: None,
             generated: None,
             generator_history: Vec::new(),
             typed: None,
@@ -3155,12 +3165,24 @@ impl App {
                 "you can't see this item's passwords, so edit it in the web vault",
             ));
         }
+        // Nor over a version its editor never showed: a sync may have brought
+        // one while it was open. What it saved itself doesn't count. Nothing
+        // syncs between here and the save: this call has the app to itself.
+        if let (Some(item), Some(opened)) = (editing, &draft.opened) {
+            let now = Opened::of(item);
+            let saved_here = self.saved_here.as_ref();
+            let its_own = saved_here.is_some_and(|saved| saved.made(&item.id, opened, &now));
+            if !opened.same(&now) && !its_own {
+                return Err(CHANGED_ELSEWHERE);
+            }
+        }
         let moved = editing.filter(|item| moves(item, collection_ids));
         // A move between shared folders is checked before anything is saved.
         if let Some(item) = moved {
             may_place(vault, item, collection_ids)?;
         }
         let moved = moved.is_some();
+        let held = editing.map_or(Vec::new(), |item| item.collection_ids.clone());
         let body = vault.encrypt_item(draft, editing)?;
         let (Some(server), Some(session)) = (&self.server, self.session.as_mut()) else {
             return Err(Error::SignedOut);
@@ -3172,6 +3194,16 @@ impl App {
             (true, Some(id)) => server.set_item_collections(session, id, collection_ids),
             _ => Ok(()),
         };
+        if let (Some(id), Some(opened)) = (id, &draft.opened) {
+            let folders = if moved && placed.is_ok() {
+                collection_ids.to_vec()
+            } else {
+                held
+            };
+            let date = saved["revisionDate"].as_str().map(str::to_owned);
+            let now = Opened::new(date, folders);
+            self.saved_here = Some(SavedHere::new(id, opened, now));
+        }
         let synced = self.sync();
         if synced.is_err() {
             // Shown as saved; a vault the answer doesn't open stays as it was.

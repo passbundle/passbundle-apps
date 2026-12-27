@@ -2716,6 +2716,202 @@ fn an_items_versions_compare_restore_and_clear() {
     assert!(app.history(&id).unwrap().versions.is_empty());
 }
 
+/// One account's app on two devices, with an item of an organization's in the
+/// first of its two shared folders: what a change made on the second device
+/// meets in an editor open on the first since before it (docs/core.md,
+/// "Saving").
+struct TwoDevices {
+    here: App,
+    there: App,
+    item: String,
+    folders: [String; 2],
+}
+
+impl TwoDevices {
+    fn new(server: &Server) -> TwoDevices {
+        let url = std::env::var("PB_TEST_SERVER").unwrap();
+        let email = new_email("meanwhile");
+        sign_up(server, &email);
+        let mut session = sign_in(server, &email);
+        let (org_id, org_key) = new_organization(server, &mut session, &email);
+        let vault = open(server, &mut session);
+        let it = vault.collections.keys().next().unwrap().clone();
+        let folder = json!({
+            "name": org_key.encrypt_str("Projects").to_string(),
+            "groups": [],
+            "users": [],
+        });
+        let path = format!("/api/organizations/{org_id}/collections");
+        let made = server.raw(&mut session, "POST", &path, Some(folder));
+        let projects = made.unwrap()["id"].as_str().unwrap().to_owned();
+        let mut here = signed_in_app(&url, &email);
+        here.sync().unwrap();
+        let draft = ItemDraft {
+            name: "Router".into(),
+            password: secret("not-a-real-password-1"),
+            organization_id: Some(org_id),
+            ..ItemDraft::default()
+        };
+        let item = here
+            .save(None, &draft, std::slice::from_ref(&it))
+            .unwrap()
+            .id;
+        let mut there = signed_in_app(&url, &email);
+        there.sync().unwrap();
+        TwoDevices {
+            here,
+            there,
+            item,
+            folders: [it, projects],
+        }
+    }
+
+    /// The item's editor, opened now in this app and renamed in it.
+    fn edited(&self, app: &App, name: &str) -> ItemDraft {
+        let mut draft = ItemDraft::of(app.vault().unwrap().item(&self.item).unwrap());
+        draft.name = name.into();
+        draft
+    }
+
+    /// A sync here that nobody pressed Sync for: another app's website is
+    /// given a passkey, whose new login is saved.
+    fn a_passkey_is_made_here(&mut self, site: &str) {
+        self.here
+            .passkey_create(&passbundle_core::app::NewPasskey {
+                rp_id: site,
+                rp_name: None,
+                user_handle: b"someone",
+                user_name: Some("someone"),
+                user_display_name: None,
+                user_verified: true,
+                discoverable: true,
+                login: None,
+                exclude: &[],
+                app: None,
+            })
+            .unwrap();
+    }
+
+    /// The item as the server has it, seen from the other device.
+    fn now(&mut self) -> &passbundle_core::vault::Item {
+        self.there.sync().unwrap();
+        self.there.vault().unwrap().item(&self.item).unwrap()
+    }
+}
+
+/// By the time Save is pressed, the vault here has the other device's new
+/// password: saving what the editor still shows would undo it.
+#[test]
+fn a_password_changed_elsewhere_while_the_editor_was_open_isnt_undone_by_saving() {
+    let Some(server) = server() else { return };
+    let mut two = TwoDevices::new(&server);
+    let id = two.item.clone();
+    let it = [two.folders[0].clone()];
+
+    // Nothing changed meanwhile: saved.
+    let editor = two.edited(&two.here, "Router, hall");
+    two.a_passkey_is_made_here("one.example.test");
+    two.here.save(Some(&id), &editor, &it).unwrap();
+    assert_eq!(two.now().name, "Router, hall");
+
+    let editor = two.edited(&two.here, "Router, stairs");
+    let mut theirs = two.edited(&two.there, "Router, hall");
+    theirs.password = secret("not-a-real-password-2");
+    two.there.save(Some(&id), &theirs, &it).unwrap();
+    two.a_passkey_is_made_here("two.example.test");
+    let saved = two.here.save(Some(&id), &editor, &it);
+    assert_eq!(
+        two.now().password.as_deref().unwrap().as_str(),
+        "not-a-real-password-2",
+        "the new password was undone by a save that answered {saved:?}"
+    );
+    assert!(matches!(&saved, Err(Error::Refused(_))), "{saved:?}");
+
+    // Opened again, it saves on top of the change.
+    let editor = two.edited(&two.here, "Router, stairs");
+    two.here.save(Some(&id), &editor, &it).unwrap();
+    let now = two.now();
+    assert_eq!(now.name, "Router, stairs");
+    assert_eq!(
+        now.password.as_deref().unwrap().as_str(),
+        "not-a-real-password-2"
+    );
+}
+
+/// What this app did to the item itself since the editor opened is no reason
+/// to refuse the editor's save: an earlier save of the same editor, with a
+/// move or without, a file added, a star, and one of the person's own folders.
+#[test]
+fn an_editor_saves_after_what_the_app_did_itself_while_it_was_open() {
+    let Some(server) = server() else { return };
+    let mut two = TwoDevices::new(&server);
+    let id = two.item.clone();
+    let [it, projects] = two.folders.clone().map(|folder| [folder]);
+
+    // Saved twice, then moved and saved again.
+    let mut editor = two.edited(&two.here, "Router, hall");
+    two.here.save(Some(&id), &editor, &it).unwrap();
+    editor.name = "Router, stairs".into();
+    two.here.save(Some(&id), &editor, &it).unwrap();
+    assert_eq!(two.now().name, "Router, stairs");
+    let mut editor = two.edited(&two.here, "Router, cellar");
+    two.here.save(Some(&id), &editor, &projects).unwrap();
+    editor.name = "Router, roof".into();
+    two.here.save(Some(&id), &editor, &projects).unwrap();
+    let now = two.now();
+    assert_eq!(now.name, "Router, roof");
+    assert_eq!(now.collection_ids, projects);
+
+    // A file added, and a star.
+    let editor = two.edited(&two.here, "Router, attic");
+    let (file, _) = file_to_attach("plan.txt", 2_000);
+    two.here.attach(&id, &file, "").unwrap();
+    two.here.set_favorite(&id, true).unwrap();
+    two.here.save(Some(&id), &editor, &projects).unwrap();
+    let now = two.now();
+    assert_eq!(now.name, "Router, attic");
+    assert_eq!(now.attachments.len(), 1);
+
+    // One of the person's own, put in a folder.
+    let own = item_for_files(&mut two.here, "Own");
+    let folder = two.here.create_folder("Home").unwrap();
+    two.item = own.clone();
+    let editor = two.edited(&two.here, "Own, renamed");
+    let into = passbundle_core::app::Bulk::Folder(Some(folder.clone()));
+    let put = two.here.bulk(std::slice::from_ref(&own), &into, None);
+    assert_eq!(put.unwrap().done, std::slice::from_ref(&own));
+    two.here.save(Some(&own), &editor, &[]).unwrap();
+    let now = two.now();
+    assert_eq!(now.name, "Own, renamed");
+}
+
+/// Moved to another shared folder on the other device, which leaves the
+/// item's date as it was: saving the editor, which shows the folder it was
+/// in, would move it back, to the people who no longer have it.
+#[test]
+fn an_item_moved_elsewhere_while_the_editor_was_open_isnt_moved_back_by_saving() {
+    let Some(server) = server() else { return };
+    let mut two = TwoDevices::new(&server);
+    let id = two.item.clone();
+    let [it, projects] = two.folders.clone();
+
+    let editor = two.edited(&two.here, "Router, hall");
+    let away = passbundle_core::app::Bulk::SharedFolder {
+        to: projects.clone(),
+        from: Some(it.clone()),
+    };
+    let moved = two.there.bulk(std::slice::from_ref(&id), &away, None);
+    assert_eq!(moved.unwrap().done, std::slice::from_ref(&id));
+    two.a_passkey_is_made_here("one.example.test");
+    let saved = two.here.save(Some(&id), &editor, std::slice::from_ref(&it));
+    assert_eq!(
+        two.now().collection_ids,
+        [projects],
+        "it was moved back by a save that answered {saved:?}"
+    );
+    assert!(matches!(&saved, Err(Error::Refused(_))), "{saved:?}");
+}
+
 /// A device the account knows asking to sign in with a device (docs/core.md,
 /// "Approving a sign-in"), as the web vault and the extension ask: a new
 /// hybrid key pair and an access code (DESIGN.md in the meta repo,

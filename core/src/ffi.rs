@@ -44,6 +44,7 @@ use crate::error::Error;
 use crate::expiration;
 use crate::generator;
 use crate::local::{LocalError, LocalVault, RestoreError};
+use crate::opened::Opened;
 use crate::secrets::{MemorySecretStore, OsSecretStore, SecretStore};
 use crate::store::Store;
 use crate::templates;
@@ -8439,7 +8440,10 @@ pub unsafe extern "C" fn pb_field_code(
 /// `typing` (`{types: {label: kind}, expires: label}`) is the fields' kinds
 /// from a template, for its marker or a template's definition; without it,
 /// they stay as they are. `newTemplate` ("login" or "note") makes a new note
-/// a custom template whose new items are those. Answers `{ok, id, synced}`.
+/// a custom template whose new items are those. `opened` (`{revisionDate,
+/// collectionIds}`, as `pb_item` had them) is the version of the item the
+/// editor opened: with another one here by now, nothing is saved. Answers
+/// `{ok, id, synced}`.
 ///
 /// # Safety
 /// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
@@ -8563,6 +8567,17 @@ pub unsafe extern "C" fn pb_save(
             // say keeps what the item does.
             reprompt: d["reprompt"].as_bool(),
             icon: None,
+            opened: d["opened"].as_object().map(|opened| {
+                let ids = opened.get("collectionIds").and_then(Value::as_array);
+                let ids = ids.into_iter().flatten().filter_map(Value::as_str);
+                Opened::new(
+                    opened
+                        .get("revisionDate")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                    ids.map(str::to_owned).collect(),
+                )
+            }),
         };
         // The editor's "Expires" and "Remind me": a draft that names them
         // sets both (no date clears them); one that doesn't keeps the item's.

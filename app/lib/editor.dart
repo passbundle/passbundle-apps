@@ -337,6 +337,11 @@ class _ItemEditorState extends State<ItemEditor> {
   /// first of which the Folder picker shows.
   List<String> held = const [];
 
+  /// The version of the item it opened, which saving hands back: with
+  /// another one here by then, a sync brought somebody's change, and nothing
+  /// is saved over it (core/src/ffi.rs, pb_save).
+  Map<String, dynamic>? opened;
+
   /// What the person may do with the item being edited (its shared folders').
   Map<String, dynamic> permissions = const {};
 
@@ -421,6 +426,7 @@ class _ItemEditorState extends State<ItemEditor> {
       folderId = item['folderId'] as String?;
       organizationId = item['organizationId'] as String?;
       held = (item['collectionIds'] as List?)?.cast<String>() ?? const [];
+      opened = {'revisionDate': item['revisionDate'], 'collectionIds': held};
       // The first of its shared folders the person has.
       collectionId = shown;
     }
@@ -652,6 +658,7 @@ class _ItemEditorState extends State<ItemEditor> {
     // without these keeps any other the card has as it is.
     if (kind != 'card') ...{'expires': expires.text.trim(), 'remind': remind},
     'grant': ?grant,
+    'opened': ?opened,
     if (template != null)
       'template': {'id': template!['id'], 'name': template!['name']},
     // The fields' kinds, for the template's definition or the item's
