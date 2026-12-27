@@ -3212,6 +3212,25 @@ class Core {
       isAndroid &&
       (await platform.invokeMethod<bool>('openPasskeySettings') ?? false);
 
+  /// The Chrome on this phone that doesn't fill from PassBundle yet, by its
+  /// own switch (AutofillSetup.kt): its `package` and `name`, and its `state`
+  /// ("off", "unknown" if it didn't say, "old" if it has no switch). Null
+  /// when there's none. Android may have to start Chrome to ask it, so this
+  /// can take up to three seconds.
+  static Future<Map<String, dynamic>?> chromeAutofill() async {
+    if (!isAndroid) return null;
+    final chrome = await platform.invokeMethod<Map>('chromeAutofill');
+    return chrome == null ? null : Map<String, dynamic>.from(chrome);
+  }
+
+  /// Chrome's page for its switch: true if it opened.
+  static Future<bool> openChromeSettings(String package) async =>
+      isAndroid &&
+      (await platform.invokeMethod<bool>('openChromeSettings', {
+            'package': package,
+          }) ??
+          false);
+
   /// For the phone tests: debug builds record what turning on autofill and
   /// passkeys would open, instead of opening Android's prompt
   /// (AutofillSetup.kt). False in a release build.

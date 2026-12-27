@@ -521,6 +521,12 @@ class PhoneStandIn {
           return iphone?.suggest();
         case 'openPasskeySettings':
           return android?.openPasskeySettings();
+        case 'chromeAutofill':
+          return android?.askChrome();
+        case 'openChromeSettings':
+          return android?.openChromeSettings(
+            (call.arguments as Map)['package'] as String,
+          );
         case 'notificationAccess':
           return notifications?.access;
         case 'askNotifications':
@@ -745,8 +751,34 @@ class AndroidStandIn {
   bool opens;
   bool yes = true;
 
-  /// What "Turn on" opened, in order: autofill (Android's prompt) or
-  /// passkeys (the system's passkey settings).
+  /// What Chrome's own switch says: "off", "unknown", or "old"; null where
+  /// there's no Chrome, or its switch is on (AutofillSetup.kt).
+  String? chrome;
+
+  /// Which Chrome it is: its package and its name.
+  (String, String) chromeApp = ('com.android.chrome', 'Chrome');
+
+  /// How often Chrome was asked.
+  int chromeAsked = 0;
+
+  Map<String, dynamic>? askChrome() {
+    chromeAsked++;
+    final state = chrome;
+    return state == null
+        ? null
+        : {'package': chromeApp.$1, 'name': chromeApp.$2, 'state': state};
+  }
+
+  bool openChromeSettings(String package) {
+    if (!opens) return false;
+    opened.add('chrome $package');
+    if (yes) chrome = null;
+    return true;
+  }
+
+  /// What "Turn on" opened, in order: autofill (Android's prompt), chrome
+  /// (its page for its own switch), or passkeys (the system's passkey
+  /// settings).
   final opened = <String>[];
 
   Map<String, dynamic> get status => {

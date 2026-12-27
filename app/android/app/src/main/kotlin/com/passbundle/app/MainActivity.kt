@@ -308,6 +308,10 @@ class MainActivity : FlutterActivity() {
                     "autofillStatus" -> result.success(AutofillSetup.status(this))
                     "turnOnAutofill" -> result.success(AutofillSetup.turnOnAutofill(this))
                     "openPasskeySettings" -> result.success(AutofillSetup.openPasskeySettings(this))
+                    // Chrome's own switch for filling from PassBundle.
+                    "chromeAutofill" -> AutofillSetup.chrome(this) { found -> result.success(found) }
+                    "openChromeSettings" ->
+                        result.success(AutofillSetup.openChromeSettings(this, call.argument<String>("package") ?: ""))
                     // Tests only: debug builds record what would open instead (false in a release build).
                     "autofillSetupStandIn" ->
                         result.success(AutofillSetup.useStandIn(this, call.argument<Boolean>("on") == true))

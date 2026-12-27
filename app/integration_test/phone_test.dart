@@ -509,6 +509,9 @@ void main() {
       final passkeys = status.apiLevel >= passkeysSinceApi;
       expect(status.passkeysAvailable, passkeys);
       expect(status.passkeysOn, isFalse);
+      // The phone's own Chrome, if it has one: Android's answer about it.
+      final chrome = await Core.chromeAutofill();
+      expect(chrome?['state'], anyOf(isNull, 'off', 'unknown', 'old'));
 
       await tester.pumpWidget(PassBundleApp(key: UniqueKey()));
       await pumpUntil(tester, find.text('Unlock PassBundle'));
