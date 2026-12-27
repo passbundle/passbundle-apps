@@ -182,6 +182,11 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 # The server an MDM profile sets (src/managed.rs), as the agent reads it.
 plist = "1"
 
+# What arboard already brings in: looking at the clipboard and clearing it in
+# one go (src/clipboard.rs), which arboard can't.
+[target.'cfg(target_os = "windows")'.dependencies]
+clipboard-win = { version = "5", default-features = false }
+
 # Windows: also its WebAuthn API, for security keys at sign-in
 # (src/security_key/windows.rs).
 [target.'cfg(windows)'.dependencies]

@@ -2229,6 +2229,7 @@ dependencies = [
  "argon2",
  "base64 0.22.1",
  "cbc",
+ "clipboard-win",
  "dbus",
  "dirs",
  "ed25519-dalek",
