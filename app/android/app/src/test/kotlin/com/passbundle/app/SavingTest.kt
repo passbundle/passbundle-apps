@@ -82,6 +82,33 @@ class SavingTest {
         return offer != null && offer.check?.holds { values[it] } ?: true
     }
 
+    // Android 13 and later say "passwordAuto" of every hidden field in an app
+    // (RolesTest). Each of these is offered the same with it and without it.
+    @Test fun `in an app, a new sign-in is saved, and never a security code or a one-time code as its password`() {
+        fun app(id: String, hint: String? = null, says: String? = null, inputType: Int = InputType.TYPE_CLASS_TEXT, by: String? = null) =
+            Roles.Field(id, hints = listOfNotNull(hint, by), inputType = inputType, hint = says)
+        val pin = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+        for (by in listOf(null, "passwordAuto")) {
+            val signIn = Saving.offer(screen(app("u", says = "Email"), app("p", says = "Password", inputType = password, by = by)), Saving.Known())
+            assertEquals(Saving.Offer(Saving.What.LOGIN, listOf("p"), listOf("u"), null), signIn)
+            for (type in listOf(password, pin)) {
+                for (code in listOf(app("c", "creditCardSecurityCode", inputType = type, by = by), app("c", says = "CVV", inputType = type, by = by))) {
+                    val card = Saving.offer(screen(app("n", says = "Card number"), app("e", says = "MM/YY"), code), Saving.Known())!!
+                    assertEquals(Saving.What.CARD, card.what)
+                    assertEquals(listOf("n"), card.required)
+                }
+                for (code in listOf(app("c", "smsOTPCode", inputType = type, by = by), app("c", says = "Verification code", inputType = type, by = by))) {
+                    assertNull(Saving.offer(screen(code), Saving.Known()))
+                    // Beside a sign-in, the password is the password.
+                    val both = Saving.offer(screen(app("u", "username"), app("p", says = "Password", inputType = password, by = by), code), Saving.Known())
+                    assertEquals(listOf("p"), both?.required)
+                }
+                val boxes = (1..6).map { app("$it", inputType = type, by = by).copy(maxLength = 1) }
+                assertNull(Saving.offer(screen(*boxes.toTypedArray()), Saving.Known()))
+            }
+        }
+    }
+
     @Test fun `a sign-in's save is as before, its password with its username`() {
         val signIn = screen(page("user", "username"), page("pass", "current-password", type = "password"))
         val save = offer(signIn)!!
