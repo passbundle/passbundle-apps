@@ -31,6 +31,12 @@ path = "src/main.rs"
 name = "passbundle-agent-host"
 path = "src/host.rs"
 
+# What our Windows programs import, checked by CI and the release. Its tests
+# run with the others.
+[[example]]
+name = "imports"
+test = true
+
 [dependencies]
 # The socket, shared with the app's core.
 passbundle-ipc = { path = "../ipc" }

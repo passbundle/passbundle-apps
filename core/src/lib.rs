@@ -2,6 +2,19 @@
 //! design is docs/core.md in the meta repo (passbundle/Passbundle), with
 //! test vectors in docs/vectors/core-v1.json (a copy is in tests/vectors).
 
+// The core and the updater link the C runtime in on Windows, so PassBundle
+// starts on a computer without the Visual C++ runtime (`.cargo/config.toml`,
+// which a build from this folder takes). Rustdoc doesn't get those flags, and
+// its builds make no program: `cfg(doc)` and `cfg(doctest)` are left out.
+#[cfg(all(
+    windows,
+    target_env = "msvc",
+    not(target_feature = "crt-static"),
+    not(doc),
+    not(doctest)
+))]
+compile_error!("build the core from its own folder, so it takes .cargo/config.toml: on Windows it links the C runtime in (+crt-static)");
+
 mod access_lost;
 pub mod accounts;
 pub mod activity;

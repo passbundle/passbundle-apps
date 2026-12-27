@@ -224,6 +224,11 @@ jobs:
           product=$(powershell -NoProfile -Command "(Get-Item '$dir/passbundle.exe').VersionInfo.ProductVersion" | tr -d '\r')
           echo "passbundle.exe is $product"
           case "$product" in "$VERSION" | "$VERSION+"*) ;; *) echo "passbundle.exe isn't $VERSION." >&2; exit 1 ;; esac
+          # Everything in it needs only what a plain Windows has: no Visual C++
+          # runtime, without which Windows wouldn't start it on a computer
+          # nobody has installed that on. This runner has it, so opening the
+          # app here wouldn't show it.
+          (cd agent && cargo run --locked --example imports -- ../"$dir")
           # The updater runs: it's the one program a release can't update without.
           "$dir/passbundle-update.exe" --version
           mkdir dist

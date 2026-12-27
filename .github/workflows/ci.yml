@@ -1166,6 +1166,11 @@ jobs:
               cp agent/target/release/passbundle-agent.exe agent/target/release/passbundle-agent-host.exe "${{ matrix.bundle }}/" ;;
           esac
           ls "${{ matrix.bundle }}" | head -20
+      - name: Everything in it needs only what a plain Windows has, no Visual C++ runtime (Windows)
+        # The runner has that runtime, so the app opening here wouldn't show it.
+        if: matrix.platform == 'windows'
+        working-directory: agent
+        run: cargo run --locked --example imports -- "../${{ matrix.bundle }}"
       - name: The Mac updater against signed bundles, and this build signed as the releases are (tools/mac-update-test.sh)
         if: matrix.platform == 'macos'
         run: tools/mac-update-test.sh --launch "${{ matrix.bundle }}"
