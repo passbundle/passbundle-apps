@@ -162,6 +162,11 @@ install_old() {
   stop_all
   rm -rf "$install" "$updating"
   "$root/tools/release-folder.sh" "$bundle" "$core" - "$work/install" 0.1.1 "$platform" > /dev/null
+  # With one file fewer than the new version has, as the releases before
+  # LICENSE.txt was in them.
+  rm "$install/LICENSE.txt"
+  jq -c '.files -= ["LICENSE.txt"]' "$install/release.json" > "$work/release.json"
+  mv "$work/release.json" "$install/release.json"
 }
 
 # Opens the installed version, which updates as it opens; `opened` is its
@@ -206,6 +211,8 @@ grep -q "GET /assets/$os-v0.1.2/PassBundle-0.1.2-$platform" "$serve/requests.log
 grep -q "GET /assets/$os-v0.1.2/manifest.json.csig" "$serve/requests.log"
 # What the new version heard as it opened (builds with test hooks note it).
 grep -q '"updated":"0.1.2"' "$work/data/update-test.log"
+# The file the older one didn't have.
+grep -q "GNU GENERAL PUBLIC LICENSE" "$install/LICENSE.txt"
 # Nothing left beside it: no old version, no download, no updater.
 leftovers=$(ls -A "$work/install")
 [ "$leftovers" = PassBundle ] || { echo "Left beside it: $leftovers" >&2; exit 1; }
