@@ -145,4 +145,4 @@ Each Linux test release also has the same build as packages, made from its tarba
 - Key handling changes only with a design note and test vectors in the meta repo first.
 - No key crosses into Dart, and a secret only while the person reveals it.
 
-Licensed under the GPL, version 3 (`LICENSE`). Google Sans Flex is under the SIL Open Font License (`app/assets/fonts/GoogleSansFlex-OFL.txt`).
+Licensed under the GPL, version 3 (`LICENSE`). Google Sans Flex is under the SIL Open Font License (`app/assets/fonts/GoogleSansFlex-OFL.txt`). The licenses of all the code and data from others in the apps are in Settings, Licenses: Flutter's own list, and `app/assets/licenses.txt`, which `tools/licenses.py` writes.

@@ -75,6 +75,11 @@ jobs:
         run: cargo build --locked --features test-authenticator
       - name: No Bitwarden crates
         run: ../tools/check-no-bitwarden-crates.sh
+      - name: The licenses the apps show are those of every crate in them, on every system
+        if: runner.os == 'Linux'
+        run: |
+          for crate in ../*/Cargo.toml; do cargo fetch --locked --manifest-path "$crate"; done
+          python3 ../tools/licenses.py --check
       - name: Formatting
         # The hybrid wrap the agent shares is included, not a module, so
         # cargo fmt doesn't reach it.
@@ -582,6 +587,8 @@ jobs:
         run: |
           (cd app && flutter build apk --release --split-per-abi --target-platform android-arm64,android-x64)
           for apk in app/build/app/outputs/flutter-apk/app-*-release.apk; do tools/android-release-check.sh "$apk"; done
+          # And the licenses the app shows name each library in it.
+          python3 tools/licenses.py --android app/build/app/outputs/sdk-dependencies/release/sdkDependencies.txt
       - name: The updater's and the autofill setup's own logic, on the computer (app/android/app/src/test)
         if: matrix.api == 29
         working-directory: app/android

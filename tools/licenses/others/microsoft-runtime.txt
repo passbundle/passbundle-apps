@@ -1,0 +1,5 @@
+Microsoft's C and C++ runtime
+
+Copyright (c) Microsoft Corporation. Linked into the Windows programs, under the
+license terms of Visual Studio's Build Tools, which let programs carry it:
+https://visualstudio.microsoft.com/license-terms/

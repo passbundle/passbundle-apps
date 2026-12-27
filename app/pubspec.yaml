@@ -26,6 +26,10 @@ flutter:
     # in by hand (local_vault.dart); tools/make-sheet.py writes it, and
     # tools/check-sheet.py checks it's what that writes.
     - assets/sheet/passbundle-sheet.pdf
+  # What the apps are made of beside the Dart packages, whose licenses Flutter
+  # lists itself (tools/licenses.py writes it): in Settings' Licenses.
+  licenses:
+    - assets/licenses.txt
   fonts:
     # Google Sans Flex 5.000 (SIL Open Font License,
     # assets/fonts/GoogleSansFlex-OFL.txt), bundled so every platform draws the
