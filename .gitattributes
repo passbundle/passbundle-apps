@@ -1,0 +1,4 @@
+# Flutter splits this list of licenses at "\n", so a Windows checkout has to
+# leave its line ends alone: with "\r\n" the Windows app wouldn't show them
+# (app/test/licenses_test.dart finds it).
+app/assets/licenses.txt text eol=lf
