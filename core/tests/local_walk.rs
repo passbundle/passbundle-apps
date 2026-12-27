@@ -1304,6 +1304,7 @@ fn every_call_on_a_local_vault_sends_nothing_and_each_refusal_says_so() {
         );
         walked.put("pb_left", answer(pb_left()));
         walked.put("pb_sleeping", answer(pb_sleeping()));
+        walked.put("pb_ending", answer(pb_ending()));
         // Locked by the tick (if this computer was left alone long enough)
         // or by going to sleep.
         assert_eq!(answer(pb_state(vault.as_ptr()))["state"], "locked");

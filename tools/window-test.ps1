@@ -19,7 +19,9 @@
 #   after);
 # - it's kept out of screenshots, recordings, and screen sharing
 #   (SetWindowDisplayAffinity), unless screenshots are allowed (as Settings
-#   allows them; here with the test builds' PB_ALLOW_SCREENSHOTS=1).
+#   allows them; here with the test builds' PB_ALLOW_SCREENSHOTS=1);
+# - closed, it leaves no password copied from it on the clipboard (only where
+#   PB_TEST_CLIPBOARD is set: it uses the real one).
 #
 # It needs a build with test hooks (tools/measure.sh says how), opened on
 # the sample vault so the vault shows.
@@ -370,6 +372,21 @@ try {
     Write-Output 'With screenshots allowed, they take the window.'
     if ($again -ne $left) { throw "It opened at $again, not where it was left ($left)." }
     Write-Output 'The window opens again where and how big it was left.'
+
+    # Closed while a password copied from it is on the clipboard. Uses the
+    # real clipboard, so never on someone's own computer.
+    if ($env:PB_TEST_CLIPBOARD) {
+        $env:PB_MEASURE_COPY = 'not-a-real-password-13'
+        $app = Open-App
+        Remove-Item Env:PB_MEASURE_COPY
+        $there = Get-Clipboard -Raw
+        if ($there -ne 'not-a-real-password-13') { throw "The clipboard has '$there', not what the app copied." }
+        Click $app.Window ((Client-Width $app.Window) - 23) 16
+        if (-not $app.WaitForExit(20000)) { Stop-Process -Id $app.Id; throw "Close didn't close the window." }
+        $there = Get-Clipboard -Raw
+        if ($there) { throw "Closed, it left '$there' on the clipboard." }
+        Write-Output 'Closed, it left no copied password on the clipboard.'
+    }
 } finally {
     Remove-Item $key -Recurse -ErrorAction SilentlyContinue
 }

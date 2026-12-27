@@ -134,6 +134,7 @@ class CoreUpdatePlatform implements UpdatePlatform {
     if (answer['ok'] == true && answer['restart'] == true) {
       // Its updater waits for this copy to quit; long enough to say so first.
       Timer(const Duration(milliseconds: 700), () {
+        _core.ending();
         ServicesBinding.instance.exitApplication(AppExitType.required);
       });
     }

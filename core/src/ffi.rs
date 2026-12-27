@@ -5488,6 +5488,18 @@ pub extern "C" fn pb_left() -> *mut c_char {
         })
 }
 
+/// The app is about to end (its window closed, Quit, an update): a secret
+/// copied from it leaves the clipboard now, if it's still there, as what
+/// clears it after 30 seconds ends with the app. It waits for that a second
+/// at most, and never for the accounts. `{ok}`.
+#[no_mangle]
+pub extern "C" fn pb_ending() -> *mut c_char {
+    caught(|| {
+        crate::clipboard::clear_before_ending(std::time::Duration::from_secs(1));
+        json!({ "ok": true })
+    })
+}
+
 /// The OS says the computer is about to sleep: each account whose person
 /// chose that, or whose policy says so, locks now, or as soon as a slow call
 /// that has the app is done. `locked` says whether one did.

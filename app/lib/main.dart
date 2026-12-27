@@ -27,6 +27,7 @@
 // itself (with PB_MEASURE_PASSWORD) and reports timings (tools/measure.sh).
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
@@ -590,6 +591,11 @@ class _PassBundleAppState extends State<PassBundleApp> {
         if (anyUnlocked) lockIfSaid(core.left());
       },
       onShow: cameBack,
+      // The window closed, or Quit.
+      onExitRequested: () async {
+        core.ending();
+        return AppExitResponse.exit;
+      },
     );
     watch();
   }
@@ -1495,6 +1501,11 @@ class _PassBundleAppState extends State<PassBundleApp> {
             final view = WidgetsBinding.instance.platformDispatcher.views.first;
             final size = view.physicalSize / view.devicePixelRatio;
             report('view ${size.width.round()}x${size.height.round()}');
+            // Copied as a password is, for the window tests that close the
+            // app while it's on the clipboard.
+            if (testSetting('PB_MEASURE_COPY') case final text?) {
+              unawaited(core.copyTyped(text));
+            }
             report('ready');
           }),
         );

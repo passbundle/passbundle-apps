@@ -702,6 +702,7 @@ class Core {
   late final _tick = _lib.lookupFunction<_Str0, _Str0>('pb_tick');
   late final _sleeping = _lib.lookupFunction<_Str0, _Str0>('pb_sleeping');
   late final _left = _lib.lookupFunction<_Str0, _Str0>('pb_left');
+  late final _ending = _lib.lookupFunction<_Str0, _Str0>('pb_ending');
   late final _places = _lib.lookupFunction<_Str1, _Str1>('pb_places');
   late final _templates = _lib.lookupFunction<_Str1, _Str1>('pb_templates');
   late final _templateFromItem = _lib.lookupFunction<_Str2, _Str2>(
@@ -3552,6 +3553,21 @@ class Core {
   /// The app left the screen: each account locks if its person chose
   /// "Immediately" (phones), or its policy says so. `locked` says whether one did.
   Map<String, dynamic> left() => _answer(_left()) as Map<String, dynamic>;
+
+  /// The app is about to end: a password copied from it leaves the clipboard
+  /// now, not after 30 seconds, as what clears it then ends with the app. A
+  /// second at most, and it never throws: whatever goes wrong with the
+  /// clipboard, the app still closes.
+  void ending() {
+    try {
+      debugEnding?.call();
+      _answer(_ending());
+    } catch (_) {}
+  }
+
+  /// Told of each [ending] (tests).
+  @visibleForTesting
+  static void Function()? debugEnding;
 
   /// The OS says the computer is about to sleep: each account locks if its
   /// person chose that, or its policy says so. `locked` says whether one did.

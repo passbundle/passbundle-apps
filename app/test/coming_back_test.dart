@@ -47,6 +47,19 @@ void comeBack(WidgetTester tester) => [
   AppLifecycleState.resumed,
 ].forEach(tester.binding.handleAppLifecycleStateChanged);
 
+/// What the app says when the engine asks whether it may end, as it does when
+/// the window closes, or on Quit.
+Future<dynamic> askedToEnd(WidgetTester tester) async {
+  const codec = JSONMethodCodec();
+  ByteData? answer;
+  await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+    'flutter/platform',
+    codec.encodeMethodCall(const MethodCall('System.requestAppExit')),
+    (data) => answer = data,
+  );
+  return codec.decodeEnvelope(answer!);
+}
+
 /// The lock screen is what's drawn, with nothing of the vault.
 void expectLocked() {
   expect(find.text('Unlock PassBundle'), findsOneWidget);
@@ -75,6 +88,40 @@ void main() {
       await letCoreGo(tester);
       await tester.pump(const Duration(seconds: 1));
       expect(find.text('Backup service'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'closing it asks the core once to clear a copied password, and the slower call isn\'t waited for',
+    (tester) async {
+      await unlockSample(tester);
+      var asked = 0;
+      Core.debugEnding = () => asked++;
+      addTearDown(() => Core.debugEnding = null);
+      leave(tester);
+      comeBack(tester);
+      expect(asked, 0);
+      await holdCore(tester);
+      final answer = await askedToEnd(tester);
+      expectNoWait();
+      expect(asked, 1);
+      expect(answer, {'response': 'exit'});
+      await letCoreGo(tester);
+    },
+  );
+
+  testWidgets(
+    'it closes even when the core can\'t be asked to clear a copied password',
+    (tester) async {
+      await unlockSample(tester);
+      var asked = 0;
+      Core.debugEnding = () {
+        asked++;
+        throw ArgumentError('no such call');
+      };
+      addTearDown(() => Core.debugEnding = null);
+      expect(await askedToEnd(tester), {'response': 'exit'});
+      expect(asked, 1);
     },
   );
 

@@ -30,9 +30,12 @@ static CLIPBOARD: Mutex<Option<Clipboard>> = Mutex::new(None);
 // Each copy's number; a later copy cancels an earlier one's clearing.
 #[cfg(not(phone))]
 static GENERATION: AtomicU64 = AtomicU64::new(0);
-// Ends the wait before the latest copy's clearing (`clear_now`).
+// The latest copy's clearing: a word ends its wait (`clear_now`), and the
+// other end closes once it's done (`clear_before_ending`).
 #[cfg(not(phone))]
-static SOONER: Mutex<Option<mpsc::Sender<()>>> = Mutex::new(None);
+type Clearing = (mpsc::Sender<()>, mpsc::Receiver<()>);
+#[cfg(not(phone))]
+static SOONER: Mutex<Option<Clearing>> = Mutex::new(None);
 
 /// Copying a secret on a Mac. arboard can't keep it on this Mac: that's an
 /// option of preparing the pasteboard, which lasts until the pasteboard is
@@ -127,10 +130,13 @@ pub fn copy_secret(text: &str, clear_after: Duration) -> Result<()> {
     let mine = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
     let copied = Zeroizing::new(text.to_owned());
     let (sooner, wait) = mpsc::channel();
+    let (done, cleared) = mpsc::channel();
     if let Ok(mut latest) = SOONER.lock() {
-        *latest = Some(sooner);
+        *latest = Some((sooner, cleared));
     }
     std::thread::spawn(move || {
+        // Closes as this thread ends, whichever way it does.
+        let _done = done;
         let _ = wait.recv_timeout(clear_after);
         if GENERATION.load(Ordering::SeqCst) != mine {
             return;
@@ -159,8 +165,23 @@ pub fn copy_secret(text: &str, clear_after: Duration) -> Result<()> {
 /// do it in the app's native piece.
 pub fn clear_now() {
     #[cfg(not(phone))]
-    if let Some(sooner) = SOONER.lock().ok().and_then(|mut latest| latest.take()) {
+    if let Ok(latest) = SOONER.lock() {
+        if let Some((sooner, _)) = latest.as_ref() {
+            let _ = sooner.send(());
+        }
+    }
+}
+
+/// The app is about to end, and with it what clears the clipboard later: the
+/// secret copied last is cleared now, as in `clear_now`, and this waits until
+/// that's done, for `at_most` even if another program holds the clipboard.
+pub fn clear_before_ending(at_most: Duration) {
+    #[cfg(phone)]
+    let _ = at_most;
+    #[cfg(not(phone))]
+    if let Some((sooner, cleared)) = SOONER.lock().ok().and_then(|mut latest| latest.take()) {
         let _ = sooner.send(());
+        let _ = cleared.recv_timeout(at_most);
     }
 }
 
@@ -254,6 +275,36 @@ mod tests {
             "ben@example.test",
             "and never what was copied since"
         );
+
+        // The app ending: gone by the time it may end, not a while after.
+        let ending = || {
+            let start = std::time::Instant::now();
+            clear_before_ending(Duration::from_secs(1));
+            start.elapsed()
+        };
+        copy_secret("not-a-real-password-5", Duration::from_secs(60)).unwrap();
+        assert!(ending() < Duration::from_secs(1));
+        assert_eq!(read(), "", "cleared before the app ends");
+        // Asked to clear just before: still waited for.
+        copy_secret("not-a-real-password-6", Duration::from_secs(60)).unwrap();
+        clear_now();
+        ending();
+        assert_eq!(read(), "", "cleared before the app ends");
+        copy_secret("not-a-real-password-7", Duration::from_secs(60)).unwrap();
+        copy_text("cy@example.test").unwrap();
+        ending();
+        assert_eq!(read(), "cy@example.test", "what was copied since stays");
+        // Nothing of ours there: nothing to wait for.
+        assert!(ending() < Duration::from_millis(100));
+        // The clipboard doesn't answer: a second, and no longer.
+        copy_secret("not-a-real-password-8", Duration::from_secs(60)).unwrap();
+        let held = CLIPBOARD.lock().unwrap();
+        let took = ending();
+        drop(held);
+        let second = Duration::from_secs(1);
+        assert!(took >= second && took < second * 3 / 2, "{took:?}");
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(read(), "", "and it's still cleared once that's over");
     }
 
     /// What a secret's copy puts on a pasteboard: one of this test's own,

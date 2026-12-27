@@ -1211,10 +1211,14 @@ jobs:
           DISPLAY=:98 dbus-run-session -- tools/window-test.sh "${{ matrix.exe }}"
       - name: The app draws the window's top, the traffic lights sit in it and work, the band moves the window, and the window opens no smaller than 400 by 560, and again where and how big it was left (macOS)
         if: matrix.platform == 'macos'
+        env:
+          PB_TEST_CLIPBOARD: 1
         run: tools/mac-window-test.sh "${{ matrix.bundle }}"
       - name: The app draws the window's top, Windows hears its buttons as a caption's (snap layouts on maximize), and the window opens no smaller than 400 by 560, and again where and how big it was left (Windows)
         if: matrix.platform == 'windows'
         shell: pwsh
+        env:
+          PB_TEST_CLIPBOARD: 1
         run: tools/window-test.ps1 -Exe "${{ matrix.exe }}"
       - name: Screenshots of the real window, light and dark (Linux)
         if: matrix.platform == 'linux'
