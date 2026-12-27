@@ -31,7 +31,8 @@
 // and "Save a backup", and "Change master password" (the second half of
 // piece 7). Raising its KDF
 // settings comes when the app's defaults change. With any account or vault
-// shown, on computers and Android, "Restore a backup" ([RestoreScreen]).
+// shown, on computers and Android, "Restore a backup" ([RestoreScreen]). Last,
+// the version, and the licenses of what the app is made of.
 import 'package:flutter/material.dart';
 
 import 'account_password.dart';
@@ -52,6 +53,7 @@ import 'theme.dart';
 import 'transfer.dart';
 import 'unlock_offer.dart';
 import 'updates.dart';
+import 'vault.dart' show isWide;
 import 'widgets.dart';
 import 'window_chrome.dart';
 import 'delete_account.dart';
@@ -1106,6 +1108,12 @@ class _SettingsListState extends State<SettingsList> {
                   style: TextStyle(color: context.colors.muted, fontSize: 13),
                 ),
               ],
+              const SizedBox(height: 4),
+              TextButton(
+                key: const ValueKey('licenses'),
+                onPressed: () => showLicenses(context, updates?.version),
+                child: const Text('Licenses'),
+              ),
             ],
           ),
         ),
@@ -1163,6 +1171,34 @@ class SettingsPage extends StatelessWidget {
         ),
       ),
     ],
+  );
+}
+
+/// Shows the licenses of PassBundle ([version]) and of the code and data from
+/// others in it (app/assets/licenses.txt, and what Flutter lists itself): a
+/// page on a phone, a dialog on a computer, as Settings is.
+Future<void> showLicenses(BuildContext context, String? version) {
+  final page = LicensePage(
+    applicationName: 'PassBundle',
+    applicationVersion: version == null ? '' : 'Version $version',
+    applicationLegalese:
+        'Free software under the GNU General Public License, version 3. '
+        'Its source is at github.com/passbundle/passbundle-apps.',
+  );
+  if (!isWide(context)) {
+    return Navigator.of(context)
+        .push<void>(MaterialPageRoute(builder: (_) => page));
+  }
+  return showDialog<void>(
+    context: context,
+    builder: (context) => Dialog(
+      backgroundColor: context.colors.dialogGround,
+      clipBehavior: Clip.antiAlias,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 620, maxHeight: 760),
+        child: page,
+      ),
+    ),
   );
 }
 
