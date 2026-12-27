@@ -3745,6 +3745,15 @@ impl App {
         Some(named.unwrap_or_else(|| refused.to_string()))
     }
 
+    /// The shared folder a new passkey's new login would go in
+    /// (`new_passkey_login`), by name, for the phones to say before it's
+    /// saved: others can use it there (`pb_passkey_logins`, each account's
+    /// `newLoginFolder`). None where it goes in Personal, or nowhere.
+    pub fn new_passkey_login_folder(&self) -> Option<String> {
+        let (_, folder) = self.new_passkey_login().ok()??;
+        self.vault.as_ref()?.collections.get(&folder).cloned()
+    }
+
     /// Where a new item may go, the one rule every screen that makes one
     /// keeps to (the editor, Android's autofill saving into it, and a new
     /// passkey's login): Personal and the person's own folders, unless an

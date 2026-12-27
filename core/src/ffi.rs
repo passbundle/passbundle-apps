@@ -7337,16 +7337,17 @@ fn unlocked_accounts(accounts: &Accounts, shown: &str) -> Vec<Value> {
 /// The unlocked accounts, as `unlocked_accounts` has them, each saying
 /// whether a new passkey can go in a new login there (`newLogin`), and if
 /// not, why (`noNewLogin`), in the words the phones show in place of
-/// offering one (`App::no_new_passkey_login`).
+/// offering one (`App::no_new_passkey_login`); and the shared folder it
+/// goes in, by name, where it's not Personal (`newLoginFolder`,
+/// `App::new_passkey_login_folder`).
 fn new_login_accounts(accounts: &Accounts, shown: &str) -> Vec<Value> {
     let mut unlocked = unlocked_accounts(accounts, shown);
     for account in &mut unlocked {
-        let why = account["id"]
-            .as_str()
-            .and_then(|id| accounts.get(id))
-            .and_then(App::no_new_passkey_login);
+        let app = account["id"].as_str().and_then(|id| accounts.get(id));
+        let why = app.and_then(App::no_new_passkey_login);
         account["newLogin"] = json!(why.is_none());
         account["noNewLogin"] = json!(why);
+        account["newLoginFolder"] = json!(app.and_then(App::new_passkey_login_folder));
     }
     unlocked
 }
@@ -7534,7 +7535,7 @@ impl PasskeyRequest {
 /// `{rpId, userHandle, exclude, app}` as `pb_passkey_create` takes them,
 /// `{locked, account}` while none is unlocked (the account the screens
 /// show, to unlock), or `{ok, locked: false, account, accounts: [{id,
-/// label, newLogin, noNewLogin}], excluded, items: [{id, account,
+/// label, newLogin, noNewLogin, newLoginFolder}], excluded, items: [{id, account,
 /// accountLabel, name, userName, replaces, passkeyUserName, reprompt}]}`.
 /// `excluded` says an unlocked account has one of the site's `exclude`
 /// passkeys already: nothing is offered then, and the site is told so, as

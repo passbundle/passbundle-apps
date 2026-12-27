@@ -73,9 +73,18 @@ fn signed_in(name: &str, late: Arc<AtomicU64>) -> (String, String) {
 
 /// `signed_in`, to a server whose organizations have these policies.
 fn signed_in_under(name: &str, late: Arc<AtomicU64>, policies: Value) -> (String, String) {
+    signed_in_to(name, late, |sync| sync["policies"] = policies)
+}
+
+/// `signed_in`, to a server whose sync `edit` has changed.
+fn signed_in_to(
+    name: &str,
+    late: Arc<AtomicU64>,
+    edit: impl FnOnce(&mut Value),
+) -> (String, String) {
     let v = core_vectors();
     let mut sync = v["sync"].clone();
-    sync["policies"] = policies;
+    edit(&mut sync);
     let email = v["account"]["salt"].as_str().unwrap().to_owned();
     let password = v["account"]["password"].as_str().unwrap().to_owned();
     let account = v["account"]["pbkdf2"].clone();
@@ -1247,4 +1256,30 @@ fn any_other_answer_as_a_sync_waits_for_the_same_refresh_leaves_everything() {
     assert_eq!(asked["ok"], true, "{asked}");
     assert_eq!(synced["ok"], true, "{synced}");
     assert!(it.reads(SHARED) && it.reads(OWN));
+}
+
+/// What the phones are told of a new passkey's new login
+/// (`pb_passkey_logins`), before they ask to save it: where an organization
+/// keeps items out of Personal it goes in a shared folder, which is named,
+/// since others can use it there.
+#[test]
+fn the_phones_are_told_the_shared_folder_a_passkeys_new_login_goes_in() {
+    let _bridge = bridge();
+    let request = c(&json!({
+        "rpId": "new.example.test", "userHandle": "dXNlcg", "exclude": [],
+    })
+    .to_string());
+    for (name, role, folder) in [("bound", 2, json!("IT")), ("owner", 0, Value::Null)] {
+        let (account, _) = signed_in_to(name, Arc::default(), |sync| {
+            let organization = &mut sync["profile"]["organizations"][0];
+            organization["type"] = role.into();
+            let id = organization["id"].clone();
+            sync["policies"] = json!([{ "organizationId": id, "type": 5, "enabled": true }]);
+        });
+        let said = answer(unsafe { pb_passkey_logins(request.as_ptr()) });
+        let there = &said["accounts"][0];
+        assert_eq!(there["id"], account, "{name}: {said}");
+        assert_eq!(there["newLogin"], true, "{name}: {said}");
+        assert_eq!(there["newLoginFolder"], folder, "{name}: {said}");
+    }
 }

@@ -299,7 +299,8 @@ object Core {
      * unlocked account's logins it can go in, the one whose passkey it would
      * replace first, whether the site has one of PassBundle's already
      * (`excluded`), and each unlocked account, saying whether a new login
-     * can go in it (`newLogin`) and if not, why (`noNewLogin`); or `locked`,
+     * can go in it (`newLogin`), if not, why (`noNewLogin`), and the shared
+     * folder it goes in, if not Personal (`newLoginFolder`); or `locked`,
      * with the `account` to unlock (ffi.rs, `pb_passkey_logins`). Never a
      * key or a password.
      */

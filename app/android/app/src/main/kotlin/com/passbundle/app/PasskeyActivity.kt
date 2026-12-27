@@ -291,7 +291,7 @@ class PasskeyActivity : Activity() {
                 PasskeySaving.Step.New ->
                     chooseAccount(accounts, shown) { account, label ->
                         if (account == null) return@chooseAccount failCreate(null)
-                        confirmCreate(m, account, label)
+                        confirmCreate(m, account, label, accounts.firstOrNull { it.id == account }?.folder)
                     }
                 is PasskeySaving.Step.Nowhere -> nowhere(step.why)
             }
@@ -308,6 +308,7 @@ class PasskeyActivity : Activity() {
                 label = account.optString("label"),
                 newLogin = account.optBoolean("newLogin", true),
                 noNewLogin = Responses.text(account, "noNewLogin"),
+                folder = Responses.text(account, "newLoginFolder"),
             )
         }
     }
@@ -335,18 +336,19 @@ class PasskeyActivity : Activity() {
      * that take one (PasskeySaving.newLoginIn): with more than one, a
      * choice of them (`done(null, null)` if the person cancels); else that
      * one, named when another unlocked here couldn't take it, or the one
-     * the screens show ([shown]).
+     * the screens show ([shown]). Each says the shared folder a new login
+     * goes in there, if it's not Personal.
      */
     private fun chooseAccount(accounts: List<PasskeySaving.Account>, shown: String, done: (String?, String?) -> Unit) {
         val (choices, named) = PasskeySaving.newLoginIn(accounts)
         if (choices.size < 2) {
             return done(choices.firstOrNull()?.id ?: shown, named)
         }
-        val labels = choices.map { it.label }.toTypedArray()
+        val rows = choices.map { PasskeySaving.accountRow(it) }.toTypedArray()
         val dialog =
             AlertDialog.Builder(this)
                 .setTitle("Save the passkey in which account?")
-                .setItems(labels) { _, which -> done(choices[which].id, labels[which]) }
+                .setItems(rows) { _, which -> done(choices[which].id, choices[which].label) }
                 .setNegativeButton("Cancel") { _, _ -> done(null, null) }
                 .setOnCancelListener { done(null, null) }
                 .create()
@@ -355,14 +357,18 @@ class PasskeyActivity : Activity() {
         dialog.show()
     }
 
-    /** "Save a passkey in PassBundle?" for the site, in a new login in [account] ([label] names it, with more than one), then making it. */
-    private fun confirmCreate(m: Making, account: String, label: String?) {
+    /**
+     * "Save a passkey in PassBundle?" for the site, in a new login in
+     * [account] ([label] names it, with more than one), saying the shared
+     * folder it goes in ([folder]), then making it.
+     */
+    private fun confirmCreate(m: Making, account: String, label: String?, folder: String?) {
         val dialog =
             AlertDialog.Builder(this)
                 .setTitle("Save a passkey in PassBundle?")
                 // The site's ID, which the passkey is bound to, first: the name is
                 // whatever the site says it is.
-                .setMessage(PasskeySaving.newLogin(m.rpId, m.site, m.userName, label))
+                .setMessage(PasskeySaving.newLogin(m.rpId, m.site, m.userName, label, folder))
                 .setPositiveButton("Save") { _, _ -> save(m, account, null) }
                 .setNegativeButton("Cancel") { _, _ -> failCreate(null) }
                 .setOnCancelListener { failCreate(null) }
@@ -381,10 +387,11 @@ class PasskeyActivity : Activity() {
     private fun chooseLogin(m: Making, step: PasskeySaving.Step.Choose, accounts: List<PasskeySaving.Account>, shown: String) {
         val logins = step.logins
         val builder = AlertDialog.Builder(this)
+        val rows = PasskeySaving.rows(logins, newLogin = step.noNewLogin == null, folder = PasskeySaving.newLoginFolder(accounts))
         val dialog =
             builder
                 .setCustomTitle(heading(builder, "Save a passkey in PassBundle?", PasskeySaving.choose(m.rpId, m.site, m.userName, step.noNewLogin)))
-                .setItems(PasskeySaving.rows(logins, newLogin = step.noNewLogin == null).toTypedArray<CharSequence>()) { _, which ->
+                .setItems(rows.toTypedArray<CharSequence>()) { _, which ->
                     val login = logins.getOrNull(which)
                     when {
                         login == null -> newLogin(m, accounts, shown)
