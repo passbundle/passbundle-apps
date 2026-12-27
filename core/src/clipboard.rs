@@ -94,6 +94,13 @@ fn with_clipboard<T, E>(f: impl FnOnce(&mut Clipboard) -> std::result::Result<T,
     f(guard.as_mut().expect("just made")).map_err(|_| Error::Clipboard)
 }
 
+/// Whether the clipboard holds `text`, read apart from `CLIPBOARD`'s lock.
+#[cfg(target_os = "linux")]
+fn holds(text: &str) -> bool {
+    let read = Clipboard::new().and_then(|mut c| c.get_text());
+    *Zeroizing::new(read.unwrap_or_default()) == *text
+}
+
 /// Copies a secret, and clears it after `clear_after` if nothing replaced it.
 #[cfg(not(phone))]
 pub fn copy_secret(text: &str, clear_after: Duration) -> Result<()> {
@@ -126,6 +133,12 @@ pub fn copy_secret(text: &str, clear_after: Duration) -> Result<()> {
     std::thread::spawn(move || {
         let _ = wait.recv_timeout(clear_after);
         if GENERATION.load(Ordering::SeqCst) != mine {
+            return;
+        }
+        // On Wayland, reading waits for the program that copied last, however
+        // long that takes, so first without the lock that the next copy needs.
+        #[cfg(target_os = "linux")]
+        if !holds(&copied) || GENERATION.load(Ordering::SeqCst) != mine {
             return;
         }
         // Only if it's still what we put there: never clear something the person copied since.

@@ -167,6 +167,11 @@ libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 dbus = "0.9"
+# Copying on Wayland its own way, where the desktop has one for programs like
+# this (KDE, Sway): what's copied X11's way there reaches Wayland's windows only
+# while an X11 window is in front (src/clipboard.rs). Without one (GNOME), it's
+# X11's way as before.
+arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Copying a secret for this Mac only, which arboard can't (src/clipboard.rs):
