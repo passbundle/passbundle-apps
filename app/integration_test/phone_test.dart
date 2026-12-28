@@ -177,6 +177,11 @@ const requestPublicKey =
     'l1Y8/cyXxMx3Pi55xgApRoU52JiRO3zt/mF5zcGrKycXC+ijUtg848t4gJOSCR+sQXEtC6JAHhCT'
     'nZPRbHe1ob6emwVqiUSq';
 
+/// The PIN these tests set. Its file is searched for it, and the file holds a
+/// random vault id and random base64, which held "2580" by chance once: "#"
+/// and "!" are in neither.
+const _pin = '2580#pin!';
+
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
@@ -504,6 +509,9 @@ void main() {
       final passkeys = status.apiLevel >= passkeysSinceApi;
       expect(status.passkeysAvailable, passkeys);
       expect(status.passkeysOn, isFalse);
+      // The phone's own Chrome, if it has one: Android's answer about it.
+      final chrome = await Core.chromeAutofill();
+      expect(chrome?['state'], anyOf(isNull, 'off', 'unknown', 'old'));
 
       await tester.pumpWidget(PassBundleApp(key: UniqueKey()));
       await pumpUntil(tester, find.text('Unlock PassBundle'));
@@ -762,10 +770,10 @@ void main() {
       // on an iPhone (DESIGN.md in the meta repo, "Unlock with a PIN").
       expect((await Core.pinStatus())['status'], 'off');
       expect(
-        (await Core.setPin('not the master password', '2580')).ok,
+        (await Core.setPin('not the master password', _pin)).ok,
         isFalse,
       );
-      expect((await Core.setPin(samplePassword, '2580')).ok, isTrue);
+      expect((await Core.setPin(samplePassword, _pin)).ok, isTrue);
       expect((await Core.pinStatus())['status'], 'on');
       File? kept() {
         final found = Directory(dir)
@@ -775,7 +783,7 @@ void main() {
         return found.isEmpty ? null : found.single;
       }
 
-      expect(kept()!.readAsStringSync(), isNot(contains('2580')));
+      expect(kept()!.readAsStringSync(), isNot(contains(_pin)));
 
       // Locked: the PIN's field. A wrong one counts; the right one opens.
       final field = find.byKey(const ValueKey('unlock-pin'));
@@ -788,7 +796,7 @@ void main() {
       await pumpUntil(tester, field);
       await tryPin('0000');
       await pumpUntil(tester, find.text("That PIN isn't right. 4 tries left."));
-      await tryPin('2580');
+      await tryPin(_pin);
       await pumpUntil(tester, find.text('Logins'));
       // A PIN unlock doesn't bring up the offer of biometrics.
       await tester.pump(const Duration(seconds: 1));

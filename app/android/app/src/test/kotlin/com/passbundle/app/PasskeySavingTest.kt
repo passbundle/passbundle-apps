@@ -104,6 +104,34 @@ class PasskeySavingTest {
         )
     }
 
+    @Test fun `a new login that goes in a shared folder says which, and that others can use it, wherever it's picked`() {
+        // One account, whose organization keeps items out of Personal.
+        val kept = PasskeySaving.Account("work", "Work", folder = "Everyone")
+        assertEquals(
+            "For example.test, as ana, in a new login in the shared folder Everyone, where others can use it.",
+            PasskeySaving.newLogin("example.test", "example.test", "ana", null, kept.folder),
+        )
+        // With another here, the account is named too.
+        assertEquals(
+            "For example.test, as ana, in a new login in Work, in the shared folder Everyone, where others can use it.",
+            PasskeySaving.newLogin("example.test", "example.test", "ana", "Work", kept.folder),
+        )
+        // In the list of logins, "New login" saves with nothing asked after it.
+        assertEquals("Everyone", PasskeySaving.newLoginFolder(listOf(kept)))
+        assertEquals("Everyone", PasskeySaving.newLoginFolder(listOf(kept, keptOut)))
+        assertEquals(
+            listOf("Bank website\nbank@example.test", "New login\nIn the shared folder Everyone, where others can use it"),
+            PasskeySaving.rows(listOf(bank), folder = "Everyone"),
+        )
+        // With more than one account to pick from, each says its own.
+        val home = PasskeySaving.Account("home", "Personal")
+        assertEquals(null, PasskeySaving.newLoginFolder(listOf(kept, home)))
+        assertEquals("Work\nIn the shared folder Everyone, where others can use it", PasskeySaving.accountRow(kept))
+        assertEquals("Personal", PasskeySaving.accountRow(home))
+        // Personal, as before: nothing is said of a folder.
+        assertEquals(null, PasskeySaving.newLoginFolder(listOf(home)))
+    }
+
     @Test fun `replacing says whose passkey, where, and that the old one stops working`() {
         assertEquals("Replace the passkey for ana@example.test on example.test?", PasskeySaving.replaceTitle("ana@example.test", old, "example.test"))
         // The site gave no name: the old passkey's, else "this account".

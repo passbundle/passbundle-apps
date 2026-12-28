@@ -393,6 +393,23 @@ fn each_kind_the_editor_makes_is_saved_with_an_id_and_dates_and_opens_again() {
     assert!(vault.vault().unwrap().damaged.is_empty());
 }
 
+/// Only an account's server brings somebody else's change: in a vault on
+/// this device, the editor saves on what the app did itself since it opened,
+/// its own earlier save and a star.
+#[test]
+fn an_editor_saves_twice_and_after_a_star() {
+    let (_sandbox, _local, mut vault) = made();
+    let id = vault.save(None, &login("Mail", "pw-1")).unwrap();
+    let mut editor = ItemDraft::of(vault.vault().unwrap().item(&id).unwrap());
+    for name in ["Mail, home", "Mail, work"] {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        editor.name = name.to_owned();
+        vault.save(Some(&id), &editor).unwrap();
+        vault.set_favorite(&id, true).unwrap();
+    }
+    assert_eq!(vault.vault().unwrap().item(&id).unwrap().name, "Mail, work");
+}
+
 #[test]
 fn an_edit_keeps_its_creation_date_and_history_and_an_edit_that_changes_nothing_changes_only_its_date(
 ) {

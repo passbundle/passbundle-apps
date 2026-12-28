@@ -1,0 +1,14 @@
+# The core and the updater link the C runtime in on Windows, as the agent
+# does (../agent/.cargo/config.toml) and the app's window does
+# (../app/windows/CMakeLists.txt). A computer nobody has installed Microsoft's
+# Visual C++ runtime on doesn't have its libraries, and without them Windows
+# doesn't start PassBundle. Every workflow builds the core from this folder,
+# so all of them take it; `src/lib.rs` refuses to build for Windows without
+# it, and CI and the release check what each program and library imports
+# (`../agent/examples/imports.rs`). Release builds are x86-64 only; ARM is
+# here for when there are some.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

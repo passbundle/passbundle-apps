@@ -391,6 +391,33 @@ pub fn forget(store: &Store) {
     store.remove(FILE);
 }
 
+/// The note that a change to the account turned its PIN off on this device,
+/// for the vault to say so until it's closed (DESIGN.md in the meta repo,
+/// "Settled in our apps"): `{"why"}`, nothing secret, in the account's
+/// folder.
+pub const TURNED_OFF: &str = "pin-turned-off.json";
+
+/// Why, where the core knows it: a new master password set from this
+/// device (a password change, a reset, or a recovery finished here).
+pub const NEW_MASTER_PASSWORD: &str = "masterPassword";
+
+/// Removes the account's PIN because a new master password was set from
+/// this device (`NEW_MASTER_PASSWORD`), and, if there was one, notes it.
+pub fn forget_for_new_master_password(store: &Store) {
+    forget_as_out_of_date(store, Some(NEW_MASTER_PASSWORD));
+}
+
+/// Removes the account's PIN because what it was made for changed, and, if
+/// there was one, notes it with `why` where it's known: found out of date at
+/// an unlock or a sync, it may have been a new master password, new KDF
+/// settings, or a new key, set elsewhere, so it's `None`.
+pub fn forget_as_out_of_date(store: &Store, why: Option<&str>) {
+    if store.read(FILE).is_some() {
+        store.remove(FILE);
+        let _ = store.write(TURNED_OFF, &serde_json::json!({ "why": why }).to_string());
+    }
+}
+
 /// A master password unlock clears the count of wrong tries.
 pub fn clear_tries(store: &Store) {
     if let Some(mut kept) = Kept::read(store) {

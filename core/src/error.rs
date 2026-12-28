@@ -106,6 +106,11 @@ pub enum Error {
     WrongCode,
     /// The server asked for KDF settings outside the bounds in docs/core.md.
     WeakKdf(&'static str),
+    /// The server's answer is larger than the app takes: the `vault`
+    /// (server.rs, `MAX_VAULT`), or anything else (`MAX_ANSWER`). The server
+    /// was reached and may have done what it was asked, so it's not
+    /// `offline`.
+    TooBig { vault: bool },
     /// An encrypted value the core won't open, or something it won't do,
     /// and why.
     Refused(&'static str),
@@ -129,6 +134,14 @@ pub enum Error {
     Redirected(String),
     /// The server answered with an error, in its words.
     Server(String),
+    /// The server refused a request of many items because of these, by their
+    /// place in it, with its reason for each. Never an item's name
+    /// (app/transfer.rs, `import_refusal`).
+    NotTaken(Vec<(usize, String)>),
+    /// A recovery refusal, already a complete sentence.
+    Recovery(String),
+    /// A recovery request made with a session the server has ended.
+    RecoverySessionEnded,
     /// The server answered with an error status, and no words of its own.
     Status(u16),
     /// The server says to slow down (429).
@@ -160,8 +173,8 @@ pub enum Error {
     /// `reserve`). Said before the password or PIN is used, so it's never a
     /// wrong one, and nothing is counted, removed, or sent.
     NoMemory,
-    /// The password (and any email code) checked out, but the person's role
-    /// requires two-step login (an authenticator app, a security key or
+    /// The password (and any email code) checked out, but a rule requires
+    /// two-step login of them (an authenticator app, a security key or
     /// passkey, or Duo) and they haven't set it up: the server gave a setup
     /// session the web vault uses, not a sign-in. Who requires it, and the
     /// web vault's address. See DESIGN.md, "Two-step login for admins".
@@ -273,7 +286,7 @@ impl Error {
     pub fn signed_out(&self) -> bool {
         match self {
             Error::ImportUnsure { why } => why.signed_out(),
-            e => *e == Error::SignedOut,
+            e => matches!(e, Error::SignedOut | Error::RecoverySessionEnded),
         }
     }
 
@@ -377,8 +390,9 @@ fn status(f: &mut fmt::Formatter<'_>, code: u16) -> fmt::Result {
     match code {
         403 => write!(f, "Your server refused that (error 403). If you should have access, ask whoever runs it."),
         404 => write!(f, "Your server doesn't have that (error 404). It may need an update; if it keeps happening, ask whoever runs it."),
+        408 => write!(f, "Your server didn't answer in time (error 408). Try again in a few minutes."),
         413 => write!(f, "That's larger than your server takes (error 413)."),
-        502..=504 => write!(f, "Your server isn't answering right now (error {code}). Try again in a few minutes."),
+        502..=504 | 524 => write!(f, "Your server isn't answering right now (error {code}). Try again in a few minutes."),
         500.. => write!(f, "Your server had a problem (error {code}). Try again in a few minutes."),
         _ => write!(f, "Your server refused that (error {code}). Try again; if it keeps happening, ask whoever runs it."),
     }
@@ -397,6 +411,8 @@ impl fmt::Display for Error {
                 f,
                 "This account's security settings are weaker than PassBundle allows ({why}). Change them in the web vault, under Settings, Security, Keys."
             ),
+            Error::TooBig { vault: true } => write!(f, "Your vault is too big for this app to load. It still opens in the web vault."),
+            Error::TooBig { vault: false } => write!(f, "Your server's answer is too big for this app to load. Try this in the web vault."),
             Error::Refused(why) => refusal(f, why),
             Error::NewerApp => write!(f, "This was made by a newer PassBundle app. Update this one."),
             Error::Damaged(why) => match *why {
@@ -422,7 +438,10 @@ impl fmt::Display for Error {
             Error::Proxy { setting, socks: true } => write!(f, "This device's {setting} setting names a SOCKS proxy, which PassBundle can't use, so nothing was sent. Use an HTTP proxy there, or remove the setting."),
             Error::Proxy { setting, socks: false } => write!(f, "PassBundle can't read this device's {setting} setting, so nothing was sent. Set it to a proxy's address, like http://proxy.example.com:3128, or remove it."),
             Error::Redirected(host) => write!(f, "PassBundle didn't follow a redirect from {host} to another address. If your server has moved, ask whoever runs it for its new address, and sign in there."),
+            Error::Recovery(words) => f.write_str(words),
+            Error::RecoverySessionEnded => f.write_str("Your session has ended, so nothing was saved. Sign in again."),
             Error::Server(message) => write!(f, "Your server said: {}", sentence(message)),
+            Error::NotTaken(items) => write!(f, "Your server said: {}", sentence(items.first().map_or("", |(_, why)| why))),
             Error::Status(code) => status(f, *code),
             Error::TooManyTries => write!(f, "Too many tries. Wait a minute, then try again."),
             Error::BadAddress(BadAddress::Empty) => write!(f, "Enter your server's address, like vault.example.com."),
@@ -439,10 +458,10 @@ impl fmt::Display for Error {
             Error::NoMemory => write!(f, "This device doesn't have enough free memory right now. Close other apps, then try again."),
             Error::SetUpTwoStepFirst { required_by, web_vault } => {
                 match required_by.as_slice() {
-                    [] => write!(f, "Your role requires two-step login.")?,
-                    [one] => write!(f, "{one} requires two-step login for your role.")?,
-                    [a, b] => write!(f, "{a} and {b} require two-step login for your role.")?,
-                    [rest @ .., last] => write!(f, "{}, and {last} require two-step login for your role.", rest.join(", "))?,
+                    [] => write!(f, "Your organization requires two-step login.")?,
+                    [one] => write!(f, "{one} requires two-step login.")?,
+                    [a, b] => write!(f, "{a} and {b} require two-step login.")?,
+                    [rest @ .., last] => write!(f, "{}, and {last} require two-step login.", rest.join(", "))?,
                 }
                 write!(
                     f,

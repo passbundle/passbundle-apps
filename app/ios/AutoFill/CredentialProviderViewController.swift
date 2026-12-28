@@ -310,6 +310,14 @@ final class Provider: ObservableObject {
   /// The account the lock screen unlocks.
   @Published var unlocking: Account?
   @Published var logins: [Login] = []
+  /// Someone is getting back into an account unlocked here (DESIGN.md in the
+  /// meta repo, "Notices and Cancel": every unlock asks, autofill's too): the
+  /// server is asked right after the unlock, with the session it opened
+  /// (`pb_recovery_waiting_now`, off the main queue, as one of the request's
+  /// core calls), and where it can't be, what the app last heard counts. One
+  /// line over the logins says so once the answer is in, and nothing more.
+  /// The extension writes nothing of it: only the app keeps what it noticed.
+  @Published var recoveryWaiting = false
   /// What the person searches for, among all their logins, when the
   /// website's aren't what they want.
   @Published var query = ""
@@ -347,6 +355,11 @@ final class Provider: ObservableObject {
   /// Where the core's slow calls run (the KDF, or one that waits on the
   /// network). The tests hold it back, to end a request with one waiting.
   var queue = DispatchQueue.global(qos: .userInitiated)
+  /// The ask for what's waiting after an unlock (`pb_recovery_waiting_now`):
+  /// the tests stand in for a slow server here.
+  var askWaiting: (String) -> [String: Any]? = { account in
+    Shared.answer(pb_recovery_waiting_now(account)) as? [String: Any]
+  }
 
   private let requests = Requests.core
   /// This request's number, from `start` until it ends (`Requests`).
@@ -404,6 +417,7 @@ final class Provider: ObservableObject {
   /// it's on, else its master password.
   func start(domains: [String], picked: String?, unsecured: Bool = false) {
     finished = false
+    recoveryWaiting = false
     confirmed = []
     verified = []
     targets = []
@@ -500,6 +514,24 @@ final class Provider: ObservableObject {
     }
     verified.insert(account)
     show()
+    // Then the server, off the main queue and outside the request's lock
+    // (`Requests`), so nothing on the main queue waits for it: ending the
+    // request (a fill, Cancel, the next request) goes on at once. It isn't
+    // asked once the request has ended (a suggestion filled in `show()`),
+    // and an answer that comes after is dropped. A late ask is harmless: the
+    // core never opens accounts for it, refuses it once they're closed, and
+    // beside the app keeps nothing of it. The logins don't wait for it: the
+    // line comes when it answers, within the core's few seconds.
+    guard let request else { return }
+    let ask = askWaiting
+    queue.async { [weak self, requests] in
+      guard requests.has(request) else { return }
+      let now = ask(account)
+      DispatchQueue.main.async {
+        guard requests.has(request), now?["ok"] as? Bool == true, (now?["waiting"] as? Int ?? 0) > 0 else { return }
+        self?.recoveryWaiting = true
+      }
+    }
   }
 
   /// The accounts still locked here, to unlock for their logins too.
@@ -885,13 +917,15 @@ final class Provider: ObservableObject {
   }
 
   /// Ends the extension with its answer, or without one (Cancel), once:
-  /// every account locks first. A core call that comes back after Cancel, or
-  /// after another answer, does nothing more, and one still waiting isn't
-  /// made (`work`).
+  /// iOS gets the answer first, so a fill never waits on closing, then every
+  /// account locks and the core lets them go, in the same turn of the main
+  /// queue. A core call that comes back after Cancel, or after another
+  /// answer, does nothing more, and one still waiting isn't made (`work`).
   func finish(_ answer: Answer) {
     guard !finished else { return }
-    close()
+    finished = true
     onFinish(answer)
+    close()
   }
 
   /// Ends this request: every account locks, and the core lets them go.
@@ -1253,6 +1287,15 @@ struct ProviderView: View {
 
   private var list: some View {
     List {
+      // An extension can't open its app, so where Android's has Review,
+      // this says where to go.
+      if provider.recoveryWaiting {
+        Section {
+          Label("Someone is getting back into your account", systemImage: "exclamationmark.shield")
+        } footer: {
+          Text("Open PassBundle to review it.")
+        }
+      }
       let passkeys = provider.query.isEmpty ? provider.passkeys : []
       if !passkeys.isEmpty {
         Section("Passkeys") {

@@ -23,6 +23,8 @@ object Clipboard {
 
     private val main = Handler(Looper.getMainLooper())
     private var latest: String? = null
+    // The same mark, only when the latest copy is a secret.
+    private var secretMark: String? = null
 
     /** False when there's nothing to copy, or the account is locked or busy. */
     fun copy(context: Context, account: String, id: String, what: String): Boolean {
@@ -42,8 +44,15 @@ object Clipboard {
         val manager = context.getSystemService(ClipboardManager::class.java)
         manager.setPrimaryClip(clip)
         latest = mark
+        secretMark = if (secret) mark else null
         if (secret) main.postDelayed({ clearIfOurs(manager, mark) }, CLEAR_AFTER_MS)
         return true
+    }
+
+    /** Clears the secret copied last now, if it's still there: what it was copied from is gone. */
+    fun forgetCopied(context: Context) {
+        val mark = secretMark ?: return
+        clearIfOurs(context.getSystemService(ClipboardManager::class.java), mark)
     }
 
     private fun clearIfOurs(manager: ClipboardManager, mark: String) {

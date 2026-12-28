@@ -4,7 +4,9 @@
 // for on this computer.
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
+import 'package:flutter/material.dart' show LinearProgressIndicator;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -46,14 +48,16 @@ String openEmpty({bool lockOnSleep = false, bool firstStart = false}) {
 /// items in `asking` ask for the master password again, as the web vault
 /// sets it; `changed` items (by id) and shared folders have those of the
 /// server's plain fields (`edit`, `viewPassword`, `permissions`, a shared
-/// folder's `keykeeper` grid) set as given; and the profile has the fields
-/// in `profile` set as given (`premium`, say).
+/// folder's `keykeeper` grid) set as given; the profile has the fields in
+/// `profile` set as given (`premium`, say); and `folders` are shared folders
+/// it has besides the sample's one, each with that one's other fields.
 String openSample({
   bool lockOnSleep = false,
   List<Map<String, dynamic>>? policies,
   Set<String> asking = const {},
   Map<String, Map<String, dynamic>> changed = const {},
   Map<String, dynamic> profile = const {},
+  List<Map<String, dynamic>> folders = const [],
 }) {
   final dir = Directory.systemTemp.createTempSync('pb-app-test-').path;
   for (final name in ['settings.json', 'sync.json']) {
@@ -62,7 +66,8 @@ String openSample({
   if (policies != null ||
       asking.isNotEmpty ||
       changed.isNotEmpty ||
-      profile.isNotEmpty) {
+      profile.isNotEmpty ||
+      folders.isNotEmpty) {
     final sync = File('$dir/sync.json');
     final json = jsonDecode(sync.readAsStringSync()) as Map<String, dynamic>;
     (json['profile'] as Map<String, dynamic>).addAll(profile);
@@ -71,8 +76,12 @@ String openSample({
       if (asking.contains(cipher['id'])) cipher['reprompt'] = 1;
       cipher.addAll(changed[cipher['id']] ?? const {});
     }
-    for (final collection
-        in (json['collections'] as List).cast<Map<String, dynamic>>()) {
+    final collections = (json['collections'] as List)
+        .cast<Map<String, dynamic>>();
+    collections.addAll([
+      for (final folder in folders) {...collections.first, ...folder},
+    ]);
+    for (final collection in collections) {
       collection.addAll(changed[collection['id']] ?? const {});
     }
     sync.writeAsStringSync(
@@ -97,11 +106,14 @@ const gateCode = '60718293-a4b5-4c63-def4-05162738495a';
 /// master password, and none locks when the computer sleeps. The work
 /// account is shown. Their ids on this device, in that order. The work
 /// account's and the personal one's shared folders (by id) have the fields
-/// in [work] and [personal] set as given, such as a `keykeeperLook`.
+/// in [work] and [personal] set as given, such as a `keykeeperLook`, and
+/// the personal one's kept profile those in [personalProfile] (such as
+/// "This wasn't me"'s `keykeeperMustChangePassword`).
 List<String> openAccounts({
   int more = 0,
   Map<String, Map<String, dynamic>> work = const {},
   Map<String, Map<String, dynamic>> personal = const {},
+  Map<String, dynamic> personalProfile = const {},
 }) {
   final dir = Directory.systemTemp.createTempSync('pb-app-test-').path;
   final settings =
@@ -119,6 +131,7 @@ List<String> openAccounts({
     String server, {
     required bool gate,
     Map<String, Map<String, dynamic>> changed = const {},
+    Map<String, dynamic> profile = const {},
   }) {
     final id = '${ids.length}'.padLeft(32, 'a');
     ids.add(id);
@@ -129,6 +142,7 @@ List<String> openAccounts({
     File('${folder.path}/sync.json').writeAsStringSync(
       jsonEncode({
         ...sync,
+        'profile': {...sync['profile'] as Map<String, dynamic>, ...profile},
         'ciphers': [
           for (final c in ciphers)
             if ((c['id'] == gateCode) == gate) c,
@@ -154,6 +168,7 @@ List<String> openAccounts({
     'https://vault.home.example.test',
     gate: true,
     changed: personal,
+    profile: personalProfile,
   );
   for (var i = 1; i <= more; i++) {
     keep('more$i@example.test', 'https://vault.example.test', gate: false);
@@ -277,18 +292,110 @@ Future<Finder> menuEntry(WidgetTester tester, String label) async {
   return entry;
 }
 
-/// Pumps until something shows up, giving slow core calls real time.
+/// Keeps the core busy, as a slow call (a sync, say) does, until
+/// [letCoreGo], or until this test ends, however it ends. So whether a
+/// screen waited for the core is told by the order of events, not by a
+/// clock: what doesn't wait shows while the core is still held
+/// ([expectNoWait]), however slow the computer is, and what does wait only
+/// shows once the hold has ended by itself, after [_heldAtMost].
+///
+/// Pumps first: what the screens asked for before this has its answer now,
+/// so what they do with it isn't taken for the next tap's.
+Future<void> holdCore(WidgetTester tester) async {
+  await tester.pump();
+  Core().testHold(_heldAtMost);
+  addTearDown(Core().testLetGo);
+}
+
+/// Far longer than the slowest computer takes to draw what a tap shows.
+const _heldAtMost = Duration(seconds: 30);
+
+/// What was just done, a tap and the frame after it, say, didn't wait for
+/// the core: it's still held ([holdCore]).
+void expectNoWait() =>
+    expect(Core().testHeld(), isTrue, reason: 'the tap waited for the core');
+
+/// Lets go of the core, which nothing may have waited for until now
+/// ([expectNoWait]), and gives what waits for it elsewhere a moment, outside
+/// the test's clock.
+Future<void> letCoreGo(WidgetTester tester) async {
+  expect(Core().testLetGo(), isTrue, reason: 'the tap waited for the core');
+  await tester.runAsync(
+    () => Future<void>.delayed(const Duration(milliseconds: 200)),
+  );
+}
+
+/// Lets go of the core in a moment, from an isolate of its own, for a tap
+/// that does wait for the core: this isolate stands still until then.
+Future<void> letCoreGoSoon(WidgetTester tester) => tester.runAsync(() async {
+  final started = ReceivePort();
+  await Isolate.spawn((SendPort port) {
+    port.send(null);
+    sleep(const Duration(milliseconds: 300));
+    Core().testLetGo();
+  }, started.sendPort);
+  await started.first;
+});
+
+/// The longest a tap may keep the screens still.
+const quickTap = Duration(milliseconds: 800);
+
+/// Every tap that [round] makes is quicker than [limit], by the clock: it
+/// says how long each took. The first round isn't judged: the test run
+/// compiles the screens then, which takes as long as the computer is slow.
+/// Nor is one slow tap after it, as the computer may be busy with something
+/// else: the round is made again, six times at most, and each tap's quickest
+/// counts. One that's slow of itself is slow each time. The log has the
+/// times, so a computer that comes near the limit shows before one fails.
+Future<void> expectQuick(
+  Future<Map<String, Duration>> Function() round, {
+  Duration limit = quickTap,
+}) async {
+  String times(Map<String, Duration> taps) => [
+    for (final MapEntry(key: tap, value: took) in taps.entries)
+      '$tap ${took.inMilliseconds} ms',
+  ].join(', ');
+  final first = await round();
+  final quickest = <String, Duration>{};
+  for (var again = 0; again < 6; again++) {
+    for (final MapEntry(key: tap, value: took) in (await round()).entries) {
+      final before = quickest[tap];
+      if (before == null || took < before) quickest[tap] = took;
+    }
+    if (quickest.values.every((took) => took < limit)) {
+      debugPrint(
+        'Taps, the first time: ${times(first)}. '
+        'After that, at best: ${times(quickest)} (the limit is ${limit.inMilliseconds}).',
+      );
+      return;
+    }
+  }
+  quickest.removeWhere((_, took) => took < limit);
+  fail('Slow each time (the limit is $limit): $quickest');
+}
+
+/// How often the app asks the core whether it locked (main.dart, `watch`).
+/// While a slow call has the core it isn't told, and asks again the next
+/// time, so a test that locks the core waits for the lock screen with this
+/// as [pumpUntil]'s step: without one, the test's clock stands still and no
+/// next time comes.
+const askedIfLocked = Duration(seconds: 2);
+
+/// Pumps until something shows up, giving slow core calls real time. [step]
+/// moves the test's own clock on each time as well, for what only shows once
+/// a timer of the app's has run ([askedIfLocked]).
 Future<void> pumpUntil(
   WidgetTester tester,
   Finder finder, {
   Duration timeout = const Duration(seconds: 20),
+  Duration step = Duration.zero,
 }) async {
   final end = DateTime.now().add(timeout);
   while (DateTime.now().isBefore(end)) {
     await tester.runAsync(
       () => Future<void>.delayed(const Duration(milliseconds: 50)),
     );
-    await tester.pump();
+    await tester.pump(step);
     if (finder.evaluate().isNotEmpty) return;
   }
   throw TestFailure('Never showed up: $finder');
@@ -366,16 +473,26 @@ class PhoneStandIn {
           status = 'notSetUp';
           return {'ok': true};
         // The phone's prompt, which the lock screen starts by itself as the
-        // app opens: the person cancels it unless [unlockAnswers] says yes.
+        // app opens: the person cancels it unless [unlocks] gives it.
         case 'biometricUnlock':
           unlockPrompts++;
+          prompted.add(Map<String, dynamic>.from(call.arguments as Map));
+          if (unlocks case final unlocked?) return unlocked();
           return {'ok': true, 'unlocked': false};
         case 'biometricConfirmApproval':
           confirmPrompts++;
+          prompted.add(Map<String, dynamic>.from(call.arguments as Map));
           return {'ok': true, 'confirmed': false};
         case 'copy':
+          // As Android's own code: nothing while the core is busy with a
+          // slower call, which it doesn't wait for (it says it couldn't).
+          if (Core().accountsNow() == null) return false;
+          if (copyFails) throw PlatformException(code: 'copy');
           copied.add(Map<String, dynamic>.from(call.arguments as Map));
           return true;
+        case 'forgetCopied':
+          forgotCopied++;
+          return null;
         // The phone's picker: each pick answers what [picks] has next
         // (null: the person chose none).
         case 'pickFile':
@@ -411,6 +528,12 @@ class PhoneStandIn {
           return iphone?.suggest();
         case 'openPasskeySettings':
           return android?.openPasskeySettings();
+        case 'chromeAutofill':
+          return android?.askChrome();
+        case 'openChromeSettings':
+          return android?.openChromeSettings(
+            (call.arguments as Map)['package'] as String,
+          );
         case 'notificationAccess':
           return notifications?.access;
         case 'askNotifications':
@@ -443,18 +566,35 @@ class PhoneStandIn {
   final String method;
   var enrolled = 0;
 
-  /// The times unlocking with it was asked for (each one cancelled).
+  /// The times unlocking with it was asked for (each one cancelled, unless
+  /// [unlocks] gives it).
   var unlockPrompts = 0;
+
+  /// What the person's biometric does at the unlock prompt, where it's
+  /// given: what the phone's or the Mac's own code answers once it has
+  /// opened the vault with the key it kept (the test unlocks the core in
+  /// its place).
+  Future<Map<String, Object?>> Function()? unlocks;
 
   /// The times confirming an approval with it was asked for (each one
   /// cancelled).
   var confirmPrompts = 0;
+
+  /// What each unlock and confirmation prompt was asked with, in turn
+  /// (`account`, and `for` "reset" for a reset's own prompt).
+  final prompted = <Map<String, dynamic>>[];
 
   /// What the person does at each biometric prompt: true gives it.
   final biometricAnswers = <bool>[];
 
   /// What was copied, as the phone's code was asked: `{account, id, what}`.
   final copied = <Map<String, dynamic>>[];
+
+  /// The phone's code fails to copy, once the core is free.
+  var copyFails = false;
+
+  /// How many times a copied secret was told to leave the clipboard.
+  int forgotCopied = 0;
 
   /// What the phone's picker answers, in turn, and what it was asked with
   /// (`{limit, send}`); how many times its copies were deleted.
@@ -618,8 +758,34 @@ class AndroidStandIn {
   bool opens;
   bool yes = true;
 
-  /// What "Turn on" opened, in order: autofill (Android's prompt) or
-  /// passkeys (the system's passkey settings).
+  /// What Chrome's own switch says: "off", "unknown", or "old"; null where
+  /// there's no Chrome, or its switch is on (AutofillSetup.kt).
+  String? chrome;
+
+  /// Which Chrome it is: its package and its name.
+  (String, String) chromeApp = ('com.android.chrome', 'Chrome');
+
+  /// How often Chrome was asked.
+  int chromeAsked = 0;
+
+  Map<String, dynamic>? askChrome() {
+    chromeAsked++;
+    final state = chrome;
+    return state == null
+        ? null
+        : {'package': chromeApp.$1, 'name': chromeApp.$2, 'state': state};
+  }
+
+  bool openChromeSettings(String package) {
+    if (!opens) return false;
+    opened.add('chrome $package');
+    if (yes) chrome = null;
+    return true;
+  }
+
+  /// What "Turn on" opened, in order: autofill (Android's prompt), chrome
+  /// (its page for its own switch), or passkeys (the system's passkey
+  /// settings).
   final opened = <String>[];
 
   Map<String, dynamic> get status => {
@@ -642,5 +808,25 @@ class AndroidStandIn {
     opened.add('passkeys');
     if (yes) passkeysOn = true;
     return true;
+  }
+}
+
+/// Continue through sign-up in tests of the server's registration answer.
+Future<void> chooseStrict(WidgetTester tester) async {
+  await pumpUntil(tester, find.text('Strict: no way back'),
+      timeout: const Duration(seconds: 60));
+  for (final label in [
+    'Strict: no way back',
+    'I understand nobody can get me back in',
+    'Turn on Strict',
+  ]) {
+    final target = find.text(label);
+    await tester.ensureVisible(target);
+    await tester.pumpAndSettle();
+    await tester.tap(target);
+    await tester.pump();
+    if (label == 'Strict: no way back') {
+      await pumpUntilGone(tester, find.byType(LinearProgressIndicator));
+    }
   }
 }

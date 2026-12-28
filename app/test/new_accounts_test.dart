@@ -194,6 +194,7 @@ void main() {
     await tester.ensureVisible(find.text('Create account'));
     await tester.tap(find.text('Create account'));
     await tester.pump();
+    await chooseStrict(tester);
   }
 
   final said = find.byKey(const ValueKey('no-new-accounts'));

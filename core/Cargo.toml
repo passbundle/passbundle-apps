@@ -65,9 +65,10 @@ hmac = "0.12"
 # SHAKE256 and SHA3-256 inside the KEM and AES-256-GCM as HPKE's AEAD (DESIGN.md
 # in the meta repo, "Quantum-safe encryption", "Libraries"). ML-KEM's keys
 # from seeds; P-384's points in SEC1 form (through pkcs8's sec1).
+# The user key's signing key: ECDSA P-384 with RFC 6979's nonces (src/user_key_signing.rs).
 aes-gcm = "0.10"
 ml-kem = { version = "0.3", features = ["zeroize"] }
-p384 = { version = "0.13", default-features = false, features = ["ecdh", "pkcs8", "std"] }
+p384 = { version = "0.13", default-features = false, features = ["ecdh", "ecdsa", "pkcs8", "std"] }
 sha3 = "0.10"
 pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 # Passkeys: ES256 keys, signed with RFC 6979's nonces (src/passkey.rs); and
@@ -166,6 +167,11 @@ libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 dbus = "0.9"
+# Copying on Wayland its own way, where the desktop has one for programs like
+# this (KDE, Sway): what's copied X11's way there reaches Wayland's windows only
+# while an X11 window is in front (src/clipboard.rs). Without one (GNOME), it's
+# X11's way as before.
+arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Copying a secret for this Mac only, which arboard can't (src/clipboard.rs):
@@ -175,6 +181,11 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString"] }
 # The server an MDM profile sets (src/managed.rs), as the agent reads it.
 plist = "1"
+
+# What arboard already brings in: looking at the clipboard and clearing it in
+# one go (src/clipboard.rs), which arboard can't.
+[target.'cfg(target_os = "windows")'.dependencies]
+clipboard-win = { version = "5", default-features = false }
 
 # Windows: also its WebAuthn API, for security keys at sign-in
 # (src/security_key/windows.rs).
@@ -210,6 +221,11 @@ passbundle-release-signature = { path = "../release-signature", features = ["sig
 # (tests/browser_import.rs). Never the real ones.
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dev-dependencies]
 passbundle-browsers = { path = "../browsers", features = ["fixtures"] }
+
+# What arboard already brings in: the clipboard's test looks at the mark a
+# secret's copy has beside its text (src/clipboard.rs).
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+x11rb = "0.13"
 
 # The KDFs at full strength in tests, so they take milliseconds, not minutes.
 [profile.dev.package."*"]

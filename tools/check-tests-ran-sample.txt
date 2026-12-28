@@ -1,0 +1,766 @@
+[1/10] Material Fonts                                              348ms
+[2/10] Gradle Wrapper                                               35ms
+[3/10] Flutter SDK
+  ├─ [1/5] sky_engine                                              178ms
+  ├─ [2/5] flutter_gpu                                              82ms
+  ├─ [3/5] flutter_patched_sdk                                     295ms
+  ├─ [4/5] flutter_patched_sdk_product                             273ms
+  └─ [5/5] windows-x64                                           1,390ms
+[10/10] windows-x64/font-subset                                    169ms
+Resolving dependencies...
+Downloading packages...
+  material_color_utilities 0.13.0 (0.13.1 available)
+  meta 1.18.3 (1.19.0 available)
+  sync_http 0.3.1 (0.3.2 available)
+  test_api 0.7.12 (0.7.16 available)
+  vector_math 2.4.0 (2.4.4 available)
+  web 1.1.1 (1.1.2 available)
+Got dependencies!
+6 packages have newer versions incompatible with dependency constraints.
+Try `flutter pub outdated` for more information.
+
+##[group]✅ Passing tests
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/access_lost_test.dart: signed out by the server, any call says so over the vault, and what was shared is gone
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/accounts_test.dart: the account menu switches between two accounts, each unlocked and locked on its own, each with only its own items
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/accounts_test.dart: adding an account goes to the sign-in screen, and back to the one shown as it was
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/accounts_test.dart: signing out of one account leaves the other
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/accounts_test.dart: with five accounts, adding one waits for signing out of one
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/accounts_test.dart: on a phone, Settings lists the accounts, and the vault's header switches between them
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/accounts_test.dart: an install from before several accounts is carried over as its one account
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/accounts_test.dart: All accounts lists every unlocked account's items, each labeled with its account, and searches them together
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/accounts_test.dart: picking another account's item in All accounts opens it in its own account
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/accounts_test.dart: each account's menu shows its own shared folders' icons and colors, and an item opened from All accounts shows its own account's
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/accounts_test.dart: from All accounts, a new item asks which account it goes in, and is made in the one chosen
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/accounts_test.dart: in one account's own items, a new item is that account's, without asking
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/accounts_test.dart: with one account unlocked, a new item asks nothing
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/accounts_test.dart: an account is named and colored in its own Settings, and the menu shows it
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/accounts_test.dart: on a phone, All accounts is a place of its own, each item labeled with its account
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/accounts_test.dart: on a phone, a new item asks which account only from All accounts, and in one account's own items is that account's (D33)
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/access_lost_test.dart: the editor of an item that's gone closes, and says what was typed wasn't saved
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/activity_test.dart: names the organizations that see it, as the own-passwords line does
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/access_lost_test.dart: saving is one way to find out: the editor closes the same way
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/access_lost_test.dart: the editor of the person's own item stays, with what was typed
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/activity_test.dart: an organization's login, opened, its password shown and copied, waits for its event log; the person's own don't
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/access_lost_test.dart: a server in trouble signs nobody out and takes nothing
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/activity_test.dart: while no organization keeps events, nothing is noted and Settings says nothing
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/access_lost_test.dart: removed from an organization with one of its items on a phone's screen: the page closes, and it's said until it's closed
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/access_lost_test.dart: removed with no two-step login, it says that may be why, and where to set it up
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/access_lost_test.dart: someone an organization can't let in without two-step login is told in the web vault's words
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/app_test.dart: with nothing kept, it asks to sign in, and says under the server field when it can't be reached
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/access_lost_test.dart: switching while a sync waits for the server: once it says the session is over, the other vault shows, and a phone's copied secret is gone
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/app_test.dart: making an account checks the master password here, then goes to the server it would sign in to
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/app_test.dart: signing in asks for a server only for someone hosting their own
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/access_lost_test.dart: on a phone, a secret copied from PassBundle leaves the clipboard with what was shared
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/access_lost_test.dart: what the editor closed over a gone item says names it
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/access_lost_test.dart: on a computer, what's typed in the editor stays through a slow sync and leaving the app twice meanwhile, and saves
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/app_test.dart: the kept vault unlocks, browses, searches, reveals, edits, and locks
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/app_test.dart: the generator holds to an organization's Password generator policy
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/access_lost_test.dart: on a phone, what's typed in the editor stays through a slow sync and leaving the app twice meanwhile, and saves
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/app_test.dart: a card and an identity show their details, with their secrets hidden until revealed, and the editor has them
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/app_test.dart: an item that asks for the master password again shows nothing secret until it's given
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/app_test.dart: an SSH key shows its public key and fingerprint, and its private key once revealed
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/app_test.dart: a login shows its passkey: who it's for, never its key
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/app_test.dart: an item lists its attachments, and saving one needs the server
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/archive_test.dart: Archive takes an item out of the list into Archive, beside the trash, and Move out of Archive brings it back
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/app_test.dart: folders are made, renamed, and deleted from the sidebar, which needs the server
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/app_test.dart: the menu's folders are Personal's, then each organization's shared folders, each with its count, and each shows its items
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/archive_test.dart: on a phone, Archive is a row beside the trash, and an item archived from its page leaves the list
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/app_test.dart: a shared folder with its own icon and color shows them as its tile in the menu
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/app_test.dart: a shared folder keeps its plain glyph until it has a look that opens
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/app_test.dart: an item whose shared folder hides passwords shows none of its secrets, and offers no edit or trash
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/app_test.dart: New item offers the main kinds, then templates, and a template's editor starts with its fields
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/app_test.dart: the editor's Folder picker groups places by owner, and an item stays with its owner
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/attachments_test.dart: a file the person picks is attached and listed once the server has it, and the server never sees what it says or its name
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/app_test.dart: an item favorites from its page, a login says how strong its password is and when it changed, opens its website, and has its version history
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/attachments_test.dart: a file the server took but doesn't list isn't shown as attached, and its record is deleted
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/app_test.dart: Health lists what to fix, and the menu has the generator
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/app_test.dart: an icon is drawn no larger than a tile needs, and one that says it's larger than an icon isn't drawn
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/app_test.dart: a login shows its website's icon, kept in memory only, until Settings turns icons off
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/attachments_test.dart: what the server refuses is said in plain words, and nothing is attached
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/app_test.dart: on a Mac or Windows, PassBundle stays out of screenshots until Settings allows them
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/attachments_test.dart: Cancel stops an upload, and nothing is attached or said
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/app_test.dart: on a phone-width window, the vault starts with its kinds, an item opens on its own page, and Settings is a tab
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/attachments_test.dart: deleting an attachment asks first, and Cancel keeps it
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/app_test.dart: on a phone, the folders are Personal's, then each organization's shared folders, the header names the one shown, and search finds items
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/attachments_test.dart: a file larger than the app attaches is refused before any of it is read or sent
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/app_test.dart: on a phone, a shared folder with its own icon and color shows them in the menu
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/app_test.dart: on a phone, the Generator is a tab, and its Copy goes through the phone's own code
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/attachments_test.dart: an item the person may only view shows no Attach or Delete
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/attachments_test.dart: an item that asks for the master password shows Attach once it's given
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/attachments_test.dart: on a phone, the copy the picker made is deleted once the upload ends, and one too large is said before it's sent
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/app_test.dart: at 360 wide with the text 1.3 times its size, every phone screen fits
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/autofill_offer_test.dart: what the card shows Android 10 to 13: autofill alone, even with Credential Manager
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/autofill_offer_test.dart: what the card shows Android 14 and later: passkeys too, where Credential Manager is
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/autofill_offer_test.dart: what the card shows each row says whether it's on
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/autofill_offer_test.dart: what the card shows a phone without autofill has only passkeys, or nothing
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/autofill_offer_test.dart: what the card shows the step is offered only while autofill is off, until "Later"
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/app_test.dart: at 320 wide with the text 1.3 times its size, every phone screen fits
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/autofill_offer_test.dart: as the vault opens, the step offers autofill; Turn on opens Android's prompt, and once Android says it's on, the step closes
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/autofill_offer_test.dart: Android 14: a row for passkeys opens the system's passkey settings, and the step closes once both are on
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/autofill_save_test.dart: a card autofill offered to save opens as a new card, filled in, and Cancel saves nothing
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/autofill_save_test.dart: an address autofill offered to save opens as a new identity, filled in
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/autofill_save_test.dart: which account it goes in is asked only among those where it may go
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/autofill_offer_test.dart: after the biometric offer, then "Later" isn't asked again, and Settings has the same card
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/autofill_offer_test.dart: "No" in Android's prompt leaves it off, and the step stays
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/autofill_offer_test.dart: where Android has no prompt and nothing opens, the step says where to look
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/autofill_offer_test.dart: not when autofill is on already; Settings says On
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/autofill_offer_test.dart: not where Android has no autofill, and Settings has no card
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/autofill_offer_test.dart: on an iPhone one row, for AutoFill, never passkeys
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/autofill_offer_test.dart: on an iPhone as the vault opens, the step offers AutoFill; Turn on opens Settings, and once iOS says it's on, the step closes and iOS gets the suggestions
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/autolock_test.dart: the computer going to sleep locks it and closes what was open
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/autofill_offer_test.dart: on an iPhone "Later" isn't asked again, says Settings has it, and Settings has the card
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/autolock_test.dart: when the core locks by itself, the app shows it within two seconds
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/autofill_offer_test.dart: on an iPhone where Settings doesn't open, the step says where to look
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/autolock_test.dart: locked while a slow call has the core, the app shows it the next time it asks, during that call
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/autofill_offer_test.dart: nowhere else: neither the step nor the card
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/autolock_test.dart: Settings chooses when it locks, and the core keeps the choice
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/autolock_test.dart: Settings offers only the waits an organization's policy allows, and says why
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/autolock_test.dart: a longer wait chosen before the policy shows as the policy's, and stays the person's
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/autolock_test.dart: with the policy's "when the computer locks", that switch stays on
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/biometric_test.dart: turned on in Settings, the lock screen unlocks with it
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/busy_reads_test.dart: an item opened while the core is busy says Syncing... at once, and shows itself once the core is free
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/busy_reads_test.dart: Reveal pressed while the core is busy says so, and shows the secret once, once the core is free
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/busy_reads_test.dart: Reveal pressed while the core is busy, then Lock: the lock screen at once, and the secret never shows
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/browser_import_test.dart: offered once after signing in: every profile chosen with no company involved, only the ones left checked read, a Primary Password used once, everything encrypted before it's sent, and password saving turned off where that stays on this computer
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/busy_reads_test.dart: an item that waits for the core, then Lock: the lock screen at once, and nothing of the item after
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/browser_import_test.dart: with a company involved, the profiles for work are chosen, each with why, and a personal one isn't; and a company's policy on password saving is said and followed
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/busy_reads_test.dart: Copy pressed on a phone while the core is busy says so, and copies once, once the core is free
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/busy_reads_test.dart: Copy pressed on a phone while the core is busy, then Back: the list at once, and nothing is copied
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/browser_import_test.dart: Not now reads nothing, and a browser that keeps its passwords to itself goes to its own Export, said in plain words
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/busy_reads_test.dart: an item opened on a phone while the core is busy, then Back: the list at once, and the item doesn't come back
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/busy_reads_test.dart: Settings opened on a phone while the core is busy says Syncing... at once, and fills in once the core is free
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/busy_reads_test.dart: the generator opened on a phone while the core is busy says Syncing... at once, and makes one once the core is free
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/card_policy_test.dart: on a computer, New doesn't offer a card where an organization removes cards, and the person's own card isn't listed
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/busy_reads_test.dart: the generator's Copy pressed on a phone while the core is busy says so, and copies once, once the core is free
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/card_policy_test.dart: on a phone, New doesn't offer a card where an organization removes cards, and the person's own card isn't listed
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/card_policy_test.dart: the picker leaves out every kind it's told to, the web vault's too, and the rest still fill their rows
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/busy_reads_test.dart: Edit pressed while the core is busy says so at once, leaves the item as it is, and opens once the core is free
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/busy_reads_test.dart: New item pressed while the core is busy says so at once, and opens once the core is free
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/busy_reads_test.dart: an item that waits for the core, then another account: nothing of the first account's item shows
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/busy_reads_test.dart: an item that waits for the core, then Sign out: nothing of the item shows after
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/closed_reminders_test.dart: the first time there's a reminder to schedule, a sheet asks; Turn on asks the phone, which gets each day's counts and never a name
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/busy_reads_test.dart: Copy pressed on a phone while the core is busy, then failing once it's free: Copy says so, and can be pressed again
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/closed_reminders_test.dart: Not now leaves it off with nothing for the phone; Settings turns it on, which asks the phone, and off, which takes every day away
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/closed_reminders_test.dart: the phone saying no leaves it off, Settings says where to allow notifications and opens it, and allowed there it's on
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/closed_reminders_test.dart: allowed already, it's on with no question, and signing out takes the account's days away
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/closed_reminders_test.dart: a day the phone said isn't said again in the vault
+##[endgroup]
+##[group]✅ D:/a/passbundle-apps/passbundle-apps/app/test/busy_reads_test.dart: on a computer, an item, Reveal, Edit and New item are quick while the core is busy
+Taps, the first time: an item 36 ms, Reveal 29 ms, Edit 17 ms, New item 12 ms. After that, at best: an item 44 ms, Reveal 58 ms, Edit 19 ms, New item 8 ms (the limit is 800).
+##[endgroup]
+##[group]✅ Passing tests
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/closed_reminders_test.dart: a day the phone said and one it didn't (it was off) the vault says
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/closed_reminders_test.dart: a tapped reminder opens Expiring soon after unlocking, and while open, from any tab
+##[endgroup]
+##[group]✅ D:/a/passbundle-apps/passbundle-apps/app/test/busy_reads_test.dart: on a phone, an item, Copy, Settings, the generator and its Copy are quick while the core is busy
+Taps, the first time: an item 12 ms, Copy 36 ms, Settings 25 ms, the generator 31 ms, the generator's Copy 24 ms. After that, at best: an item 24 ms, Copy 26 ms, Settings 27 ms, the generator 29 ms, the generator's Copy 20 ms (the limit is 800).
+##[endgroup]
+##[group]✅ Passing tests
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/codes_test.dart: without Premium, a login says its code is part of Premium, offers no Copy, and its editor still has the key
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/codes_test.dart: with Premium through an organization, the code shows
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/codes_test.dart: with Premium of their own, the code shows
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/codes_test.dart: where plans aren't enforced, the code shows as it always has
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/coming_back_test.dart: coming back while the core is busy doesn't wait for it, and the vault goes on
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/coming_back_test.dart: its time to lock passed while away: the first frame back is the lock screen, with the core busy
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/coming_back_test.dart: an organization locks "Immediately", and the app left during the slower call: locked from the first frame back
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/coming_back_test.dart: the computer went to sleep during the slower call: locked at once
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/coming_back_test.dart: locked some other way while away, which the screens didn't hear: never shown as still unlocked while the core is busy
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/delete_account_test.dart: on a computer, Delete account says what goes, a wrong master password is said on the device, an only owner is told what to do, and once it's deleted nothing of it is left here
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/coming_back_test.dart: unlocked some other way while away: the vault shows once the core says so, not before
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/coming_back_test.dart: removed from this device while away: locked while the core is busy, then the sign-in screen
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/delete_account_test.dart: offline, nothing changes, and the dialog says why
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/device_sign_in_test.dart: "Sign in with a device" asks with the email typed, and the phrase shows first and largest
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/device_sign_in_test.dart: it asks every 5 seconds, and signs in once approved
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/device_sign_in_test.dart: Resend sends a new request, with a new phrase
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/device_sign_in_test.dart: a denial says so and stops, with a new request or the master password
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/device_sign_in_test.dart: expiry, a key that doesn't work, and an approval the server won't take say so
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/device_sign_in_test.dart: two-step login follows the approval
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/device_sign_in_test.dart: a server that can't be reached is tried again
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/delete_account_test.dart: on a phone, Delete account is in Settings' Accounts group, and deleting the only account shows the sign-in screen
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/device_sign_in_test.dart: a refusal of the sign-in goes back to the master password with its words, as a password sign-in shows them
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/device_sign_in_test.dart: a device that can't ask is told so under the master password, and nothing waits
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/device_sign_in_test.dart: "Use master password instead" gives the request up and goes back to the master password
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/device_sign_in_test.dart: waiting and ended both fit on a desktop
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/device_sign_in_test.dart: waiting and ended both fit on a phone
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/field_copy_test.dart: on a computer, the master password, shown, copies and cuts through the core from its menu, the keyboard, and the Mac's Edit menu; hidden, it offers neither
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/expiration_test.dart: what expires soon has a badge, a place in the menu, and a count in Health, and a reminder says how many
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/field_copy_test.dart: on a phone, the master password, shown, copies and cuts through the phone's own code, which takes it from the core
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/expiration_test.dart: the editor shows the date and reminder days, offers its choices, and refuses a date that isn't one
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/field_copy_test.dart: in the editor, a shown password copies through the core, and the username, which isn't a secret, through Flutter as before
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/expiration_test.dart: on a phone, Expiring soon is a card above the favorites, and the reminder can be dismissed
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/expiration_test.dart: nothing expiring: no reminder, no badge, no Expiring soon
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/field_copy_test.dart: every field the editor and the lock screen hide copies through the core once shown
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/getting_back_in_test.dart: the page shows the server's Settings: a code, a lowering on its way, Strict off with the two ways it leaves, and nothing waiting
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/getting_back_in_test.dart: a company's only owner, enrolled in its account recovery as everyone is, reads that it doesn't cover them
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/getting_back_in_test.dart: someone an organization hasn't let in yet reads that it can reset their master password once it does
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/launch_fixes_test.dart: the editor on a computer, a click outside never closes it, and Escape and Cancel ask first once something changed
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/getting_back_in_test.dart: a server that doesn't say who could reset a master password promises nothing
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/launch_fixes_test.dart: the editor a new item's name has the keyboard, and Escape closes it while nothing is typed
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/getting_back_in_test.dart: nor does one that doesn't know who's asking
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/launch_fixes_test.dart: the editor on a phone, Back and Cancel close it as it is, and ask first once something changed
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/getting_back_in_test.dart: no code, a server without email, and a policy keeping Strict off: no lost second step wait, the design's sentence in its place, and a switch that can't be changed
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/getting_back_in_test.dart: Strict on: no recovery code offered, its turning off and the passkey tick's each with their end and Cancel, and Cancel turns Strict's off
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/getting_back_in_test.dart: an organization's policy keeping Strict on, and one turning it off that only the policy cancels
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/launch_fixes_test.dart: the editor every secret field is hidden, and the keyboard neither suggests nor learns it
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/getting_back_in_test.dart: a session that didn't sign in with the master password or single sign-on sees the server's sentence and nothing else
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/launch_fixes_test.dart: a card's editor has only the card's own expiration, and saving keeps any other date it has
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/getting_back_in_test.dart: a new recovery code: a wrong master password is said in its dialog and sends nothing, then the sheet, its two words, and the one save, with the code's proof and wrap
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/getting_back_in_test.dart: a new sheet the server refused says the old one still works
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/launch_fixes_test.dart: making an account says what's wrong under the field it's about
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/launch_fixes_test.dart: archived items aren't listed, found, counted, judged by Health, or reminded about
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/getting_back_in_test.dart: a new sheet the server never answered says to keep both
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/launch_fixes_test.dart: saving an attachment spins its button until it's done
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/getting_back_in_test.dart: a new sheet the server answered with a gateway's 504 says to keep both
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/getting_back_in_test.dart: a new sheet the server refused for Strict says neither works
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/local_vault_backup_test.dart: a computer saves a backup where its save dialog says, the vault's own bytes, never over a file that's there, and Settings says when
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/local_vault_backup_test.dart: a backup's file name keeps only the vault name's letters, digits, spaces, hyphens, and underscores, so a name never makes a path
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/local_vault_backup_test.dart: the page that says a vault was made, and the delete dialog while it's open, offer a backup; the delete dialog then says when it was
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/getting_back_in_test.dart: leaving the sheet, from itself or from its two words, drops it and sends nothing
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/getting_back_in_test.dart: turning the code off says what it leaves, sends the master password's hash, and with the key change ticked opens the web vault's key change after
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/local_vault_backup_test.dart: a vault whose body lists attachments: its backup says they aren't in it yet, and a backup cut in one says how many are missing
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/getting_back_in_test.dart: "Change my encryption key too" ticked before a new code: no sheet here, one line saying the key change makes it, and the web vault's key change
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/local_vault_backup_test.dart: a phone hands the backup to its picker: counted once it's kept, not when it isn't, and its copy in the app's folder gone either way
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/local_vault_backup_test.dart: the reminder comes at five items, "Save a backup" and "Not now" take it away, and four aren't enough
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/getting_back_in_test.dart: the waits: every choice, None's sentence and the lost second step's under 7 days before they're saved, only the one chosen sent, and what the server answers shown
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/local_vault_backup_test.dart: restoring from the first screen: a damaged file and a wrong password said in the core's words, the warning for a file never seen, then a vault of its own, listed and shown; then replacing it
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/getting_back_in_test.dart: Strict on: the sign-up step's warning and its tick before the master password, a wrong one sending nothing, then on at once, and the key change after
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/getting_back_in_test.dart: Strict off takes 7 days: the master password, then when it turns off, and Cancel
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/getting_back_in_test.dart: "Only a passkey or security key": ticking it opens the web vault's Getting back in, and unticking it takes 7 days, with Cancel
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/local_vault_backup_test.dart: a new master password: its sentence first, the current one typed again, the new one checked by the core; then the vault opens only with the new one, and an older backup replaces it, keeping it under a name of its own and turning its PIN off (D45)
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/getting_back_in_test.dart: what's waiting, code: its words, device, place with its credit, start and end, then Cancel and its fix
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/local_vault_backup_test.dart: restoring a sixth is refused in the core's words, at five accounts and vaults
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/getting_back_in_test.dart: what's waiting, second-step: its words, device, place with its credit, start and end, then Cancel and its fix
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/getting_back_in_test.dart: what's waiting, pin-reset: its words, device, place with its credit, start and end, then Cancel and its fix
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/local_vault_backup_test.dart: leaving the restore page at any step lets go of the backup, and a phone's picked copy is deleted once the core has read it, or as the page goes
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/getting_back_in_test.dart: what's waiting, delete: its words, device, place with its credit, start and end, then Cancel and its fix
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/local_vault_backup_test.dart: restoring is offered where this device allows local vaults, and its words take its place where it doesn't: the first screen, Settings, the page itself, and a damaged vault's lock screen
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/local_vault_backup_test.dart: asking where a new item goes offers an unlocked local vault, never a read-only one, and autofill's saving asks among accounts only
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/getting_back_in_test.dart: what's waiting, released: its words, device, place with its credit, start and end, then Cancel and its fix
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/getting_back_in_test.dart: on a phone, Getting back in is a page of its own, from Settings' Security
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/local_vault_backup_test.dart: All accounts lists an account's items and a local vault's together, each opening in its own, and a new item there asks which account or vault, while in the vault's own items it doesn't (D33)
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/local_vault_backup_test.dart: a vault that doesn't open offers its newest earlier copy by its date beside restoring a backup; chosen, that copy is the vault, the damaged file kept, and it opens with its master password
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/getting_back_in_test.dart: an account without a master password (single sign-on only) has no Change master password, and still Getting back in and Sign-in history
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/local_vault_backup_test.dart: with no whole earlier copy none is offered, only restoring a backup
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/local_vault_backup_test.dart: where local vaults aren't allowed, a read-only vault that doesn't open still offers its earlier copy and puts it back, and restoring a backup isn't offered
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/local_vault_backup_test.dart: the reminder says when the last backup was once the vault changed since and that backup is over 30 days old
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/local_vault_backup_test.dart: a backup PassBundle couldn't note the time of (its list of vaults isn't a form it reads) is saved, and says Settings won't show it
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/local_vault_backup_test.dart: a phone's backup the picker kept, whose time PassBundle couldn't note, says Settings won't show it
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/getting_back_in_test.dart: Change master password: the guide and Suggest one, the line about what's waiting, a wrong current one, ones the rules and the mismatch refuse, all before anything is sent; then done, signed in again with it, and the vault
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/local_vault_backup_test.dart: a new master password the disk didn't confirm says so in the core's words, is the one in use, and offers a backup
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/local_vault_backup_test.dart: a computer's save dialog is told it's for a backup, not an export
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/local_vault_backup_test.dart: a computer's save dialog for the sheet is told it's for the sheet, not an export
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/local_vault_backup_test.dart: a computer's open dialog is told it's for a backup to restore, not an import
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/getting_back_in_test.dart: Change master password: an organization's policy is said under the new one, and two-step login after the change is the sign-in's own screen, then the vault
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/getting_back_in_test.dart: Change master password: when the server takes it and the sign-in after it doesn't go through, the sign-in screen says it changed, and the new one opens the vault
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/getting_back_in_test.dart: Ended in the last 7 days lists what ended, newest first, with This wasn't me for a recovery another device finished and Make a new recovery code after a wrong second step
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/local_vault_pin_test.dart: a PIN set in "This vault" with the master password typed decomposed: the lock screen asks for it, goes back to the master password, and turning it off asks first
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/getting_back_in_test.dart: with nothing ended lately, it says so
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/local_vault_pin_test.dart: the fifth wrong PIN turns it off, and the master password still opens the vault
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/local_vault_test.dart: the first screen sends nothing until someone picks, and Sign in or Create account does what the app did, update check included
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/local_vault_test.dart: making a vault: the sentences, each password problem in the core's words, Suggest one, the tick box holding the save back, and the update question's answer kept
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/local_vault_test.dart: the password goes to the core as its bytes and their count: never cut at a zero, broken text refused, and characters counted in NFC
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/local_vault_pin_test.dart: a new master password turns the PIN off, says so, and offers it again
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/local_vault_pin_test.dart: "Checking it's remembered": at its date the master password first, "Not now" waits a day, and only the master password passes it
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/local_vault_test.dart: a local vault unlocks with its master password typed either way, says a wrong one, locks, and its items are made, edited, archived, trashed, and restored
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/local_vault_pin_test.dart: with neither a PIN nor biometrics on, the check doesn't show, and the master password passes it
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/local_vault_test.dart: what a local vault doesn't have isn't shown: Send, Sync, imports, websites' icons, sign-in requests, plans, and an account's settings
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/local_vault_pin_test.dart: the Mac's Touch ID for a vault on this device: the lock screen's button, asked by itself as the app opens, but not while the check asks for the master password
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/local_vault_test.dart: deleting a vault: with its master password and its name, or without the password, with its name and "delete"
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/local_vault_pin_test.dart: on a phone, the fingerprint is offered after the master password opens a vault on this device, and never after its PIN
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/local_vault_test.dart: the account menu lists a local vault beside an account, and five in all: the sixth is refused, with words that count both
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/local_vault_pin_test.dart: Windows Hello through the desktop agent for a vault on this device: on in "This vault", the lock screen unlocks with it, and a new master password turns it off and offers it again
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/local_vault_test.dart: where an organization doesn't allow local vaults, the first screen and the making screen say why in the core's words, and a vault here opens read-only with its words
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/local_vault_test.dart: on a phone, a local vault has no Send tab and no Sync, and Settings has the sheet and Delete this vault
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/look_test.dart: graphite glass: every text on every surface, 4.5 to 1 or more
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/look_test.dart: plain graphite: every text on every surface, 4.5 to 1 or more
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/look_test.dart: true black: every text on every surface, 4.5 to 1 or more
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/look_test.dart: light: every tile's glyph on its tint, 3 to 1 or more
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/look_test.dart: graphite glass: every tile's glyph on its tint, 3 to 1 or more
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/look_test.dart: plain graphite: every tile's glyph on its tint, 3 to 1 or more
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/look_test.dart: true black: every tile's glyph on its tint, 3 to 1 or more
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/look_test.dart: a shared folder's look is a jewel of our glyphs and tones, as the web vault names them
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/look_test.dart: a tile's tint is its tone at 11% in the light, 14% in the dark
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/look_test.dart: dark: an item's tile is flat, and only the logo's is glossy
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/look_test.dart: light: an item's tile is flat, and only the logo's is glossy
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/look_test.dart: dark: the page on the ground, and the system's bars to match
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/look_test.dart: light: the page on the ground, and the system's bars to match
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/look_test.dart: the dark theme draws from the dark set, and light is the light set
+##[endgroup]
+##[group]✅ D:/a/passbundle-apps/passbundle-apps/app/test/lock_while_busy_test.dart: Lock shows the lock screen at once while the core is busy, and the vault is locked when it's done
+Taps, the first time: Lock 145 ms. After that, at best: Lock 78 ms (the limit is 800).
+##[endgroup]
+##[group]✅ Passing tests
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/lock_while_busy_test.dart: locking by itself while the core is busy shows the lock screen on time
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/mac_touch_id_test.dart: the Mac offers Touch ID as its own, and turning it on and off asks the Mac
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/master_password_test.dart: making an account shows the guide above the fields, says what the rules refuse under the master password, and Suggest one fills both fields
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/mac_touch_id_test.dart: a Mac where Touch ID can't work doesn't offer it, and one with no fingerprints says so
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/master_password_test.dart: a master password in a list of leaked passwords is refused before the account goes to the server, and one the service can't check is taken
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/mac_touch_id_test.dart: signing out on the Mac says it turns Touch ID off, and nothing about the extension
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/mac_touch_id_test.dart: the Mac's lock screen asks for Touch ID by itself as the app opens, and offers it after
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/master_password_test.dart: a master password that couldn't be checked when it was set is asked about at each unlock until the service answers; one it has seen is said over the vault, once, with Change it
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/master_password_test.dart: Suggest one comes back at once for an email of separators alone, with words the rules take in both fields
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/master_password_test.dart: a master password with U+0000 in it is refused as broken text wherever it is, and nothing is sent
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/master_password_test.dart: Suggest one shows only the new master password; back to signing in, the master password is hidden again
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/must_change_password_test.dart: signed in with the mark: before the vault, why, then Change master password, and the vault once the server has it
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/master_password_test.dart: the apps change a master password in the web vault: Account settings opens it for this account's server
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/must_change_password_test.dart: every unlock asks before the vault: the master password, and a PIN
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/new_accounts_test.dart: a server that takes new accounts is offered the form, as before
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/new_accounts_test.dart: PassBundle's server, closed: no form, the web vault's sentence, and a link to the website's contact page
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/new_accounts_test.dart: the link to the contact page is https or it isn't there
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/must_change_password_test.dart: every unlock asks before the vault: the Mac's Touch ID
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/new_accounts_test.dart: someone's own server, closed: no form, and the person who runs it is who to ask
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/must_change_password_test.dart: every unlock asks before the vault: one outside the app's screens, as Android's autofill makes in its process
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/new_accounts_test.dart: the form goes when its server turns out to take no new accounts
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/new_accounts_test.dart: an organization's server, closed, is someone's own: the person who runs it is who to ask
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/must_change_password_test.dart: an account without a master password is sent to the web vault, and its vault opens once a sync says the mark is gone
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/new_accounts_test.dart: a server that doesn't say is offered the form, and nothing is said about one that can't be asked
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/must_change_password_test.dart: a vault already open isn't interrupted by a sync that brings the mark; its next unlock asks
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/must_change_password_test.dart: a mark the kept sync doesn't have yet, but the unlock's sync does, still asks before going on
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/must_change_password_test.dart: while a new master password set on this device waits, the screen says when it takes effect, with Lock and no change to make
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/must_change_password_test.dart: after Switch account, All accounts leaves out the marked account's items
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/new_accounts_test.dart: an email PassBundle's server turns down gets the web vault's sentence under it, with the link, and the form stays
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/must_change_password_test.dart: a new master password that turns this device's PIN off says so over the vault, until it's closed
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/must_change_password_test.dart: a PIN set again from Settings takes the line away at once (the recheck's RA2-5)
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/new_accounts_test.dart: an email someone's own server turns down: the person who runs it is who to ask
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/must_change_password_test.dart: where an organization forbids a PIN now, the line doesn't offer one (the recheck's RA2-5)
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/must_change_password_test.dart: a PIN found out of date at a sync, whatever changed elsewhere, is said without guessing why (the recheck's RA2-5)
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/new_accounts_test.dart: an older server's refusal, with no reason the app can read, is said as before
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/new_accounts_test.dart: the contact page is the website's, from the brand, over https
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/new_device_test.dart: the number shows large, and the sign-in finishes once another device approves it
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/new_device_test.dart: with no device to approve it, a code by email, said to be less safe, and a wrong one said so
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/new_device_test.dart: with devices that could approve it, a code by email only after a day's wait
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/must_change_password_test.dart: a master password an organization's policy asks more of: signed in, then why and the change, and the vault once it's met
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/new_device_test.dart: a wrong number typed elsewhere denies it, and Start over goes back
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/new_device_test.dart: denied from another device, and a sign-in that ended
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/new_device_test.dart: two-step login asked for instead goes to its screen
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/new_device_test.dart: a server that can't be reached is tried again
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/must_change_password_test.dart: every unlock asks for a master password that meets the policy, a PIN's too, until the policy is off
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/must_change_password_test.dart: a policy turned on while the vault is open waits for the next unlock, and its sync
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/new_items_test.dart: a member it binds starts a new item in a shared folder, and the Folder picker offers no Personal
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/new_items_test.dart: on a computer, a new item made while Personal is shown starts in the shared folder too
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/new_items_test.dart: with no shared folder the member can add to, New says so in the import's words and opens no editor
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/no_hint_test.dart: signing in and making an account have no hint on a computer
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/no_hint_test.dart: an account's lock screen has no hint on a computer
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/new_items_test.dart: their own item has no Edit and says why, and Contoso's still does
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/no_hint_test.dart: signing in and making an account have no hint on a phone
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/no_hint_test.dart: an account's lock screen has no hint on a phone
+##[endgroup]
+##[group]✅ D:/a/passbundle-apps/passbundle-apps/app/test/no_hint_test.dart: making an account on an iPhone SE with the keyboard up: every field and the button can be scrolled to
+iPhone SE, making an account: the page is 704 tall, 387 of it shown over the keyboard; the guide is 76
+##[endgroup]
+##[group]✅ Passing tests
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/new_items_test.dart: a new password autofill offered to save for one of their own logins goes in a new login, in the shared folder
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/new_items_test.dart: for an owner, whom it doesn't bind, a new item starts in Personal and their own items change
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/own_health_test.dart: names the organizations in a sentence, as the web vault does
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/new_items_test.dart: for an admin, whom it doesn't bind, a new item starts in Personal and their own items change
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/own_health_test.dart: a computer's Health says who sees how many of the person's own passwords are weak, even with nothing to fix
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/own_health_test.dart: Health says nothing of it while no organization sees the numbers
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/own_health_test.dart: on a phone, Health and Settings say who sees the numbers, by name
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/own_health_test.dart: a phone's Settings says nothing of it while no organization sees the numbers
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/passkey_ask_again_test.dart: the person's own setting is off at first, and changes to chosen sites with the master password, sent as its hash with the sites encrypted
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/passkey_ask_again_test.dart: an organization that asks is named under it, and every site or off sends no sites
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/plain_errors_test.dart: an address that isn't a PassBundle server is said under the server field, as soon as the person leaves it
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/plain_errors_test.dart: a wrong email or master password is said the same, never which one
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/pin_test.dart: set up in Settings with the master password again, the lock screen unlocks with the PIN
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/pin_test.dart: the master password still unlocks, and the lock screen goes back to the PIN
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/plain_errors_test.dart: offline, the vault says it shows this device's copy, and saving says it didn't, keeping what was typed
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/plain_errors_test.dart: a new item the server took is saved once, though the sync after it fails
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/plan_test.dart: the words a date in words
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/plan_test.dart: the words Free
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/plan_test.dart: the words Free, with Premium through an organization
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/plan_test.dart: the words Premium that renews, and one that was canceled
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/plan_test.dart: the words a payment due, with and without the end the server says
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/plan_test.dart: the words Premium that has ended
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/plan_test.dart: the words an organization's trial, and a free offer
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/plan_test.dart: the words a client of an MSP, whose owners see no dates
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/plan_test.dart: the words an organization's plan that has ended
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/plan_test.dart: the words an organization with no plan, and one active for an admin
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/plan_test.dart: the words nothing where the server doesn't enforce plans
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/pin_test.dart: the fifth wrong PIN turns it off, and the lock screen says the master password is needed
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/plan_test.dart: the Plan group in Settings shows each plan, and never a price or a way to pay
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/plan_test.dart: the Plan group in Settings shows a Free account as Free
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/plan_test.dart: the Plan group in Settings shows an organization whose plan has ended
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/plan_test.dart: the Plan group in Settings is left out where the server doesn't enforce plans
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/pin_test.dart: an organization that removes unlocking with a PIN turns the setting off, and says why
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/plan_test.dart: through the real core Settings shows the plans from the vault's last sync
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/pin_test.dart: a device that can't keep a PIN (Linux, a Mac without a Secure Enclave) doesn't offer one
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/plan_test.dart: through the real core Settings has no Plan group where the server doesn't enforce plans
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/pin_test.dart: in a vault a PIN opened, the Mac's Touch ID can't be turned on until the master password unlocks it
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/polish_test.dart: the menu on a computer has its tools in order after the folders and the trash, fades at its foot, and shows Favorites only once something is one
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/polish_test.dart: the menu on a computer an empty vault says what to do first, and nothing asks to choose an item
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/polish_test.dart: the menu on a computer moving an item to the trash has a red last step, and notices float clear of the menu
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/pin_test.dart: on a phone, a PIN unlock doesn't bring up the offer to unlock with a fingerprint
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/polish_test.dart: the New picker is as tall as what's in it, gives templates their own glyphs, and names what only the web vault makes
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/polish_test.dart: a new folder goes in Personal or an organization where the person may make one, at the top or inside another
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/polish_test.dart: the generator keeps what was copied in its history until it's cleared, and colors its digits and symbols
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/push_test.dart: unlocking and locking tell the phone which accounts are signed in and unlocked
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/push_test.dart: Settings says it's on, and through which app
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/polish_test.dart: with a server the editor turns "Ask for master password" on and off, and the item asks once it's on
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/push_test.dart: with no UnifiedPush app, Settings says how sign-in requests reach PassBundle while it's closed
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/push_test.dart: with an app but this account not registered, Settings says it's off for this account
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/polish_test.dart: with a server a login with a weak password offers Change password, which opens the site's own page
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/polish_test.dart: making an account shows how strong the master password is as it's typed
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/push_test.dart: signing out tells the phone which account goes, before it goes
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/push_test.dart: the lines say only whether, and through which app
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/polish_test.dart: Health sums up each report, which narrows its list, on a computer and a phone
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/polish_test.dart: the lock screen says the server under the email, and Settings opens the account's own settings in the web vault
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/recovery_pdf_test.dart: one Letter page, exact xref and RGB image
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/recovery_pdf_test.dart: one A4 page, exact xref and RGB image
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/recovery_notices_test.dart: after the unlock's sync, code prompts over the vault with its words, device, place and credit, and when; then Cancel and its fix
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/recovery_notices_test.dart: after the unlock's sync, second-step prompts over the vault with its words, device, place and credit, and when; then Cancel and its fix
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/recovery_test.dart: "Forgot your master password?" offers only the recovery code, and the words are read before anything is sent
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/recovery_notices_test.dart: after the unlock's sync, pin-reset prompts over the vault with its words, device, place and credit, and when; then Cancel and its fix
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/recovery_notices_test.dart: after the unlock's sync, delete prompts over the vault with its words, device, place and credit, and when; then Cancel and its fix
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/recovery_notices_test.dart: after the unlock's sync, strict-off prompts over the vault with its words, device, place and credit, and when; then Cancel and its fix
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/recovery_notices_test.dart: after the unlock's sync, passkey-only-off prompts over the vault with its words, device, place and credit, and when; then Cancel and its fix
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/recovery_notices_test.dart: after the unlock's sync, released prompts over the vault with its words, device, place and credit, and when; then Cancel and its fix
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/recovery_notices_test.dart: It's me closes it and asks nothing more for it on this device, after locking and after the app opens again
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/recovery_notices_test.dart: a request an organization's policy started says so, with no Cancel
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/recovery_notices_test.dart: two accounts signed in: each is asked, its prompt names it, and Cancel goes to its own server
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/recovery_notices_test.dart: what ended lately shows one line at a time over the vault, each once on this device
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/recovery_notices_test.dart: the server's line about email, once on this device
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/recovery_notices_test.dart: the sync's keykeeperEmailStopped says the same line, with no notice in the list
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/recovery_notices_test.dart: locked, the lock screen says someone is getting back in, asked every 60 seconds with the kept refresh token; unanswerable, nothing; never on the Mac or the iPhone
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/recovery_notices_test.dart: locked, once the server says the session is over nothing shows, the account stays, and it isn't asked again
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/recovery_notices_test.dart: the Mac and the iPhone don't ask while locked
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/recovery_test.dart: on the lock screen, for its account, with nothing signed out, and the finish signs it in again here
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/recovery_test.dart: the second step offers only an authenticator app and a security key, and "I lost my second step too" only where allowed
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/recovery_test.dart: the email's code and another, the wait's sentence in 12 and 24 hours, and a request this device can't keep
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/recovery_notices_test.dart: after a sign-in, a recovery another device finished is one line, shown once: It was me
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/recovery_test.dart: the wait asks how it stands every minute: a cancel says so with Start again; after the end, Continue and the words again
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/recovery_notices_test.dart: This wasn't me asks once, signs that device out, and the next unlock asks for a new master password; the vault open isn't interrupted
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/recovery_notices_test.dart: This wasn't me after a recovery that set a new master password says to set your own from a device that still unlocks, and asks for no master password
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/recovery_notices_test.dart: where this device unlocks with a PIN, that answer sets a new master password here, without the one that device set
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/recovery_notices_test.dart: once the sessions ended since, This wasn't me says the server's sentence and opens the sign-in history, sending nothing
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/recovery_notices_test.dart: a recovery this device finished shows no line, nor its finished item
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/remember_check_test.dart: due three days after the first unlock here: the master password this time, Not now, and I don't remember it
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/remember_check_test.dart: a right master password passes it, and the next waits a month
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/remember_check_test.dart: without a PIN or biometrics, it never asks
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/recovery_test.dart: coming back after PassBundle closed: the first screen and the sign-in screen offer the kept request, and Go to it opens its wait
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/rough_edges_test.dart: a computer offers unlocking with biometrics only where it can work, and says how approvals confirm there
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/rough_edges_test.dart: a computer's Settings signs out of the account shown, by name
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/rough_edges_test.dart: Back goes back a step: from making an account, and from two-step login, to signing in
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/rough_edges_test.dart: Back from adding an account goes back to the one shown
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/rough_edges_test.dart: what the app doesn't edit says where it's edited, the web vault's pages say they open there, and empty lists say why
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/rough_edges_test.dart: a phone's Settings has Import and Export, and the web vault
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/rough_edges_test.dart: a phone's lock screen asks for the biometric by itself as the app opens and comes back, not after Lock
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/secret_fields_test.dart: a keyboard never learns from a field that hides what's typed
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/select_several_test.dart: on a computer, a row's checkbox shows under the pointer, and a click on it selects the item without opening it
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/select_several_test.dart: Shift and a click selects from the last one selected to that one, either way; Ctrl and a click adds one or takes it out, without opening it
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/select_several_test.dart: Ctrl+A selects everything shown once the list has the focus, Escape clears it, and a search keeps only what it still shows
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/select_several_test.dart: Command is the key on a Mac, Ctrl elsewhere
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/select_several_test.dart: in the narrowest computer window the selection's bar fits, with every action
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/select_several_test.dart: the trash asks once, with how many, and says how many are left as they are and why; it isn't offered when none may be deleted
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/select_several_test.dart: moving asks where: the person's folders for their own items, and what's left is said before it's done
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/select_several_test.dart: items that ask for the master password are done only once it's typed, and a wrong one does nothing
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/select_several_test.dart: on a phone, a long press starts selecting, a tap then selects or takes out, and the top says how many, with Select all and a way out
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/select_several_test.dart: on a phone, going back clears the selection first, then leaves the list
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/select_several_test.dart: on a phone, the trash asks with how many and what's left, and an item the organization keeps has no trash
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/select_several_test.dart: at 360 wide with the text 1.3 times its size, selecting on a phone fits
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/select_several_test.dart: at 320 wide with the text 1.3 times its size, selecting on a phone fits
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/select_several_test.dart: moving several items to the trash moves the ones the person may delete in one call, says how many went and what was left, and the list shows it
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/select_several_test.dart: favorites and a folder for several items: no question when all can be done, and an organization's item stays in its shared folder, said before and after
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/select_several_test.dart: when the server refuses one item, what went and what didn't is said in a dialog, and the one that didn't stays selected
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/select_several_test.dart: the master password, typed once, includes every selected item that asks for it; left empty, they're left and said
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/select_several_test.dart: on a phone, what happened is said the same, and the list is as it was before selecting
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/select_trash_test.dart: Select, beside the count, shows every row's checkbox, a click then selects without opening, and Escape lets go of it all
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/select_trash_test.dart: Archive takes several items in one call, says how many with Undo, and Move out of Archive brings them back from Archive's own list
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/select_trash_test.dart: the trash is a place of its own, with its count and its search, in no other list or search; Restore and Delete forever take several in one call each
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/select_trash_test.dart: moving several to the trash says where they went, and Open trash shows them there
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/select_trash_test.dart: in the trash, an item the organization doesn't let the person delete has no Restore or Delete forever, and the question says how many are left and why
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/select_trash_test.dart: an item opened in the trash is restored, or deleted for good after a question, on its own
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/select_trash_test.dart: on a phone, the trash is a row with its count beside Archive, a long press there offers Restore and Delete forever, and elsewhere Archive
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/recovery_test.dart: finishing: a new master password by the rules and the policy, the new sheet and two of its words, then the vault
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/select_trash_test.dart: in All accounts, both accounts' items are selected together, each planned in its own account, and Move shows only for one account's
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/send_test.dart: a text Send is made and its link copied, and the server sees neither its text nor its password
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/recovery_test.dart: a finish answered "gateway" says so about both sheets
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/send_test.dart: an edit keeps the password unless a new one is typed, and Remove password takes it away
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/send_test.dart: deleting a Send asks first, and Cancel keeps it
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/send_test.dart: under "Disable Send" only Delete is offered, and under "Send options" hiding the email isn't
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/send_test.dart: a file Send is made from the file the person picks and its link copied, and the server sees neither the file, its name, nor the password
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/send_test.dart: a file larger than a file Send takes is refused when it's picked, before any of it is read or sent
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/recovery_test.dart: a finish answered "strict" says so about both sheets
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/send_test.dart: Cancel stops a file Send while it goes, and the Send the server made is deleted
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/send_test.dart: where the server enforces plans, its own sentence for a file Send on Free is said, and nothing is made
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/send_test.dart: the server's refusal is said in plain words
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/send_test.dart: on a computer, Send opens from the menu in a window of its own
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/server_address_test.dart: adds https:// when the scheme is left off
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/server_address_test.dart: keeps an address that names its scheme
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/server_address_test.dart: leaves an empty field empty
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/recovery_test.dart: a finish answered "ended" says so about both sheets
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/signing_in_again_test.dart: on a computer, signing in again over an open vault: two-step login waits for the code, also while the person leaves the app to get it, then the vault
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/signing_in_again_test.dart: on a computer, two minutes in the authenticator app, with the vault to lock after one: the code screen is still there, and the code works
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/signing_in_again_test.dart: on a computer, the app left while the server still has the master password, with the vault to lock then: the code it comes back with works
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/recovery_test.dart: a finish refused says whether the new sheet was saved: not saved, unknown, ended with Start again, and saved without a sign-in
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/signing_in_again_test.dart: on a computer, the time to lock comes before the master password is typed: signing in goes on, and Back shows the lock screen
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/signing_in_again_test.dart: on a computer, leaving two-step login goes to the lock screen, with nothing of the vault at any time, for a screen reader and the app switcher either
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/signing_in_again_test.dart: on a computer, the computer locking for sleep while the code is asked for ends the sign-in: the lock screen says so, and unlocking and signing in again works
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/signing_in_again_test.dart: on a phone, signing in again over an open vault: two-step login waits for the code, also while the person leaves the app to get it, then the vault
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/recovery_test.dart: leaving the finishing screens any way lets go of the opened vault
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/signing_in_again_test.dart: on a phone, two minutes in the authenticator app, with the vault to lock after one: the code screen is still there, and the code works
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/signing_in_again_test.dart: on a phone, the app left while the server still has the master password, with the vault to lock then: the code it comes back with works
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/signing_in_again_test.dart: on a phone, the time to lock comes before the master password is typed: signing in goes on, and Back shows the lock screen
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/recovery_test.dart: a lost second step: offered on a server with email, the two-step recovery code first, the email's code, the wait, then the master password again and "Add a second step"
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/signing_in_again_test.dart: on a phone, leaving two-step login goes to the lock screen, with nothing of the vault at any time, for a screen reader and the app switcher either
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/sign_in_history_test.dart: Signed in now first, this device marked, then each sign-in newest first in the design's words, every way it went, the credit once, and how long they're kept
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/signing_in_again_test.dart: on a phone, the phone locking for sleep while the code is asked for ends the sign-in: the lock screen says so, and unlocking and signing in again works
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/sign_in_history_test.dart: signing out another device asks first, sends nothing until it's said, says a refusal, and reads the list again without it
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/sign_in_history_test.dart: signing out this device asks first, sends this device's identifier, and then the sign-in screen shows, as Sign out does
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/signing_in_again_test.dart: the computer sleeping where the vault doesn't lock for it leaves two-step login up, and the code works
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/sign_in_history_test.dart: a server without a location database and no sign-ins: no credit, and the history says so
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/sign_in_history_test.dart: on a phone, the history is a page of its own
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/sign_in_keyboard_test.dart: the logo fades out while the keyboard is up
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/sign_in_keyboard_test.dart: a page longer than a small phone stays under the clock
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/sign_in_keyboard_test.dart: with animations off it goes at once
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/sign_in_keyboard_test.dart: a computer keeps its logo
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/signing_in_again_test.dart: a lock only the core heard of, from its own check of the computer or from outside the window, shows by itself: the lock screen, saying so
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/sign_in_requests_test.dart: a new device's sign-in shows where it's from, and approves with the number typed, without confirming first
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/sign_in_requests_test.dart: a wrong number says it denied the sign-in
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/sign_in_requests_test.dart: Deny sends no number; an unknown location is said so, without a credit
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/sign_in_requests_test.dart: another account's check names it and is answered for it; one answered elsewhere closes
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/sign_in_requests_test.dart: "Not now" brings a check back after 2 minutes
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/sign_in_requests_test.dart: Settings says why a session that began from an approval approves no request
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/sign_in_requests_test.dart: Settings lists a new device's check beside the requests
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/sign_in_requests_test.dart: the prompt shows the phrase and the request, and approving asks to confirm first
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/sign_in_requests_test.dart: another account's request names that account, and is confirmed and answered for it
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/sign_in_requests_test.dart: not confirming sends nothing, and the prompt stays
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/sign_in_requests_test.dart: a confirmation that went stale is asked for again
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/sign_in_requests_test.dart: with confirming turned off, approving asks nothing; denying never does
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/sign_in_requests_test.dart: a request whose time is up closes by itself
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/sign_in_requests_test.dart: each new request is prompted for once, and Settings lists the waiting ones
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/sign_in_requests_test.dart: each device is prompted for once every 15 minutes
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/sign_in_requests_test.dart: a request sent again takes the open prompt's place, with Approve held a moment
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/sign_in_requests_test.dart: a request answered elsewhere closes its prompt
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/sign_in_requests_test.dart: a new request from the same device identifier but another address closes the prompt and prompts on its own
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/sign_in_requests_test.dart: a new request from the same device identifier but another type closes the prompt and prompts on its own
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/sign_in_requests_test.dart: a request shows where it comes from, with the location database's credit beside it
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/sign_in_requests_test.dart: an address the location database can't place says Unknown location, without a credit
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/sign_in_requests_test.dart: Settings lists where each request comes from, with the credit, and the address alone without a location database
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/sign_in_requests_test.dart: a new device's check from a server without a location database shows the address alone, with no location line
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/sign_in_requests_test.dart: Settings lists a new device's check from a server without a location database by its address alone
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/sign_up_recovery_test.dart: equal radio cards, keyboard, fading, hints and fresh Strict acknowledgment
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/sign_up_recovery_test.dart: closing the sheet drops the prepared account
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/signing_in_again_test.dart: the new-device check waits for another device's approval in the same way, and then the vault opens
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/signing_in_again_test.dart: Start over on two-step login lets go of the sign-in at once, and signing in again works
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/sign_up_recovery_test.dart: Keep checks the displayed sheet before registration and sets up an authenticator
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/signing_in_again_test.dart: Start over on the new-device check lets go of the sign-in at once, and signing in again works
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/signing_in_again_test.dart: going on from the code screen keeps its sign-in: the lost second step's page, then its two-step recovery code
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/sign_up_recovery_test.dart: sheet save, in-memory print and numbered secret copy
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/signing_in_again_test.dart: going on from the code screen keeps its sign-in: the lost second step's page, and back
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/sign_up_recovery_test.dart: Keep, Skip with email=true and new device check=true
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/signing_in_again_test.dart: going on from the code screen keeps its sign-in: another method, and back to the first
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/signing_in_again_test.dart: going on from the code screen keeps its sign-in: the new-device check the server asks for next
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/sign_up_recovery_test.dart: Keep, Skip with email=true and new device check=false
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/signing_in_again_test.dart: going on from the new-device screen keeps its sign-in: two-step login the server asks for next
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/sign_up_recovery_test.dart: Keep, Skip with email=false and new device check=true
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/signing_in_again_test.dart: getting back in from the lock screen: "Back to my vault" lets go of the sign-in it came to, and the lock screen never says one ended
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/signing_in_again_test.dart: signing in with a device keeps its phrase on screen in the same way
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/sign_up_recovery_test.dart: Keep, Skip with email=false and new device check=false
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/signing_in_again_test.dart: Change master password: the check for locking before the answer is heard doesn't lose it: two-step login asks for the code, then the vault says it changed
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/sign_up_recovery_test.dart: Strict omits proof and wrap, revisited sheet=false
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/sign_up_recovery_test.dart: Strict omits proof and wrap, revisited sheet=true
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/signing_in_again_test.dart: leaving two-step login after the change, and the computer sleeping there, the lock screen still says it changed, and the new one unlocks it
+##[endgroup]
+##[group]✅ D:/a/passbundle-apps/passbundle-apps/app/test/slow_calls_test.dart: the sign-in requests and recovery checks on a timer skip a turn while the core is busy
+Taps, the first time: the sign-in requests 1 ms, the recovery checks 2 ms. After that, at best: the sign-in requests 0 ms, the recovery checks 0 ms (the limit is 400).
+##[endgroup]
+##[group]✅ Passing tests
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/slow_calls_test.dart: the busy flag stays up until the last of several slow calls is done
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/slow_calls_test.dart: the generator's choices go to the server with the busy flag up, so the screens don't read meanwhile
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/slow_calls_test.dart: no screen waits on its own isolate for a call that may wait for the server
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/slow_calls_test.dart: one that does is found, also with the line endings Windows' git gives the code
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/signing_in_again_test.dart: Back from two-step login after the change: the lock screen says it changed
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/sso_test.dart: Use single sign-on: the email finds the organization, the browser signs in, and the master password unlocks
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/sso_test.dart: single sign-on, then two-step login, then the master password: each goes on with the same sign-in, and the vault opens
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/sso_test.dart: an email first, an identifier no organization uses, a canceled browser, and the server's refusal are said in words
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/sso_test.dart: a password sign-in an organization requires single sign-on for goes on to it with its identifier, or says to link in the web vault first
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/signing_in_again_test.dart: Change master password: another account picked before its answer is heard: no code screen comes up
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/sso_test.dart: on a phone's layout, single sign-on signs in and the master password unlocks
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/signing_in_again_test.dart: Change master password: another one picked, and this one again before its answer is heard: no code screen comes up
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/switch_while_busy_test.dart: switching says what it waits for, with nothing of the account left on screen or to a screen reader, then shows the other
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/switch_while_busy_test.dart: of two quick switches, the last one happens
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/switch_while_busy_test.dart: a switch, then Lock: the lock screen at once, no switch, and both accounts locked
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/signing_in_again_test.dart: Change master password: another one being added before its answer is heard: no code screen comes up
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/switch_while_busy_test.dart: its time to lock came while it waited, then Lock: never the vault
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/switch_while_busy_test.dart: the account left locks by itself while it waits, and the other shows
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/signing_in_again_test.dart: Change master password: another one being added, and that canceled before its answer is heard: no code screen comes up
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/switch_while_busy_test.dart: the app left and came back while it waits, with the time to lock up: never the vault left, and the other shows
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/switch_while_busy_test.dart: the account asked for locked meanwhile: its lock screen
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/switch_while_busy_test.dart: the account asked for was removed meanwhile: back to the one shown before, which says so
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/signing_in_again_test.dart: Change master password: that sign-in canceled from outside the window before its answer is heard: no code screen comes up
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/switch_while_busy_test.dart: the account left was removed meanwhile: the other shows; both removed: the sign-in screen
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/switch_while_busy_test.dart: an item from All accounts waits the same way, then opens in its own account
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/switch_while_busy_test.dart: the core is free but the slower call's answer isn't here yet: the other shows at once, with its items
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/signing_in_again_test.dart: Change master password: a newer way back in started before its answer is heard: no code screen comes up
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/switch_while_busy_test.dart: a new master password on another account waits the same way, and says so over its vault
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/switch_while_busy_test.dart: a new master password, then Lock while its vault waits to open: its lock screen says it changed
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/signing_in_again_test.dart: Change master password: signed out before its answer is heard: no code screen comes up
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/switch_while_busy_test.dart: a new master password on another account, then Lock while its vault waits to open: its lock screen says it changed
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/switch_while_busy_test.dart: Add account opens at once; Cancel waits with a page of its own, and then the vault is back
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/switch_while_busy_test.dart: back from Add account, another account asked for instead: that one shows, and the sign-in that waited for its code is given up
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/switch_while_busy_test.dart: back from Add account, Lock: the lock screen, and the sign-in that waited for its code is given up
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/signing_in_again_test.dart: Change master password: removed by something else before its answer is heard: no code screen comes up
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/switch_while_busy_test.dart: back from Add account, Add account again: an empty form, and the sign-in that waited for its code is given up
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/switch_while_busy_test.dart: Sign out asks at once, without naming biometrics it can't know of
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/switch_while_busy_test.dart: on a phone, Sign out says "if" about the fingerprint or face, and signing out says when the server is slow
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/signing_in_again_test.dart: Change master password: locked by the person before its answer is heard: no code screen comes up
+##[endgroup]
+##[group]✅ D:/a/passbundle-apps/passbundle-apps/app/test/templates_typed_test.dart: New item's Create template asks what its items will be, and the template's fields take kinds and an expiration date
+
+Warning: A call to tap() with finder "Found 1 widget with text "New items expire on this date": [
+  Text("New items expire on this date", dependencies: [DefaultSelectionStyle, DefaultTextStyle, MediaQuery]),
+]" derived an Offset (Offset(782.0, 812.0)) that would not hit test on the specified widget.
+Maybe the widget is actually off-screen, or another widget is obscuring it, or the widget cannot receive pointer events.
+The finder corresponds to this RenderBox: RenderParagraph#0817c relayoutBoundary=up40
+The hit test result at that offset is: HitTestResult(RenderPointerListener#74757@Offset(160.0, 28.0), RenderSemanticsAnnotations#f8b43@Offset(160.0, 28.0), RenderMouseRegion#4566b@Offset(160.0, 28.0), RenderSemanticsAnnotations#3ff3c@Offset(160.0, 28.0), RenderSemanticsAnnotations#d97df@Offset(160.0, 28.0), RenderMergeSemantics#0c3ae@Offset(160.0, 28.0), RenderAnimatedOpacity#0a8d1@Offset(160.0, 28.0), _RenderMenuItem#e3a1d@Offset(160.0, 28.0), RenderListBody#b734a@Offset(160.0, 580.0), RenderPadding#503ca@Offset(160.0, 588.0), _RenderSingleChildViewport#506f2@Offset(160.0, 588.0), RenderIgnorePointer#56c47@Offset(160.0, 588.0), RenderSemanticsAnnotations#999db@Offset(160.0, 588.0), RenderPointerListener#54021@Offset(160.0, 588.0), RenderSemanticsGestureHandler#071d0@Offset(160.0, 588.0), RenderPointerListener#f2143@Offset(160.0, 588.0), _RenderScrollSemantics#3f865@Offset(160.0, 588.0), RenderClipRect#2ac43@Offset(160.0, 588.0), RenderSemanticsAnnotations#9fcf2@Offset(160.0, 588.0), RenderIntrinsicWidth#98789@Offset(160.0, 588.0), RenderConstrainedBox#22d44@Offset(160.0, 588.0), RenderPositionedBox#e910c@Offset(160.0, 588.0), _RenderInkFeatures#501dd@Offset(160.0, 588.0), RenderCustomPaint#e7490@Offset(160.0, 588.0), RenderPhysicalShape#bfd53@Offset(160.0, 588.0), RenderAnimatedOpacity#f7957@Offset(160.0, 588.0), RenderCustomSingleChildLayoutBox#3a6f8@Offset(782.0, 812.0), _RenderLayoutBuilder#8c5e9@Offset(782.0, 812.0), RenderRepaintBoundary#e6c58@Offset(782.0, 812.0), RenderIgnorePointer#bb3b6@Offset(782.0, 812.0), RenderRepaintBoundary#ff127@Offset(782.0, 812.0), RenderSemanticsAnnotations#6b44f@Offset(782.0, 812.0), RenderOffstage#92b69@Offset(782.0, 812.0), RenderSemanticsAnnotations#ead94@Offset(782.0, 812.0), _RenderTheater#c0f39@Offset(782.0, 812.0), RenderAbsorbPointer#92342@Offset(782.0, 812.0), RenderPointerListener#e39bc@Offset(782.0, 812.0), RenderSemanticsAnnotations#1cf39@Offset(782.0, 812.0), RenderStack#e5bcf@Offset(782.0, 812.0), RenderAnnotatedRegion<SystemUiOverlayStyle>#4dda4@Offset(782.0, 812.0), RenderSemanticsAnnotations#5eff6@Offset(782.0, 812.0), RenderSemanticsAnnotations#02583@Offset(782.0, 812.0), RenderSemanticsAnnotations#b34cd@Offset(782.0, 812.0), RenderTapRegionSurface#73c16@Offset(782.0, 812.0), RenderSemanticsAnnotations#2214a@Offset(782.0, 812.0), RenderSemanticsAnnotations#383d0@Offset(782.0, 812.0), RenderPointerListener#0a532@Offset(782.0, 812.0), HitTestEntry<HitTestTarget>#d7ba1(_ReusableRenderView#d4497), HitTestEntry<HitTestTarget>#4ac29(<AutomatedTestWidgetsFlutterBinding>))
+#0      WidgetController._getElementPoint (package:flutter_test/src/controller.dart:2165:25)
+#1      WidgetController.getCenter (package:flutter_test/src/controller.dart:1947:12)
+#2      WidgetController.tap (package:flutter_test/src/controller.dart:1080:7)
+#3      main.<anonymous closure> (file:///D:/a/passbundle-apps/passbundle-apps/app/test/templates_typed_test.dart:175:20)
+<asynchronous suspension>
+#4      testWidgets.<anonymous closure>.<anonymous closure> (package:flutter_test/src/widget_tester.dart:192:15)
+<asynchronous suspension>
+#5      TestWidgetsFlutterBinding._runTestBody (package:flutter_test/src/binding.dart:1953:5)
+<asynchronous suspension>
+#6      StackZoneSpecification._registerCallback.<anonymous closure> (package:stack_trace/src/stack_zone_specification.dart:114:42)
+<asynchronous suspension>
+To silence this warning, pass "warnIfMissed: false" to "tap()".
+To make this warning fatal, set WidgetController.hitTestWarningShouldBeFatal to true.
+
+##[endgroup]
+##[group]✅ Passing tests
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/templates_typed_test.dart: Save as template on a login opens a new template with its fields' labels and kinds, never their values
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/templates_typed_test.dart: an item from a template: a date picker, a warning that never stops a save, and Expires kept with the expiration date field
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/templates_typed_test.dart: the item's view shows a one-time code field's current code, and Item templates has the templates, out of All items
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/templates_typed_test.dart: the checks a typed field's warning says, as the web vault's
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/theme_button_test.dart: a tap picks the other theme, or the computer's when that matches
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/theme_button_test.dart: light: a moon that switches to dark
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/theme_button_test.dart: dark on a light computer: a sun back to following it
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/theme_button_test.dart: dark on a dark computer: a sun that pins light
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/transfer_test.dart: Export asks for the master password first, then where, and the core writes the file there
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/signing_in_again_test.dart: Change master password, and the new one opens the vault from outside the window before the answer is heard: the vault, saying it changed
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/transfer_test.dart: a phone keeps nothing of an export its screens didn't wait for
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/transfer_test.dart: a browser's export: its steps, what came in and what didn't before anything is saved, then saved encrypted
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/transfer_test.dart: a password-protected export asks for its password, and says so when it's wrong
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/transfer_test.dart: where an organization keeps items out of Personal, the import goes to a shared folder the person may add to
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/transfer_test.dart: LastPass's CSV: its steps, its cards in secure notes, and what came in before anything is saved
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/transfer_test.dart: 1Password's export: its steps, and what came in and what was left out, before anything is saved
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/two_step_lines_test.dart: the check-up's line, in the nudge's place: Check it with a code that doesn't work, then one that does
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/two_step_lines_test.dart: the check-up's Not now asks again the next day
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/signing_in_again_test.dart: Change master password, signed in with it at once, another account picked before that is heard: the one picked still shows
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/two_step_lines_test.dart: a week after skipping: the line in the server's three forms, Set it up, and Not now
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/two_step_lines_test.dart: the skip's line only in its second week: the usual nudge before and after
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/signing_in_again_test.dart: Change master password, and another account picked while the server still has it: what it waits for, then that account, and no code screen
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/two_step_nudge_test.dart: on a computer, the nudge to set up two-step login is above the list; Set it up opens the web vault's two-step settings, and coming back syncs
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/two_step_nudge_test.dart: Not now tells the server and hides it, and the next sync leaves it hidden
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/signing_in_again_test.dart: Change master password, taken, and signed in with it, with the lock screen up: it says so, and what it names unlocks the vault
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/two_step_nudge_test.dart: someone whose only second step is email codes is asked for a stronger method, with the same Set it up and Not now
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/two_step_nudge_test.dart: an older server's show is the first nudge, and once the server can't be reached it goes
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/two_step_nudge_test.dart: a server without the nudge, or one naming a nudge the app doesn't know, shows nothing
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/signing_in_again_test.dart: Change master password, refused, with the lock screen up: it says so, and what it names unlocks the vault
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/two_step_nudge_test.dart: on a phone, the nudge is above the list on the Items tab only, and Not now hides it
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/two_step_nudge_test.dart: with two accounts, each shows its own server's answer, and All accounts shows none
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/signing_in_again_test.dart: Change master password, the server in trouble, with the lock screen up: it says so, and what it names unlocks the vault
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/two_step_server_test.dart: each method's answer reaches the server as it reads them, through the real core
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/two_step_test.dart: the strongest method offered comes first
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/two_step_test.dart: a security key comes first, and every other way is a tap away, a recovery code included
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/two_step_test.dart: a security key that wasn't touched says so, and the next try signs in; Cancel stops the wait
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/two_step_test.dart: the Flatpak says why it can't use a security key, in the core's words
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/two_step_test.dart: a device that can't use a security key says so, and offers the other ways
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/two_step_test.dart: Duo opens in the browser and finishes with the link it comes back with; given up, it can be tried again
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/two_step_test.dart: a YubiKey's code goes to the core as the key typed it, and what the core says shows
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/two_step_test.dart: a recovery code warns that it turns two-step login off, then says it did
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/two_step_test.dart: an email code is sent first, then asked for, at the address shown
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/two_step_test.dart: a key that asks for its PIN gets a field with its tries left; a wrong PIN asks again, and the right one signs in
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/two_step_test.dart: on a phone, the key is held to the phone again after its PIN
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/signing_in_again_test.dart: Change master password, no answer, with the lock screen up: it says so, and what it names unlocks the vault
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/two_step_test.dart: the last try is used only once the person checks "Use the last try"
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/two_step_test.dart: a wrong PIN down to the last try shows the warning; the core's own stop shows it once
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/two_step_test.dart: three wrong PINs in a row keep the field; a blocked key goes back to "Use security key"; another way drops the field
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/two_step_test.dart: a PIN that the key never asked for is never asked for
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/signing_in_again_test.dart: Change master password, taken, but the sign-in after it fails, with the lock screen up: the sign-in screen says both, and the lock screen after it that it changed
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/unlocked_reset_test.dart: from the lock screen with the PIN: the code by email, the new master password refused then taken, the second step, and why it waits
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/signing_in_again_test.dart: Change master password, and nobody can tell whether it did, with its form still open: it says so there
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/signing_in_again_test.dart: a new master password set on this device: the check for locking before the answer is heard doesn't lose it: two-step login asks for the code, then the vault
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/unlocked_reset_test.dart: the request in Settings, Getting back in, in this device's own words
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/signing_in_again_test.dart: a new master password set on this device, saved at once, with the lock screen up: it says so
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/unlocked_reset_test.dart: a wait of none: "Your master password was changed.", and the vault, signed in again with the new one
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/signing_in_again_test.dart: a new master password set on this device, saved, to wait, with the lock screen up: it says so
+##[endgroup]
+##[group]✅ D:/a/passbundle-apps/passbundle-apps/app/test/unlocked_reset_test.dart: Settings' Change master password: I don't remember it, with the PIN typed again
+
+Warning: A call to tap() with finder "Found 1 widget with text "Continue" (ignoring all but first): [
+  Text("Continue", dependencies: [DefaultSelectionStyle, DefaultTextStyle, MediaQuery]),
+]" derived an Offset (Offset(779.3, 584.0)) that would not hit test on the specified widget.
+Maybe the widget is actually off-screen, or another widget is obscuring it, or the widget cannot receive pointer events.
+The finder corresponds to this RenderBox: RenderParagraph#037db relayoutBoundary=up22
+The hit test result at that offset is: HitTestResult(RenderPointerListener#530f4@Offset(19.3, 32.0), RenderSemanticsAnnotations#76ecb@Offset(19.3, 32.0), RenderMouseRegion#32624@Offset(19.3, 32.0), RenderSemanticsAnnotations#4745f@Offset(19.3, 32.0), _RenderInkFeatures#1e195@Offset(19.3, 32.0), RenderCustomPaint#96e4e@Offset(19.3, 32.0), RenderPhysicalShape#4ba03@Offset(19.3, 32.0), RenderConstrainedBox#bde36@Offset(19.3, 32.0), _RenderInputPadding#2c1d4@Offset(19.3, 32.0), RenderSemanticsAnnotations#8e24b@Offset(19.3, 32.0), RenderFlex#28c0b@Offset(19.3, 284.0), RenderConstrainedBox#67613@Offset(19.3, 284.0), RenderPadding#6aace@Offset(39.3, 308.0), _RenderSingleChildViewport#a6987@Offset(39.3, 308.0), RenderIgnorePointer#ed773@Offset(39.3, 308.0), RenderSemanticsAnnotations#5e8f3@Offset(39.3, 308.0), RenderPointerListener#4f7fb@Offset(39.3, 308.0), RenderSemanticsGestureHandler#31677@Offset(39.3, 308.0), RenderPointerListener#f268f@Offset(39.3, 308.0), _RenderScrollSemantics#053ef@Offset(39.3, 308.0), RenderClipRect#39ade@Offset(39.3, 308.0), RenderPositionedBox#be666@Offset(459.3, 584.0), RenderPadding#1dfe6@Offset(459.3, 584.0), RenderCustomMultiChildLayoutBox#589e9@Offset(459.3, 584.0), _RenderInkFeatures#8c804@Offset(459.3, 584.0), RenderPhysicalModel#02c98@Offset(459.3, 584.0), RenderSemanticsAnnotations#de219@Offset(459.3, 584.0), RenderRepaintBoundary#ea892@Offset(459.3, 584.0), RenderIgnorePointer#ecc26@Offset(459.3, 584.0), RenderAnimatedOpacity#8569a@Offset(459.3, 584.0), RenderAnimatedOpacity#295a3@Offset(459.3, 584.0), _RenderColoredBox#a971c@Offset(459.3, 584.0), RenderAnimatedOpacity#7602c@Offset(459.3, 584.0), RenderIgnorePointer#eae03@Offset(459.3, 584.0), RenderAnimatedOpacity#72f2b@Offset(779.3, 584.0), RenderRepaintBoundary#0b6d0@Offset(779.3, 584.0), RenderSemanticsAnnotations#037fd@Offset(779.3, 584.0), RenderOffstage#81717@Offset(779.3, 584.0), RenderSemanticsAnnotations#fefe9@Offset(779.3, 584.0), _RenderTheater#f48ea@Offset(779.3, 584.0), RenderAbsorbPointer#f0e83@Offset(779.3, 584.0), RenderPointerListener#64e2f@Offset(779.3, 584.0), RenderSemanticsAnnotations#881d5@Offset(779.3, 584.0), RenderStack#9985f@Offset(779.3, 584.0), RenderAnnotatedRegion<SystemUiOverlayStyle>#ba1ad@Offset(779.3, 584.0), RenderSemanticsAnnotations#c0b3b@Offset(779.3, 584.0), RenderSemanticsAnnotations#668e7@Offset(779.3, 584.0), RenderSemanticsAnnotations#f7cf7@Offset(779.3, 584.0), RenderTapRegionSurface#e2a69@Offset(779.3, 584.0), RenderSemanticsAnnotations#3734b@Offset(779.3, 584.0), RenderSemanticsAnnotations#978c6@Offset(779.3, 584.0), RenderPointerListener#d3984@Offset(779.3, 584.0), HitTestEntry<HitTestTarget>#c932e(_ReusableRenderView#fe398), HitTestEntry<HitTestTarget>#44335(<AutomatedTestWidgetsFlutterBinding>))
+#0      WidgetController._getElementPoint (package:flutter_test/src/controller.dart:2165:25)
+#1      WidgetController.getCenter (package:flutter_test/src/controller.dart:1947:12)
+#2      WidgetController.tap (package:flutter_test/src/controller.dart:1080:7)
+#3      _tap (file:///D:/a/passbundle-apps/passbundle-apps/app/test/unlocked_reset_test.dart:264:11)
+<asynchronous suspension>
+#4      _codeAndPassword (file:///D:/a/passbundle-apps/passbundle-apps/app/test/unlocked_reset_test.dart:307:3)
+<asynchronous suspension>
+#5      main.<anonymous closure> (file:///D:/a/passbundle-apps/passbundle-apps/app/test/unlocked_reset_test.dart:552:7)
+<asynchronous suspension>
+#6      testWidgets.<anonymous closure>.<anonymous closure> (package:flutter_test/src/widget_tester.dart:192:15)
+<asynchronous suspension>
+#7      TestWidgetsFlutterBinding._runTestBody (package:flutter_test/src/binding.dart:1953:5)
+<asynchronous suspension>
+#8      StackZoneSpecification._registerCallback.<anonymous closure> (package:stack_trace/src/stack_zone_specification.dart:114:42)
+<asynchronous suspension>
+To silence this warning, pass "warnIfMissed: false" to "tap()".
+To make this warning fatal, set WidgetController.hitTestWarningShouldBeFatal to true.
+
+##[endgroup]
+##[group]✅ Passing tests
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/unlocked_reset_test.dart: leaving the reset drops it, and the vault it unlocked stays open
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/signing_in_again_test.dart: a new master password set on this device, refused, with the lock screen up: it says so
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/unlocked_reset_test.dart: with Touch ID, its prompt made for it says "Set a new master password", locked and open, and a cancelled one leaves the unlock
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/unlocked_reset_test.dart: each unlock's sentence, word for word
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/unlock_offer_test.dart: after the master password, a phone with a fingerprint offers it once, and Turn on asks for the fingerprint first
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/unlock_offer_test.dart: cancelling the fingerprint leaves it off, and the sheet says so
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/signing_in_again_test.dart: a new master password set on this device, no answer, with the lock screen up: it says so
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/unlock_offer_test.dart: "Not now" isn't asked again for 30 days
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/unlock_offer_test.dart: not when it's on already
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/unlock_offer_test.dart: not on a phone with no biometrics set up
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/unlock_offer_test.dart: not under an organization's "Remove Unlock with PIN" policy, and Settings still has the switch
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/signing_in_again_test.dart: a new master password set on this device, and nobody can tell whether it was, with its form still open: it says so there
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/unlock_offer_test.dart: turned off in Settings, it isn't offered again for 30 days either
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/updates_test.dart: tests never reach the real updater, on any computer
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/updates_test.dart: Settings shows the version, checks, and offers what it found
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/updates_test.dart: Settings says when it is the newest, and what went wrong
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/updates_test.dart: an update that fails to install says why
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/updates_test.dart: on the Mac, updating says it restarts, and then restarts
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/updates_test.dart: where PassBundle can't replace itself, the checked update shows in Finder
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/updates_test.dart: installed by a store, it leaves updates to the store
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/updates_test.dart: the daily check can be turned off
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/updates_test.dart: the check on start only shows a notice, once, which opens the update
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/updates_test.dart: where PassBundle can't replace itself, an update is only news
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/updates_test.dart: an update that didn't start says so once, and isn't tried again at once
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/updates_test.dart: the core answers for updates on this computer
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/updates_test.dart: a manual check never shows the notice
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/vault_icons_test.dart: a vault asks each site itself for its icon, with nothing about anyone, keeps it a month, and asks again after
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/signing_in_again_test.dart: a new master password set on this device, and nobody can tell whether it was, with its second step still open: it says so there
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/vault_icons_test.dart: a vault's own setting wins over the device's, which is off at first
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/vault_icons_test.dart: an SVG is made into a small PNG on the spot, with no script run and nothing loaded
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/vault_icons_test.dart: a picked icon is saved in the login, goes with it in an export, and one over its limit is refused
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/vault_icons_test.dart: a picked icon shows on the login's tile, a symbol or a picture, over its website's icon
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/vault_icons_test.dart: the editor's Icon: Change, a symbol and a color, Use this icon, Cancel, and back to the letter
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/while_busy_test.dart: Sign out covers the vault with Signing out... from the tap, while the core is busy, until it's done
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/while_busy_test.dart: a vault unlocked while the core is busy says Syncing..., with Lock and the account menu, and opens once its flags are read, asked again if that fails
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/while_busy_test.dart: Lock on the Syncing... of a vault unlocked while the core is busy locks it
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/while_busy_test.dart: the lock screen opened while the core is busy asks for the master password without saying the check is due, then offers biometrics by itself
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/window_chrome_test.dart: Windows: no title bar; minimize, maximize, and close at the top right, beside the item's actions, and the rest of the band moves the window
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/window_chrome_test.dart: the window's buttons are reached with Tab and pressed with Enter or Space, as a screen reader presses them
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/while_busy_test.dart: what was typed on the lock screen while the core was busy stays once it isn't, where it would switch to the PIN
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/window_chrome_test.dart: Mac: the traffic lights in the menu's top, lined up with the search, and in full screen, where macOS hides them, no room for them
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/window_chrome_test.dart: signing in and unlocking, and the narrow layout: a strip along the top, with the lights or the buttons in it
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/while_busy_test.dart: the lock screen opened while the core is busy switches to the PIN by itself once it knows it may
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/window_chrome_test.dart: Linux: the buttons the desktop asks for, on its side, and with them on the left, the menu leaves them its top
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/window_chrome_test.dart: a dialog over the band takes its clicks: the window moves from it no more
+✅ D:/a/passbundle-apps/passbundle-apps/app/test/window_chrome_test.dart: a phone, and a desktop that keeps its own title bar, are as they were
+##[endgroup]
+
+🎉 654 tests passed.

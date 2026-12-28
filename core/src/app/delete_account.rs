@@ -154,7 +154,7 @@ impl App {
 /// Whether the last sync says the account has no master password: the
 /// server sends `userDecryption.masterPasswordUnlock` as null for one. A
 /// server that doesn't send `userDecryption` at all says nothing either way.
-fn no_master_password(sync: &Value) -> bool {
+pub(super) fn no_master_password(sync: &Value) -> bool {
     sync.get("userDecryption")
         .and_then(|d| d.get("masterPasswordUnlock"))
         .is_some_and(Value::is_null)

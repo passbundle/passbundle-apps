@@ -647,6 +647,8 @@ fn once_a_shared_folder_is_out_of_sight_nobody_can_tell_what_a_lost_answer_saved
 fn signed_out_partway_says_so_and_that_it_cant_tell() {
     let mut s = setup();
     s.read_numbered(3);
+    // Still signed in as it's sent: the session has its token by now.
+    s.app.sync().unwrap();
     s.proxy.lose("/api/ciphers/import", Lose::Answer);
     *s.server.signed_out.lock().unwrap() = true;
     let unsure = s.app.save_import(&Destination::Personal).unwrap_err();

@@ -179,7 +179,12 @@ void main() {
 
       await tester.enterText(find.byType(TextField), 'not the password');
       await tester.tap(find.text('Unlock'));
-      await pumpUntil(tester, find.text('That master password isn\'t right.'));
+      await pumpUntil(
+        tester,
+        find.text(
+          "That master password isn't right. If you changed it on another device, sign in with the new one.",
+        ),
+      );
 
       await tester.enterText(find.byType(TextField), samplePassword);
       await tester.tap(find.text('Unlock'));

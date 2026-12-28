@@ -20,7 +20,7 @@ use zeroize::Zeroizing;
 use super::App;
 use crate::activity::{self, Action, Event, Queue};
 use crate::error::{Error, Result};
-use crate::server::Server;
+use crate::server::{Refreshed, Server};
 
 /// How often what waits is sent with the check for sign-in requests, as
 /// upstream's apps send theirs: every minute.
@@ -37,6 +37,29 @@ pub struct ActivityCall {
     server: Server,
     access_token: Zeroizing<String>,
     events: Vec<Event>,
+}
+
+/// What sending the events takes, made ready in the core without asking
+/// the server (`App::activity_prep`).
+pub struct ActivityPrep {
+    token: crate::app::TokenPrep,
+    events: Vec<Event>,
+}
+
+impl ActivityPrep {
+    /// The call, the session refreshed first where it needs it, apart from
+    /// the app's other calls; what a refresh gave comes with it.
+    pub fn call(&self) -> Result<(ActivityCall, Option<Refreshed>)> {
+        let (access_token, refreshed) = self.token.access(None)?;
+        Ok((
+            ActivityCall {
+                server: self.token.server().clone(),
+                access_token,
+                events: self.events.clone(),
+            },
+            refreshed,
+        ))
+    }
 }
 
 impl ActivityCall {
@@ -146,31 +169,13 @@ impl App {
     /// while locked: there's no session then, as upstream's apps send only
     /// while unlocked.
     pub fn activity_call(&mut self, due_only: bool) -> Result<Option<ActivityCall>> {
-        if self.beside {
+        let Some(events) = self.activity_events(due_only) else {
             return Ok(None);
-        }
-        let now = Instant::now();
-        if self
-            .activity_sending
-            .is_some_and(|at| now.duration_since(at) < SENDING_LASTS)
-        {
-            return Ok(None);
-        }
-        if due_only
-            && self
-                .activity_tried
-                .is_some_and(|at| now.duration_since(at) < SEND_EVERY)
-        {
-            return Ok(None);
-        }
-        let mut queue = Queue::read(&self.store);
-        activity::take_in_beside(&self.store, &mut queue);
-        if queue.events.is_empty() {
-            return Ok(None);
-        }
+        };
         let (Some(server), Some(session)) = (&self.server, self.session.as_mut()) else {
             return Err(Error::SignedOut);
         };
+        let now = Instant::now();
         self.activity_tried = Some(now);
         let wall = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
@@ -183,8 +188,53 @@ impl App {
         Ok(Some(ActivityCall {
             server: server.clone(),
             access_token: session.access_token.clone(),
-            events: queue.events,
+            events,
         }))
+    }
+
+    /// What waits to be sent, if it's time to send it (`activity_call`).
+    fn activity_events(&self, due_only: bool) -> Option<Vec<Event>> {
+        if self.beside {
+            return None;
+        }
+        let now = Instant::now();
+        if self
+            .activity_sending
+            .is_some_and(|at| now.duration_since(at) < SENDING_LASTS)
+        {
+            return None;
+        }
+        if due_only
+            && self
+                .activity_tried
+                .is_some_and(|at| now.duration_since(at) < SEND_EVERY)
+        {
+            return None;
+        }
+        let mut queue = Queue::read(&self.store);
+        activity::take_in_beside(&self.store, &mut queue);
+        (!queue.events.is_empty()).then_some(queue.events)
+    }
+
+    /// `activity_call`, without asking the server here: the session is
+    /// refreshed, if it needs it, apart from the app's other calls
+    /// (`ActivityPrep::call`), and handed back (`activity_refreshed`). The
+    /// sending counts from now, until `activity_sent`.
+    pub fn activity_prep(&mut self, due_only: bool) -> Result<Option<ActivityPrep>> {
+        let Some(events) = self.activity_events(due_only) else {
+            return Ok(None);
+        };
+        let token = self.token_prep(false)?;
+        let now = Instant::now();
+        self.activity_tried = Some(now);
+        self.activity_sending = Some(now);
+        Ok(Some(ActivityPrep { token, events }))
+    }
+
+    /// What `ActivityPrep::call` refreshed, handed back to the account
+    /// (`token_refreshed`).
+    pub fn activity_refreshed(&mut self, prep: &ActivityPrep, refreshed: &Refreshed) {
+        self.token_refreshed(&prep.token, refreshed);
     }
 
     /// Takes off what the server took (`ActivityCall::send`); the rest

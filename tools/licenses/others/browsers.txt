@@ -1,0 +1,5 @@
+Google's list of browsers
+
+Which browsers may say what site they show (the Android app's browsers.json), as
+Google publishes it for passkeys on Android:
+https://www.gstatic.com/gpm-passkeys-privileged-apps/apps.json

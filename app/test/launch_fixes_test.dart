@@ -585,6 +585,7 @@ void main() {
         again: 'correct horse battery',
       );
       expect(find.text('The two master passwords don\'t match.'), findsNothing);
+      await chooseStrict(tester);
       await pumpUntil(
         tester,
         under(

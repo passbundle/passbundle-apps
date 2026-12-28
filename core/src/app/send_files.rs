@@ -23,7 +23,7 @@ use zeroize::Zeroizing;
 
 use super::files::{ask, read_file, FileUse, Phase, Progress, Reach};
 use super::sends::{SavedSend, DISABLED, NOT_AS_SENT};
-use super::{forget_refresh_token, keep_refresh_token, App};
+use super::{keep_refresh_token, App};
 use crate::crypto::SymmetricKey;
 use crate::error::{Error, Result};
 use crate::send::{self, Seed, Send, SendDraft, SendKind};
@@ -176,12 +176,11 @@ impl App {
         };
         let started = server.start_file_send(session, making.body.clone(), size);
         let (answer, upload) = match started {
-            Err(Error::SignedOut) => {
-                self.session = None;
-                forget_refresh_token(&*self.secrets, &self.store, settings);
-                return Err(Error::SignedOut);
+            Ok(started) => started,
+            Err(e) => {
+                self.settle_session();
+                return Err(e);
             }
-            other => other?,
         };
         // Asking may have refreshed the session, as for a sync.
         keep_refresh_token(&*self.secrets, &self.store, settings, session);

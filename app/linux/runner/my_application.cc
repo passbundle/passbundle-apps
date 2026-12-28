@@ -482,10 +482,92 @@ static gboolean flag(FlMethodCall* call, const gchar* key) {
          fl_value_get_bool(wanted);
 }
 
+static void draw_sheet(GtkPrintOperation*, GtkPrintContext* context,
+                       gint, gpointer data) {
+  auto* page = static_cast<cairo_surface_t*>(data);
+  const double w = cairo_image_surface_get_width(page);
+  const double h = cairo_image_surface_get_height(page);
+  const double width = gtk_print_context_get_width(context);
+  const double height = gtk_print_context_get_height(context);
+  const double scale = MIN(width / w, height / h);
+  cairo_t* cr = gtk_print_context_get_cairo_context(context);
+  cairo_translate(cr, (width - w * scale) / 2, (height - h * scale) / 2);
+  cairo_scale(cr, scale, scale);
+  cairo_set_source_surface(cr, page, 0, 0);
+  cairo_paint(cr);
+}
+
+static FlValue* print_sheet(GtkWindow* owner, FlMethodCall* call) {
+  FlValue* pixels = argument(call, "pixels");
+  FlValue* width = argument(call, "width");
+  FlValue* height = argument(call, "height");
+  if (!pixels || fl_value_get_type(pixels) != FL_VALUE_TYPE_UINT8_LIST ||
+      !width || fl_value_get_type(width) != FL_VALUE_TYPE_INT ||
+      !height || fl_value_get_type(height) != FL_VALUE_TYPE_INT) {
+    return fl_value_new_bool(FALSE);
+  }
+  const auto w = fl_value_get_int(width), h = fl_value_get_int(height);
+  if (w <= 0 || h <= 0 || w > 4096 || h > 4096 ||
+      fl_value_get_length(pixels) != static_cast<size_t>(4 * w * h)) {
+    return fl_value_new_bool(FALSE);
+  }
+  // The synchronous operation owns the source surface until the dialog
+  // closes. Copy to cairo's storage so a backend can retain it for spooling.
+  auto* page = cairo_image_surface_create(CAIRO_FORMAT_RGB24, w, h);
+  if (cairo_surface_status(page) != CAIRO_STATUS_SUCCESS) {
+    cairo_surface_destroy(page);
+    return fl_value_new_bool(FALSE);
+  }
+  cairo_surface_flush(page);
+  // Row by row: cairo's rows may be longer than the image's.
+  const int stride = cairo_image_surface_get_stride(page);
+  unsigned char* data = cairo_image_surface_get_data(page);
+  const uint8_t* rows = fl_value_get_uint8_list(pixels);
+  for (int64_t y = 0; y < h; y++) {
+    memcpy(data + y * stride, rows + y * 4 * w, 4 * w);
+  }
+  cairo_surface_mark_dirty(page);
+  auto* op = gtk_print_operation_new();
+  gtk_print_operation_set_job_name(op, "PassBundle recovery code");
+  gtk_print_operation_set_n_pages(op, 1);
+  g_signal_connect(op, "draw-page", G_CALLBACK(draw_sheet), page);
+  const auto result = gtk_print_operation_run(
+      op, GTK_PRINT_OPERATION_ACTION_PRINT_DIALOG, owner, nullptr);
+  g_object_unref(op);
+  // The page holds the recovery code: wiped before it's freed.
+  cairo_surface_flush(page);
+  memset(data, 0, static_cast<size_t>(stride) * h);
+  cairo_surface_destroy(page);
+  if (result == GTK_PRINT_OPERATION_RESULT_CANCEL) return nullptr;
+  return fl_value_new_bool(result == GTK_PRINT_OPERATION_RESULT_APPLY);
+}
+
 static void platform_call_cb(FlMethodChannel* channel, FlMethodCall* call,
                              gpointer user_data) {
   MyApplication* self = MY_APPLICATION(user_data);
-  if (g_strcmp0(fl_method_call_get_name(call), "pickFile") == 0) {
+  const auto* method = fl_method_call_get_name(call);
+  if (g_strcmp0(method, "printSheet") == 0) {
+    g_autoptr(FlValue) answer = print_sheet(self->window, call);
+    fl_method_call_respond_success(call, answer, nullptr);
+    return;
+  }
+  if (g_strcmp0(method, "sheetDate") == 0) {
+    g_autoptr(GDateTime) today = g_date_time_new_now_local();
+    g_autofree gchar* date = g_date_time_format(today, "%x");
+    g_autoptr(FlValue) answer = date ? fl_value_new_string(date) : nullptr;
+    fl_method_call_respond_success(call, answer, nullptr);
+    return;
+  }
+  if (g_strcmp0(method, "openAuthenticator") == 0) {
+    FlValue* url = argument(call, "url");
+    const bool opened = url && fl_value_get_type(url) == FL_VALUE_TYPE_STRING &&
+        g_str_has_prefix(fl_value_get_string(url), "otpauth://totp/") &&
+        g_app_info_launch_default_for_uri(fl_value_get_string(url), nullptr, nullptr);
+    g_autoptr(FlValue) answer = fl_value_new_bool(opened);
+    fl_method_call_respond_success(call, answer, nullptr);
+    return;
+  }
+  if (g_strcmp0(method, "pickFile") == 0) {
     const gboolean sending = flag(call, "send");
     const gboolean importing = flag(call, "import");
     const gboolean restoring = flag(call, "restore");

@@ -4,8 +4,9 @@
 // PhoneStandIn and AndroidStandIn). The step offers autofill until it's on or
 // the person says "Later"; "Turn on" opens Android's own prompt, and a row
 // says On once Android says so, when the app is back in front; Android 14 and
-// later have a row for passkeys too; Settings has the same card. On an
-// iPhone, the same step and card turn on AutoFill in Settings.
+// later have a row for passkeys too; Settings has the same card. Chrome has a
+// row while its own switch isn't on, once PassBundle is Android's autofill
+// service. On an iPhone, the same step and card turn on AutoFill in Settings.
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -16,8 +17,10 @@ import 'support.dart';
 
 const step = 'Turn on autofill';
 const autofillRow = ValueKey('setup-autofill');
+const chromeRow = ValueKey('setup-chrome');
 const passkeysRow = ValueKey('setup-passkeys');
 const turnOnAutofill = ValueKey('turn-on-autofill');
+const turnOnChrome = ValueKey('turn-on-chrome');
 const turnOnPasskeys = ValueKey('turn-on-passkeys');
 
 Future<void> phoneSize(WidgetTester tester) async {
@@ -128,6 +131,49 @@ void main() {
         ),
         [(SetupRow.passkeys, false)],
       );
+    });
+
+    test('Chrome has a row only once PassBundle is Android\'s service', () {
+      const chrome = ChromeAutofill(
+        ChromeSwitch.off,
+        package: 'com.android.chrome',
+      );
+      expect(
+        setupRows(const AutofillStatus(apiLevel: 33, chrome: chrome)),
+        [(SetupRow.autofill, false)],
+      );
+      expect(
+        setupRows(
+          const AutofillStatus(
+            apiLevel: 34,
+            autofillOn: true,
+            passkeysAvailable: true,
+            chrome: chrome,
+          ),
+        ),
+        [
+          (SetupRow.autofill, true),
+          (SetupRow.chrome, false),
+          (SetupRow.passkeys, false),
+        ],
+      );
+      // No Chrome here, or its switch is on.
+      expect(
+        setupRows(const AutofillStatus(apiLevel: 33, autofillOn: true)),
+        [(SetupRow.autofill, true)],
+      );
+    });
+
+    test('an answer about Chrome the app doesn\'t know counts as none', () {
+      expect(ChromeAutofill.from(null), isNull);
+      final chrome = ChromeAutofill.from(const {
+        'package': 'com.chrome.beta',
+        'name': 'Chrome Beta',
+        'state': 'something new',
+      })!;
+      expect(chrome.state, ChromeSwitch.unknown);
+      expect(chrome.package, 'com.chrome.beta');
+      expect(chrome.name, 'Chrome Beta');
     });
 
     test('the step is offered only while autofill is off, until "Later"', () {
@@ -278,7 +324,9 @@ void main() {
     '"No" in Android\'s prompt leaves it off, and the step stays',
     (tester) async {
       await phoneSize(tester);
-      final android = AndroidStandIn(apiLevel: 30)..yes = false;
+      final android = AndroidStandIn(apiLevel: 30)
+        ..yes = false
+        ..chrome = 'off';
       PhoneStandIn(tester, status: 'unavailable', android: android);
       openSample();
       await tester.pumpWidget(const PassBundleApp());
@@ -290,6 +338,9 @@ void main() {
       expect(find.text(step), findsOneWidget);
       expect(find.byKey(turnOnAutofill), findsOneWidget);
       expect(find.text('Later'), findsOneWidget);
+      // Chrome's own switch comes after that, so it isn't asked.
+      expect(find.byKey(chromeRow), findsNothing);
+      expect(android.chromeAsked, 0);
     },
   );
 
@@ -308,6 +359,180 @@ void main() {
     },
   );
 
+  testWidgets(
+    'Chrome\'s own switch is off: once autofill is on, the step stays with a row that opens Chrome\'s page, and closes when the switch is on',
+    (tester) async {
+      await phoneSize(tester);
+      final android = AndroidStandIn(apiLevel: 33)..chrome = 'off';
+      PhoneStandIn(tester, status: 'unavailable', android: android);
+      openSample();
+      await tester.pumpWidget(const PassBundleApp());
+      await unlockWithPassword(tester);
+      expect(find.text(step), findsOneWidget);
+      // Not before PassBundle is Android's service: Chrome isn't even asked.
+      expect(find.byKey(chromeRow), findsNothing);
+      expect(android.chromeAsked, 0);
+
+      await tester.tap(find.byKey(turnOnAutofill));
+      await tester.pump();
+      await comeBack(tester);
+      await tester.pumpAndSettle();
+      expect(find.text(step), findsOneWidget);
+      expect(isOn(autofillRow), findsOneWidget);
+      expect(find.text('Use PassBundle in Chrome'), findsOneWidget);
+      expect(
+        find.text(
+          'Chrome has its own switch, and it\'s off. Choose "Autofill using another service", then restart Chrome.',
+        ),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.byKey(turnOnChrome));
+      await tester.pump();
+      expect(android.opened, ['autofill', 'chrome com.android.chrome']);
+      await comeBack(tester);
+      await pumpUntil(tester, find.text('Autofill is on.'));
+      await tester.pumpAndSettle();
+      expect(find.text(step), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'Done with Chrome\'s switch still off says so, asks no more, and Settings keeps the row',
+    (tester) async {
+      await phoneSize(tester);
+      final android = AndroidStandIn(apiLevel: 33)..chrome = 'off';
+      PhoneStandIn(tester, status: 'unavailable', android: android);
+      openSample();
+      await tester.pumpWidget(const PassBundleApp());
+      await unlockWithPassword(tester);
+      await tester.tap(find.byKey(turnOnAutofill));
+      await tester.pump();
+      await comeBack(tester);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Done'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Autofill is on, but not in Chrome yet.'),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.byTooltip('Settings'));
+      await pumpUntil(tester, find.byKey(chromeRow));
+      expect(isOn(autofillRow), findsOneWidget);
+      expect(find.byKey(turnOnChrome), findsOneWidget);
+
+      await tester.tap(find.byTooltip('Items'));
+      await tester.pumpAndSettle();
+      await lock(tester);
+      await unlockWithPassword(tester);
+      expect(find.text(step), findsNothing);
+    },
+  );
+
+  testWidgets('Chrome doesn\'t say: the row says what to do, not that it\'s off', (
+    tester,
+  ) async {
+    await phoneSize(tester);
+    final android = AndroidStandIn(apiLevel: 33, autofillOn: true)
+      ..chrome = 'unknown';
+    PhoneStandIn(tester, status: 'unavailable', android: android);
+    openSample();
+    await tester.pumpWidget(const PassBundleApp());
+    await unlockWithPassword(tester);
+    // Autofill is on: nothing new is asked as the vault opens.
+    expect(find.text(step), findsNothing);
+    expect(android.chromeAsked, 0);
+    await tester.tap(find.byTooltip('Settings'));
+    await pumpUntil(tester, find.byKey(chromeRow));
+    expect(
+      find.text(
+        'Chrome has its own switch. If "Autofill using another service" isn\'t chosen there, choose it, then restart Chrome.',
+      ),
+      findsOneWidget,
+    );
+    expect(find.textContaining('it\'s off'), findsNothing);
+    expect(
+      find.descendant(of: find.byKey(turnOnChrome), matching: find.text('Open')),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('an old Chrome without the switch: update it, and no button', (
+    tester,
+  ) async {
+    await phoneSize(tester);
+    PhoneStandIn(
+      tester,
+      status: 'unavailable',
+      android: AndroidStandIn(apiLevel: 33, autofillOn: true)..chrome = 'old',
+    );
+    openSample();
+    await tester.pumpWidget(const PassBundleApp());
+    await unlockWithPassword(tester);
+    await tester.tap(find.byTooltip('Settings'));
+    await pumpUntil(tester, find.byKey(chromeRow));
+    expect(
+      find.textContaining('Update Chrome, then come back here.'),
+      findsOneWidget,
+    );
+    expect(find.byKey(turnOnChrome), findsNothing);
+  });
+
+  testWidgets(
+    'the row names the Chrome its button opens, where it\'s another than the usual one',
+    (tester) async {
+      await phoneSize(tester);
+      final android = AndroidStandIn(apiLevel: 33, autofillOn: true)
+        ..chrome = 'off'
+        ..chromeApp = ('com.chrome.beta', 'Chrome Beta');
+      PhoneStandIn(tester, status: 'unavailable', android: android);
+      openSample();
+      await tester.pumpWidget(const PassBundleApp());
+      await unlockWithPassword(tester);
+      await tester.tap(find.byTooltip('Settings'));
+      await pumpUntil(tester, find.byKey(turnOnChrome));
+      expect(find.text('Use PassBundle in Chrome Beta'), findsOneWidget);
+      expect(
+        find.textContaining('Chrome Beta has its own switch, and it\'s off.'),
+        findsOneWidget,
+      );
+      await tester.ensureVisible(find.byKey(turnOnChrome));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(turnOnChrome));
+      await tester.pump();
+      expect(android.opened, ['chrome com.chrome.beta']);
+      await comeBack(tester);
+      await tester.pumpAndSettle();
+      expect(find.byKey(chromeRow), findsNothing);
+    },
+  );
+
+  testWidgets('where Chrome\'s page doesn\'t open, the way there is named', (
+    tester,
+  ) async {
+    await phoneSize(tester);
+    PhoneStandIn(
+      tester,
+      status: 'unavailable',
+      android: AndroidStandIn(apiLevel: 33, autofillOn: true, opens: false)
+        ..chrome = 'off',
+    );
+    openSample();
+    await tester.pumpWidget(const PassBundleApp());
+    await unlockWithPassword(tester);
+    await tester.tap(find.byTooltip('Settings'));
+    await pumpUntil(tester, find.byKey(turnOnChrome));
+    await tester.ensureVisible(find.byKey(turnOnChrome));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(turnOnChrome));
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('In Chrome, open Settings, then Autofill'),
+      findsOneWidget,
+    );
+  });
+
   testWidgets('not when autofill is on already; Settings says On', (
     tester,
   ) async {
@@ -325,6 +550,8 @@ void main() {
     await pumpUntil(tester, find.byKey(autofillRow));
     expect(isOn(autofillRow), findsOneWidget);
     expect(find.byKey(turnOnAutofill), findsNothing);
+    // No Chrome here, or its switch is on.
+    expect(find.byKey(chromeRow), findsNothing);
   });
 
   testWidgets('not where Android has no autofill, and Settings has no card', (

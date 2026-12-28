@@ -17,7 +17,7 @@
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 
-use super::{forget_refresh_token, keep_refresh_token, App};
+use super::{keep_refresh_token, App};
 use crate::crypto::FileToEncrypt;
 use crate::error::{Error, Result};
 use crate::server::Upload;
@@ -376,12 +376,11 @@ impl App {
             size,
         );
         let (id, upload) = match started {
-            Err(Error::SignedOut) => {
-                self.session = None;
-                forget_refresh_token(&*self.secrets, &self.store, settings);
-                return Err(Error::SignedOut);
+            Ok(started) => started,
+            Err(e) => {
+                self.settle_session();
+                return Err(e);
             }
-            other => other?,
         };
         // Asking may have refreshed the session, as for a sync.
         keep_refresh_token(&*self.secrets, &self.store, settings, session);
@@ -507,13 +506,9 @@ impl App {
         else {
             return Err(Error::SignedOut);
         };
-        match server.delete_attachment(session, id, attachment_id) {
-            Err(Error::SignedOut) => {
-                self.session = None;
-                forget_refresh_token(&*self.secrets, &self.store, settings);
-                return Err(Error::SignedOut);
-            }
-            other => other?,
+        if let Err(e) = server.delete_attachment(session, id, attachment_id) {
+            self.settle_session();
+            return Err(e);
         }
         keep_refresh_token(&*self.secrets, &self.store, settings, session);
         // Hidden from here on; the sync that no longer lists it forgets it.

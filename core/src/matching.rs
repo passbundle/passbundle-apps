@@ -1122,6 +1122,14 @@ mod tests {
             );
         }
 
+        // Nor someone the organization's MSP brought in, whatever their role.
+        let from_msp = sample(|sync| {
+            keeping_out(2, true)(sync);
+            sync["profile"]["organizations"][0]["keykeeperFromMsp"] = true.into();
+        });
+        assert_eq!(from_msp.keeps_items_out, None);
+        assert_eq!(offered(&from_msp, &backup).len(), 2);
+
         // A member whose organization key hasn't reached them yet
         // (passbundle-server's organizationsNew) is bound too.
         let joining = sample(|sync| {

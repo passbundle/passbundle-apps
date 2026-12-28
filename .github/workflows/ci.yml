@@ -42,11 +42,12 @@ jobs:
         os: [ubuntu-24.04, macos-15, windows-2025]
     runs-on: ${{ matrix.os }}
     # The limit is for a hung job, not a slow one. As of December 2026 a run
-    # takes 14 to 20 minutes on macOS and Linux and up to 29 on Windows, and
-    # macOS ran out of 20 minutes four times on December 3, each in its last
-    # steps (three in the network recorder, one saving the cache after every
-    # test had passed). About half again over the longest runs.
-    timeout-minutes: ${{ startsWith(matrix.os, 'windows') && 45 || 30 }}
+    # takes 15 to 22 minutes on macOS and Linux and up to 37 on Windows, and
+    # the tests of a slow connection through the bridge add a few. macOS ran
+    # out of 20 minutes four times on December 3, each in its last steps
+    # (three in the network recorder, one saving the cache after every test
+    # had passed). About half again over the longest runs.
+    timeout-minutes: ${{ startsWith(matrix.os, 'windows') && 60 || 45 }}
     defaults:
       run:
         shell: bash
@@ -58,7 +59,7 @@ jobs:
       - name: The OS secret store's and TLS headers (Linux)
         if: runner.os == 'Linux'
         timeout-minutes: 10
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libdbus-1-dev libssl-dev pkg-config
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libdbus-1-dev libssl-dev pkg-config xvfb
       - name: Install the pinned Rust toolchains
         run: |
           rustup toolchain install
@@ -74,6 +75,11 @@ jobs:
         run: cargo build --locked --features test-authenticator
       - name: No Bitwarden crates
         run: ../tools/check-no-bitwarden-crates.sh
+      - name: The licenses the apps show are those of every crate in them, on every system
+        if: runner.os == 'Linux'
+        run: |
+          for crate in ../*/Cargo.toml; do cargo fetch --locked --manifest-path "$crate"; done
+          python3 ../tools/licenses.py --check
       - name: Formatting
         # The hybrid wrap the agent shares is included, not a module, so
         # cargo fmt doesn't reach it.
@@ -106,6 +112,25 @@ jobs:
         run: |
           export PB_TEST_AGENT="$GITHUB_WORKSPACE/agent/target/debug/passbundle-agent$( [ "$RUNNER_OS" = Windows ] && echo .exe)"
           cargo test --locked --features ffi,test-hooks --test agent_bridge
+      - name: The app stays usable on a slow connection, through its bridge
+        # One of them uses the real clipboard, where there's a desktop, as in
+        # the core's tests above.
+        env:
+          PB_TEST_CLIPBOARD: ${{ runner.os != 'Linux' && '1' || '' }}
+        run: |
+          [ -n "$PB_TEST_CLIPBOARD" ] || unset PB_TEST_CLIPBOARD
+          cargo test --locked --features ffi,test-hooks --test slow_server_bridge
+      - name: The real clipboard on Linux, on a virtual display
+        if: runner.os == 'Linux'
+        env:
+          PB_TEST_CLIPBOARD: 1
+        # By name, and counted: a name that's gone would run nothing and pass.
+        run: |
+          xvfb-run -a cargo test --locked --features ffi,test-hooks --lib --test typed --test slow_server_bridge -- --exact \
+            clipboard::tests::clears_a_secret_later_but_never_what_was_copied_since \
+            copying_it_puts_it_on_the_clipboard_and_wipes_it \
+            a_copied_secret_leaves_the_clipboard_on_time_while_the_app_is_busy | tee clipboard.txt
+          [ "$(grep -c '^test result: ok. 1 passed' clipboard.txt)" = 3 ]
       - name: The browsers crate (../browsers), on made-up profiles only, each platform's layout on each computer, and Windows' own data protection on Windows
         working-directory: browsers
         run: |
@@ -342,6 +367,8 @@ jobs:
         run: python3 tools/check-sheet.py
       - name: The strace check's own tests
         run: python3 tools/check-strace-test.py
+      - name: The own tests of the check that every test reported a result
+        run: python3 tools/check-tests-ran-test.py
 
   vectors:
     # The test vectors in core/tests/vectors and
@@ -421,7 +448,7 @@ jobs:
       matrix:
         api: [29, 34]
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 90
     defaults:
       run:
         shell: bash
@@ -543,7 +570,7 @@ jobs:
       # cancelled job prints none of them. December 2026: the app's tests once
       # waited 37 minutes for the app to start, with nothing to read after.
       - name: The core's tests, on the emulator
-        timeout-minutes: 30
+        timeout-minutes: 45
         run: ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" tools/android-core.sh test x86_64
       # Raised from 20 to 30 minutes for the two runs that make and use a
       # vault that stays on the phone (December 2026).
@@ -560,6 +587,8 @@ jobs:
         run: |
           (cd app && flutter build apk --release --split-per-abi --target-platform android-arm64,android-x64)
           for apk in app/build/app/outputs/flutter-apk/app-*-release.apk; do tools/android-release-check.sh "$apk"; done
+          # And the licenses the app shows name each library in it.
+          python3 tools/licenses.py --android app/build/app/outputs/sdk-dependencies/release/sdkDependencies.txt
       - name: The updater's and the autofill setup's own logic, on the computer (app/android/app/src/test)
         if: matrix.api == 29
         working-directory: app/android
@@ -716,6 +745,8 @@ jobs:
             echo "The agent must not depend on these crates." >&2
             exit 1
           fi
+          # It read the crates: the agent needs this one.
+          grep -q '^name = "serde_json"' Cargo.lock || { echo "No crates found in Cargo.lock." >&2; exit 1; }
       - name: Formatting
         run: cargo fmt --check
       - name: Lints
@@ -807,7 +838,8 @@ jobs:
     # signing up, signing in, two-step login (an authenticator app, a
     # recovery code, and a security key in software), sync, saving,
     # organizations, approving a sign-in from another device, and the
-    # new-device check, on a server of its own with it on; and single
+    # new-device check, on a server of its own with it on; getting back
+    # into a personal account (core/tests/recovery_server.rs); and single
     # sign-on, on a server of its own that signs in at the meta repo's
     # stand-in for Microsoft Entra ID (its e2e/entra-standin.mjs). On a pull
     # request, the server's and the meta repo's branches of the same name if
@@ -901,6 +933,19 @@ jobs:
         env:
           PB_TEST_SERVERS_REQUIRED: "1"
         run: cargo test --locked --features test-hooks --test server
+      # Getting back into a personal account against the same server
+      # (core/tests/recovery_server.rs): signing up with a recovery code,
+      # getting back in with it on another device, Strict, a lost second
+      # step on a server that sends no email, and a new master password from
+      # a device that still unlocks. Its waits pass in the server's database
+      # (python3's sqlite3 module, as the meta repo's recovery-server.ts
+      # does), one test at a time.
+      - name: Getting back into an account, against the same server
+        working-directory: core
+        env:
+          PB_TEST_SERVERS_REQUIRED: "1"
+          PB_TEST_SERVER_DB: ${{ runner.temp }}/server/db.sqlite3
+        run: cargo test --locked --features test-hooks --test recovery_server -- --test-threads=1
       - name: The server's log
         if: failure()
         run: |
@@ -941,7 +986,7 @@ jobs:
             bundle: app/build/windows/x64/runner/Release
             exe: app/build/windows/x64/runner/Release/passbundle.exe
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
@@ -1003,6 +1048,33 @@ jobs:
           git clone --quiet --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
           test "$(git -C "$RUNNER_TEMP/flutter" rev-parse HEAD)" = "$FLUTTER_COMMIT"
           echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      # Flutter runs each test file in a process of its own, with Dart's
+      # profiler on, and on Windows Dart 3.13's profiler can end that process
+      # with nothing printed: it reads another thread's stack without seeing
+      # where that one stops (https://github.com/dart-lang/sdk/issues/64640).
+      # Nothing here reads a profile. PassBundle itself isn't affected: a
+      # release build has the profiler fixed at off, and takes no setting for
+      # it. `flutter test` has no option for this either, so the one line that
+      # turns it on goes, before Flutter's first call, which compiles its tool.
+      # tools/check-tests-ran.py sees that it's off (--no-profiler).
+      #
+      # This step and --no-profiler can go when FLUTTER_VERSION's Dart has that
+      # fixed. The other systems and the releases use Flutter as it is.
+      - name: No Dart profiler in the processes that run the tests (Windows)
+        if: matrix.platform == 'windows'
+        run: |
+          written_for=5fc346839b5d0eef006ed8404392afb4dfae428d
+          file=packages/flutter_tools/lib/src/test/flutter_tester_device.dart
+          line="if (debuggingOptions.enableDartProfiling) '--enable-dart-profiling',"
+          cd "$RUNNER_TEMP/flutter"
+          if [ "$(git rev-parse HEAD)" != "$written_for" ] || [ "$(grep -cF -- "$line" "$file")" != 1 ]; then
+            echo "This step was written for Flutter $written_for, and this is another one." >&2
+            echo "If its Dart has https://github.com/dart-lang/sdk/issues/64640 fixed, take out this step, and --no-profiler below." >&2
+            echo "If not, find the line that turns the profiler on in $file, and put it and the new commit here." >&2
+            exit 1
+          fi
+          sed -i "/'--enable-dart-profiling',/d" "$file"
+          git diff
       - name: Turn off analytics
         run: |
           $FLUTTER config --no-analytics
@@ -1013,11 +1085,28 @@ jobs:
           # The phone tests' fixtures, which aren't committed.
           tools/phone-test-fixtures.sh
           cd app && $FLUTTER analyze
+      # Flutter doesn't say which test file it was when one's process ends
+      # before its tests do, so tools/check-tests-ran.py does. On Windows it
+      # also needs Flutter's long output (-v), which is only kept in tests.txt.
       - name: Tests, against the real core
+        id: tests
         working-directory: app
         run: |
           export PB_TEST_AGENT="$GITHUB_WORKSPACE/agent/target/debug/passbundle-agent$( [ "$RUNNER_OS" = Windows ] && echo .exe)"
-          PB_CORE_LIB="$GITHUB_WORKSPACE/${{ matrix.lib }}" $FLUTTER test --exclude-tags screenshots
+          export PB_CORE_LIB="$GITHUB_WORKSPACE/${{ matrix.lib }}"
+          tests=(test --exclude-tags screenshots --file-reporter json:tests.json)
+          ended=0
+          if [ "${{ matrix.platform }}" = windows ]; then
+            $FLUTTER -v "${tests[@]}" 2>&1 | tee tests.txt | grep --line-buffered -v "^\[[ +]" || ended=$?
+            python ../tools/check-tests-ran.py --report tests.json --output tests.txt --windows --no-profiler || ended=1
+          else
+            $FLUTTER "${tests[@]}" 2>&1 | tee tests.txt || ended=$?
+            python3 ../tools/check-tests-ran.py --report tests.json --output tests.txt || ended=1
+          fi
+          exit "$ended"
+      - name: The end of the tests' long output (Windows)
+        if: failure() && steps.tests.outcome == 'failure' && matrix.platform == 'windows'
+        run: tail -n 80 app/tests.txt
       # The first screen, making a vault that stays on this computer, using
       # it, and deleting it, through the real app (a debug build of
       # app/integration_test/local_vault_test.dart) under strace, following
@@ -1095,6 +1184,11 @@ jobs:
               cp agent/target/release/passbundle-agent.exe agent/target/release/passbundle-agent-host.exe "${{ matrix.bundle }}/" ;;
           esac
           ls "${{ matrix.bundle }}" | head -20
+      - name: Everything in it needs only what a plain Windows has, no Visual C++ runtime (Windows)
+        # The runner has that runtime, so the app opening here wouldn't show it.
+        if: matrix.platform == 'windows'
+        working-directory: agent
+        run: cargo run --locked --example imports -- "../${{ matrix.bundle }}"
       - name: The Mac updater against signed bundles, and this build signed as the releases are (tools/mac-update-test.sh)
         if: matrix.platform == 'macos'
         run: tools/mac-update-test.sh --launch "${{ matrix.bundle }}"
@@ -1124,10 +1218,14 @@ jobs:
           DISPLAY=:98 dbus-run-session -- tools/window-test.sh "${{ matrix.exe }}"
       - name: The app draws the window's top, the traffic lights sit in it and work, the band moves the window, and the window opens no smaller than 400 by 560, and again where and how big it was left (macOS)
         if: matrix.platform == 'macos'
+        env:
+          PB_TEST_CLIPBOARD: 1
         run: tools/mac-window-test.sh "${{ matrix.bundle }}"
       - name: The app draws the window's top, Windows hears its buttons as a caption's (snap layouts on maximize), and the window opens no smaller than 400 by 560, and again where and how big it was left (Windows)
         if: matrix.platform == 'windows'
         shell: pwsh
+        env:
+          PB_TEST_CLIPBOARD: 1
         run: tools/window-test.ps1 -Exe "${{ matrix.exe }}"
       - name: Screenshots of the real window, light and dark (Linux)
         if: matrix.platform == 'linux'

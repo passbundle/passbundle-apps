@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Checks that the network recorder (core/src/net/recorder.rs) is only in
-# builds with the core's test-hooks feature, never a release.
+# Checks that the network recorder (core/src/net/recorder.rs), and the calls
+# for the app's tests (`pb_test_...`, core/src/ffi.rs), are only in builds with
+# the core's test-hooks feature, never a release.
 #
 #   tools/check-recorder.sh without <build>...  # a release, or any build without the feature
 #   tools/check-recorder.sh with <build>...     # a build with it
@@ -10,6 +11,12 @@
 # for Rust or for iOS; a release for a computer or Android has none). The
 # second way is how CI knows that the first would find it: if the recorder's
 # words change or the compiler stops keeping them, that fails.
+#
+# The tests' calls go by their names, which every build keeps for each call
+# the app can make. So a call that lost its own mark for tests only
+# (`#[cfg(feature = "test-hooks")]`) is found too, where nothing else of the
+# feature is there. A build with the feature must have some, if it has the
+# app's calls at all.
 set -euo pipefail
 
 usage() {
@@ -37,6 +44,15 @@ for build in "$@"; do
   # The words themselves, which every build with it has.
   if [ "$expected" = with ] && ! LC_ALL=C grep -a -q -F -e "$words" "$build"; then
     found=without
+  fi
+  calls=$(LC_ALL=C grep -a -o -E 'pb_test_[a-z_]+' "$build" | sort -u | tr '\n' ' ' || true)
+  if [ "$expected" = without ] && [ -n "$calls" ]; then
+    echo "$build has calls that are only for tests: $calls" >&2
+    failed=1
+  fi
+  if [ "$expected" = with ] && [ -z "$calls" ] && LC_ALL=C grep -a -q -F -e pb_accounts "$build"; then
+    echo "$build has the app's calls, but none of those for tests." >&2
+    failed=1
   fi
   if [ "$found" = "$expected" ]; then
     echo "$build: $found the network recorder, as it should be."

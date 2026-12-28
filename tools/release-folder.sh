@@ -2,7 +2,8 @@
 # Makes a Windows or Linux build into a release's folder (README, "Windows
 # and Linux test releases"): copies the app's bundle into <out>/PassBundle
 # with the core, the updater (passbundle-update), and on Windows the desktop
-# agent, and writes release.json, which says which release it is and lists
+# agent, writes LICENSE.txt (its license, and where its source is), and
+# release.json, which says which release it is and lists
 # every path in the folder, folders too, with / between names: the only
 # ones an update may move or remove (core/src/updates/bundle.rs).
 #
@@ -31,6 +32,13 @@ case "$platform" in
     test -x "$dir/passbundle" && test -x "$dir/passbundle-update" ;;
   *) echo "No releases for $platform." >&2; exit 1 ;;
 esac
+{
+  echo "PassBundle $version is free software under the license below. Its source:"
+  echo "https://github.com/passbundle/passbundle-apps/tree/${platform%%-*}-v$version"
+  echo "The licenses of the other code in it are in the app: Settings, Licenses."
+  echo
+  cat "$(dirname "$0")/../LICENSE"
+} > "$dir/LICENSE.txt"
 # No links: no release has one, and an update never moves one.
 if [ -n "$(find "$dir" -type l)" ]; then
   echo "The release has links in it." >&2

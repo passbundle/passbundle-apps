@@ -30,6 +30,14 @@ object PushPlan {
     const val TITLE = "Approve sign-in?"
     const val TEXT = "Open PassBundle to review it."
 
+    /**
+     * Its words when only requests to get back into the account wait
+     * (DESIGN.md in the meta repo, "Notices and Cancel"): the design's
+     * sentence, which says nothing of the request.
+     */
+    const val RECOVERY_TITLE = "PassBundle"
+    const val RECOVERY_TEXT = "Someone is getting back into your PassBundle account. Open PassBundle to review it."
+
     // Both braces escaped: Android's regex engine (ICU) refuses a bare `}`,
     // though the JVM's, which the unit tests run on, takes it.
     private val KIND = Regex("""^\s*\{\s*"kind"\s*:\s*"([a-z-]{1,32})"\s*\}\s*$""")
@@ -55,14 +63,29 @@ object PushPlan {
         NOTHING,
     }
 
-    /** From the core's answer (`waitingSignIns`): whether it worked, whether the session is over, and the counts. */
-    fun then(ok: Boolean, signedOut: Boolean, requests: Int, checks: Int): Then =
+    /**
+     * From the core's answer (`waitingSignIns`): whether it worked, whether
+     * the session is over, and the counts: sign-in requests, new devices'
+     * checks, and requests to get back into the account.
+     */
+    fun then(ok: Boolean, signedOut: Boolean, requests: Int, checks: Int, recoveries: Int = 0): Then =
         when {
             signedOut -> Then.FORGET
             !ok -> Then.NOTHING
-            requests + checks > 0 -> Then.NOTIFY
+            requests + checks + recoveries > 0 -> Then.NOTIFY
             else -> Then.CLEAR
         }
+
+    /**
+     * What the notification says, title then text: the sign-in prompt's
+     * words while a sign-in waits, else the sentence for requests to get back
+     * into the account.
+     */
+    fun words(requests: Int, checks: Int, recoveries: Int): Pair<String, String> =
+        if (requests + checks == 0 && recoveries > 0) RECOVERY_TITLE to RECOVERY_TEXT else TITLE to TEXT
+
+    /** How long it shows: a sign-in request lasts 15 minutes at most; a request to get back in waits days. */
+    fun lasts(requests: Int, checks: Int): Long? = if (requests + checks > 0) 15 * 60 * 1000L else null
 
     /**
      * Whether an account needs registering with the distributor: not yet, or
@@ -76,14 +99,17 @@ object PushPlan {
 
 /**
  * Push to phones over UnifiedPush (DESIGN.md in the meta repo, "Push to
- * phones"; docs/phones.md, "Approving a sign-in"). When a distributor app is
- * installed (ntfy, for example), each account on the phone registers with it
- * as one of its instances, named by the account's id on this device, with
- * that account's server's VAPID key; the endpoint and keys the distributor's
- * library makes go to the account's server ([PassBundlePush.onNewEndpoint]).
- * A message says only that a sign-in waits; the core then asks the account's
- * server, as the app does while open, with the account's kept session, locked
- * or not, and the phone shows one notification in the prompt's words. No
+ * phones", and "Notices and Cancel", whose requests to get back into the
+ * account the check counts too; docs/phones.md, "Approving a sign-in"). When
+ * a distributor app is installed (ntfy, for example), each account on the
+ * phone registers with it as one of its instances, named by the account's id
+ * on this device, with that account's server's VAPID key; the endpoint and
+ * keys the distributor's library makes go to the account's server
+ * ([PassBundlePush.onNewEndpoint]). A message says only that a sign-in
+ * waits; the core then asks the account's server, as the app does while
+ * open, with the account's kept session, locked or not, and the phone shows
+ * one notification in the prompt's words, or, where only requests to get
+ * back into the account wait, the design's sentence for those. No
  * distributor, nothing changes: the app asks while it's open, as before.
  *
  * What's kept, in the app's own preferences (no backups): each account's
@@ -244,10 +270,11 @@ object Push {
         val answer = json(Core.waitingSignIns(account))
         val requests = answer.optInt("requests")
         val checks = answer.optInt("checks")
-        val then = PushPlan.then(answer.optBoolean("ok"), answer.optBoolean("signedOut"), requests, checks)
+        val recoveries = answer.optInt("recoveries")
+        val then = PushPlan.then(answer.optBoolean("ok"), answer.optBoolean("signedOut"), requests, checks, recoveries)
         when (then) {
             // In front, the vault's own prompt shows it.
-            PushPlan.Then.NOTIFY -> if (!appInFront) show(app)
+            PushPlan.Then.NOTIFY -> if (!appInFront) show(app, requests, checks, recoveries)
             PushPlan.Then.CLEAR -> clear(app)
             PushPlan.Then.FORGET -> {
                 clear(app)
@@ -256,12 +283,13 @@ object Push {
             }
             PushPlan.Then.NOTHING -> {}
         }
-        log(app, "a message: $requests requests and $checks new devices waiting")
+        log(app, "a message: $requests requests, $checks new devices, and $recoveries recoveries waiting")
         val notify = then == PushPlan.Then.NOTIFY
         return mapOf(
             "asked" to true,
             "requests" to requests,
             "checks" to checks,
+            "recoveries" to recoveries,
             "notify" to notify,
             "shown" to if (notify && !appInFront) shown(app) else showing(app),
         )
@@ -286,7 +314,7 @@ object Push {
         )
     }
 
-    private fun show(context: Context) {
+    private fun show(context: Context, requests: Int, checks: Int, recoveries: Int) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         channel(context)
         val tap =
@@ -298,17 +326,18 @@ object Push {
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
             )
+        val (title, text) = PushPlan.words(requests, checks, recoveries)
         val notification =
             Notification.Builder(context, CHANNEL)
                 .setSmallIcon(R.drawable.reminder_mark)
-                .setContentTitle(PushPlan.TITLE)
-                .setContentText(PushPlan.TEXT)
+                .setContentTitle(title)
+                .setContentText(text)
+                .setStyle(Notification.BigTextStyle().bigText(text))
                 .setContentIntent(tap)
                 .setAutoCancel(true)
                 .setCategory(Notification.CATEGORY_REMINDER)
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
-                // A sign-in request lasts 15 minutes at most.
-                .setTimeoutAfter(15 * 60 * 1000L)
+                .apply { PushPlan.lasts(requests, checks)?.let { setTimeoutAfter(it) } }
                 .build()
         try {
             manager.notify(NOTIFICATION_TAG, NOTIFICATION_ID, notification)

@@ -74,6 +74,40 @@ import UserNotifications
           return
         }
         result(Platform.copy(account: arguments?["account"] as? String ?? "", id: id, what: what))
+      case "forgetCopied":
+        Platform.forgetCopied()
+        result(nil)
+      case "sheetDate":
+        result(DateFormatter.localizedString(from: Date(), dateStyle: .medium, timeStyle: .none))
+      case "openAuthenticator":
+        guard let text = (call.arguments as? [String: Any])?["url"] as? String,
+          let url = URL(string: text), url.scheme == "otpauth", url.host == "totp"
+        else { result(false); return }
+        UIApplication.shared.open(url) { result($0) }
+      case "printSheet":
+        guard UIPrintInteractionController.isPrintingAvailable,
+          let pdf = (call.arguments as? [String: Any])?["pdf"] as? FlutterStandardTypedData,
+          UIPrintInteractionController.canPrint(pdf.data)
+        else { result(false); return }
+        let printer = UIPrintInteractionController.shared
+        let info = UIPrintInfo(dictionary: nil)
+        info.jobName = "PassBundle recovery code"
+        printer.printInfo = info
+        printer.printingItem = pdf.data
+        let finish: (UIPrintInteractionController, Bool, Error?) -> Void = { controller, completed, error in
+          controller.printingItem = nil
+          if error != nil { result(false) } else if completed { result(true) } else { result(nil) }
+        }
+        let shown: Bool
+        if UIDevice.current.userInterfaceIdiom == .pad,
+          let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+            .flatMap(\.windows).first(where: \.isKeyWindow) {
+          shown = printer.present(from: CGRect(x: window.bounds.midX, y: window.bounds.midY,
+            width: 1, height: 1), in: window, animated: true, completionHandler: finish)
+        } else {
+          shown = printer.present(animated: true, completionHandler: finish)
+        }
+        if !shown { printer.printingItem = nil; result(false) }
       // A login's website, in the browser: only http and https.
       case "openUrl":
         guard let text = (call.arguments as? [String: Any])?["url"] as? String, let url = URL(string: text),
@@ -109,13 +143,24 @@ import UserNotifications
         Biometric.enroll(account: Platform.account(call)) { on, error in
           result(["ok": error == nil, "on": on, "error": error as Any])
         }
+      // With "for" "reset", the unlock made for setting a new master
+      // password on this device, and its prompt says so.
       case "biometricUnlock":
-        Shared.unlockWithBiometric(account: Platform.account(call)) { unlocked, error in
+        let reset = (call.arguments as? [String: Any])?["for"] as? String == "reset"
+        Shared.unlockWithBiometric(
+          account: Platform.account(call), reason: reset ? "Set a new master password" : "Unlock PassBundle",
+          forReset: reset
+        ) { unlocked, error in
           result(["ok": error == nil, "unlocked": unlocked, "error": error as Any])
         }
-      // Confirming it's the person, to approve a sign-in from another device.
+      // Confirming it's the person, to approve a sign-in from another device
+      // (or with "for" "reset", to set a new master password while unlocked).
       case "biometricConfirmApproval":
-        Shared.unlockWithBiometric(account: Platform.account(call), reason: "Approve sign-in", forApproval: true) {
+        let reset = (call.arguments as? [String: Any])?["for"] as? String == "reset"
+        Shared.unlockWithBiometric(
+          account: Platform.account(call), reason: reset ? "Set a new master password" : "Approve sign-in",
+          forApproval: true, forReset: reset
+        ) {
           confirmed, error in
           result(["ok": error == nil, "confirmed": confirmed, "error": error as Any])
         }
@@ -538,7 +583,18 @@ enum Platform {
       options[.expirationDate] = Date().addingTimeInterval(30)
     }
     UIPasteboard.general.setItems([[UTType.utf8PlainText.identifier: value]], options: options)
+    copied = what == "username" ? nil : UIPasteboard.general.changeCount
     return true
+  }
+
+  /// The pasteboard's count after the secret copied last.
+  private static var copied: Int?
+
+  /// Clears that secret now, if nothing was copied since: what it was copied
+  /// from is gone. Reading the count asks for nothing on iOS.
+  static func forgetCopied() {
+    if copied == UIPasteboard.general.changeCount { UIPasteboard.general.items = [] }
+    copied = nil
   }
 }
 

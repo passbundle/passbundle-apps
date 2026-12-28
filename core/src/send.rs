@@ -440,7 +440,8 @@ pub fn open_all(sends: &[SendData], user: &SymmetricKey) -> Vec<Send> {
 
 /// The organizations' Send policies (upstream's types 6, "Disable Send",
 /// and 7, "Send options"), as the server enforces them: they bind members
-/// of an organization that turned them on, and not its owners or admins.
+/// of an organization that turned them on, and not its owners or admins, or
+/// the people its MSP brings in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SendPolicy {
     /// No new Sends and no edits; deleting is still allowed.
@@ -466,7 +467,7 @@ impl SendPolicy {
             organizations
                 .into_iter()
                 .flatten()
-                .any(|o| o["id"] == *org && matches!(o["type"].as_u64(), Some(0 | 1)))
+                .any(|o| o["id"] == *org && matches!(crate::import::role_for_rules(o), Some(0 | 1)))
         };
         for p in sync["policies"].as_array().into_iter().flatten() {
             if p["enabled"] != true || exempt(&p["organizationId"]) {
@@ -535,6 +536,11 @@ mod tests {
             { "organizationId": "o", "type": 6, "enabled": true },
             { "organizationId": "o", "type": 7, "enabled": true, "data": { "disableHideEmail": true } },
         ]);
+        // Nor someone the organization's MSP brought in, whatever their role.
+        let from_msp =
+            sync(2, both.clone()).replace(r#""type":2"#, r#""type":2,"keykeeperFromMsp":true"#);
+        assert!(from_msp.contains("keykeeperFromMsp"));
+        assert_eq!(SendPolicy::from_sync(&from_msp), SendPolicy::default());
         assert_eq!(
             SendPolicy::from_sync(&sync(2, both.clone())),
             SendPolicy {

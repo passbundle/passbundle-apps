@@ -121,6 +121,7 @@ fn no_panic_leaves_androids_bridge() {
         .filter(|f| f.above.contains("#[jni_mangle("))
         .collect();
     assert_eq!(found.len(), code.matches("\n#[jni_mangle(").count());
+    assert!(found.len() > 30, "{} functions", found.len());
     // `with_env` catches it, and `resolve` hands it to Kotlin as an exception.
     let missing: Vec<&str> = found
         .iter()
@@ -135,8 +136,10 @@ fn a_pointer_with_a_length_may_be_null() {
     // `password_bytes` reads one, and `hand_over` writes the length.
     let code = include_str!("../src/ffi.rs").replace("\r\n", "\n");
     assert_eq!(code.matches("slice::from_raw_parts(").count(), 1);
+    let (mut read, mut written) = (0, 0);
     for function in bridge() {
         if function.code.contains("*const u8") {
+            read += 1;
             assert!(
                 function.code.contains("password_bytes("),
                 "{}",
@@ -144,14 +147,19 @@ fn a_pointer_with_a_length_may_be_null() {
             );
         }
         if function.code.contains("*mut usize") {
+            written += 1;
             assert!(function.code.contains("hand_over("), "{}", function.name);
         }
     }
+    assert!(read > 10 && written > 1, "{read} and {written} functions");
 }
 
 #[test]
 fn only_test_builds_have_the_calls_for_tests() {
-    for hook in bridge().iter().filter(|f| f.is_for_tests()) {
+    let bridge = bridge();
+    let hooks = bridge.iter().filter(|f| f.is_for_tests());
+    assert!(hooks.clone().count() > 15);
+    for hook in hooks {
         assert!(
             hook.above.contains("feature = \"test-hooks\""),
             "{} is in every build",

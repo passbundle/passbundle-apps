@@ -63,7 +63,7 @@
             android:exported="false"
             android:excludeFromRecents="true"
             android:taskAffinity=""
-            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+            android:theme="@style/OverApps" />
         <!-- Duo's and single sign-on's way back from the browser at sign-in; no screen of its own (LinkActivity.kt). -->
         <activity
             android:name=".LinkActivity"
@@ -108,7 +108,7 @@
             android:exported="false"
             android:excludeFromRecents="true"
             android:taskAffinity=""
-            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+            android:theme="@style/OverApps" />
         <!-- What Android's installer says about an update (update/Updater.kt). -->
         <receiver
             android:name=".update.InstallStatus"

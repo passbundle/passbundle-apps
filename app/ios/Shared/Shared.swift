@@ -113,7 +113,11 @@ enum Shared {
   /// Unlocks an account: reading its key asks for Face ID or Touch ID, then
   /// the core opens that account's kept vault with it. `done(unlocked,
   /// error)` on the main queue: unlocked is false, with no words, if the
-  /// person cancelled. With `forApproval`, it's the person confirming it's
+  /// person cancelled. With `forReset`, the prompt is the reset's own, and
+  /// the core takes it as the unlock made for a new master password from
+  /// this device (`pb_reset_unlock_with_key`, or with `forApproval`
+  /// `pb_reset_confirm_with_key`, which approves nothing). With
+  /// `forApproval`, it's the person confirming it's
   /// them to approve a sign-in from another device, and nothing else: the
   /// core only compares the key with that account's open vault's
   /// (`pb_confirm_approval_with_key`), and the prompt says `reason`.
@@ -127,6 +131,7 @@ enum Shared {
   /// wiped and what can't be).
   static func unlockWithBiometric(
     account: String, reason: String = "Unlock PassBundle", forApproval: Bool = false,
+    forReset: Bool = false,
     wanted: @escaping () -> Bool = { true },
     _ done: @escaping (Bool, String?) -> Void
   ) {
@@ -147,8 +152,12 @@ enum Shared {
         switch status {
         case errSecSuccess:
           let given = key.use { bytes, count in
-            forApproval
-              ? pb_confirm_approval_with_key(account, bytes, count) : pb_unlock_with_key(account, bytes, count)
+            switch (forApproval, forReset) {
+            case (true, true): return pb_reset_confirm_with_key(account, bytes, count)
+            case (true, false): return pb_confirm_approval_with_key(account, bytes, count)
+            case (false, true): return pb_reset_unlock_with_key(account, bytes, count)
+            case (false, false): return pb_unlock_with_key(account, bytes, count)
+            }
           }
           guard let answer = given ?? nil else { return done(false, "Couldn't unlock with \(method).") }
           let why = String(cString: answer)

@@ -20,6 +20,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'access_lost.dart';
 import 'core.dart';
 import 'generator.dart';
 import 'glyphs.dart';
@@ -35,10 +36,15 @@ import 'widgets.dart';
 /// same and shows on this device (core/src/app.rs, `save`): the editor
 /// closes, so it's never saved twice.
 class EditorSaved {
-  const EditorSaved(this.id, {this.synced = true});
+  const EditorSaved(this.id, {this.synced = true}) : gone = false;
+
+  /// Nothing was saved: the item left this device while it was open here
+  /// (access_lost.dart).
+  const EditorSaved.gone(this.id) : synced = false, gone = true;
 
   final String id;
   final bool synced;
+  final bool gone;
 }
 
 /// Opens the editor; resolves to what was saved, or null if canceled. A
@@ -54,13 +60,18 @@ Future<EditorSaved?> openEditor(
   String? place,
   required bool asDialog,
 }) {
-  final editor = ItemEditor(
+  final editor = ShowsItem<EditorSaved>(
     core: core,
-    places: places,
     id: id,
-    prefill: prefill,
-    choice: choice,
-    place: place,
+    gone: () => EditorSaved.gone(id ?? ''),
+    child: ItemEditor(
+      core: core,
+      places: places,
+      id: id,
+      prefill: prefill,
+      choice: choice,
+      place: place,
+    ),
   );
   if (asDialog) {
     return showDialog<EditorSaved>(
@@ -326,6 +337,11 @@ class _ItemEditorState extends State<ItemEditor> {
   /// first of which the Folder picker shows.
   List<String> held = const [];
 
+  /// The version of the item it opened, which saving hands back: with
+  /// another one here by then, a sync brought somebody's change, and nothing
+  /// is saved over it (core/src/ffi.rs, pb_save).
+  Map<String, dynamic>? opened;
+
   /// What the person may do with the item being edited (its shared folders').
   Map<String, dynamic> permissions = const {};
 
@@ -410,6 +426,7 @@ class _ItemEditorState extends State<ItemEditor> {
       folderId = item['folderId'] as String?;
       organizationId = item['organizationId'] as String?;
       held = (item['collectionIds'] as List?)?.cast<String>() ?? const [];
+      opened = {'revisionDate': item['revisionDate'], 'collectionIds': held};
       // The first of its shared folders the person has.
       collectionId = shown;
     }
@@ -513,10 +530,17 @@ class _ItemEditorState extends State<ItemEditor> {
   }
 
   /// The shared folder the picker shows an organization's item in: the
-  /// first of its folders the person has.
-  String? get shown =>
-      held.where((c) => widget.places.collection(c) != null).firstOrNull ??
-      held.firstOrNull;
+  /// first of its folders the person may move it out of, or that they have.
+  String? get shown {
+    final theirs = held.where((c) => widget.places.collection(c) != null);
+    return theirs.where(mayLeave).firstOrNull ??
+        theirs.firstOrNull ??
+        held.firstOrNull;
+  }
+
+  /// Whether the person may move items out of a shared folder.
+  bool mayLeave(String folder) =>
+      (widget.places.collection(folder)?['grid'] as Map?)?['share'] == true;
 
   /// The picker can't change anything: an organization's item the person
   /// may not move between its shared folders, as the server has it (edit
@@ -527,8 +551,7 @@ class _ItemEditorState extends State<ItemEditor> {
     if (permissions['edit'] != true || permissions['share'] != true) {
       return true;
     }
-    final from = shown == null ? null : widget.places.collection(shown!);
-    return (from?['grid'] as Map?)?['share'] != true;
+    return shown == null || !mayLeave(shown!);
   }
 
   /// The Folder picker's choices, grouped by owner: (value, label, glyph,
@@ -579,13 +602,18 @@ class _ItemEditorState extends State<ItemEditor> {
     return options;
   }
 
-  /// The other shared folders an organization's item is in, which the
-  /// picker leaves as they are.
+  /// The other shared folders an organization's item stays in, whichever is
+  /// picked.
   List<String> get alsoIn => [
     for (final c in held)
-      if (c != collectionId)
-        widget.places.collection(c)?['name'] as String? ?? 'a shared folder',
+      if (c != shown && c != collectionId) folderName(c),
   ];
+
+  String folderName(String id) =>
+      widget.places.collection(id)?['name'] as String? ?? 'a shared folder';
+
+  /// Another shared folder is picked than the one it's shown in.
+  bool get leaves => held.isNotEmpty && collectionId != shown;
 
   /// The shared folders it's to be in: the one picked in place of the one
   /// it showed, and the rest as they are.
@@ -641,6 +669,7 @@ class _ItemEditorState extends State<ItemEditor> {
     // without these keeps any other the card has as it is.
     if (kind != 'card') ...{'expires': expires.text.trim(), 'remind': remind},
     'grant': ?grant,
+    'opened': ?opened,
     if (template != null)
       'template': {'id': template!['id'], 'name': template!['name']},
     // The fields' kinds, for the template's definition or the item's
@@ -1171,9 +1200,10 @@ class _ItemEditorState extends State<ItemEditor> {
                   setState(() => pickPlace(v));
                 },
         ),
-        if (alsoIn.isNotEmpty || placeLocked || keptOut)
+        if (alsoIn.isNotEmpty || leaves || placeLocked || keptOut)
           _Footnote(
             [
+              if (leaves) 'Save takes it out of ${folderName(shown!)}.',
               if (alsoIn.isNotEmpty) 'Also in ${alsoIn.join(', ')}.',
               if (placeLocked) 'Your organization doesn\'t let you move it to another shared folder.',
               if (keptOut)

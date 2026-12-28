@@ -10,7 +10,9 @@
 // again each time it's back in front. "Later", or closing the sheet, isn't
 // asked again; the vault says Settings has the same card, a tap away.
 // Nothing turns on without the person's yes in Android's own screens, and
-// unlocking is as it was.
+// unlocking is as it was. Chrome has a switch of its own: once PassBundle is
+// Android's autofill service, and a Chrome here doesn't fill from it, a row
+// says so, with a button to Chrome's page for it, until the switch is on.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -31,6 +33,7 @@ class AutofillStatus {
     this.autofillOn = false,
     this.passkeysAvailable = false,
     this.passkeysOn = false,
+    this.chrome,
   });
 
   factory AutofillStatus.from(Map<String, dynamic> phone) => AutofillStatus(
@@ -59,20 +62,73 @@ class AutofillStatus {
 
   /// PassBundle's passkey provider is switched on.
   final bool passkeysOn;
+
+  /// A Chrome here that doesn't fill from PassBundle yet, or may not. Asked
+  /// only once PassBundle is Android's autofill service: Chrome keeps its
+  /// switch off until then.
+  final ChromeAutofill? chrome;
+
+  AutofillStatus withChrome(ChromeAutofill? chrome) => AutofillStatus(
+    apiLevel: apiLevel,
+    ios: ios,
+    autofillSupported: autofillSupported,
+    autofillOn: autofillOn,
+    passkeysAvailable: passkeysAvailable,
+    passkeysOn: passkeysOn,
+    chrome: chrome,
+  );
+}
+
+/// What Chrome says about its own switch for filling from other services
+/// than Google's (AutofillSetup.kt, ChromeSwitch), where that isn't "on".
+enum ChromeSwitch {
+  off,
+
+  /// It has the switch, and didn't say: the row doesn't claim it's off.
+  unknown,
+
+  /// Before version 135: no switch, and no filling from other services.
+  old,
+}
+
+/// A Chrome whose switch isn't on, or may not be.
+@immutable
+class ChromeAutofill {
+  const ChromeAutofill(
+    this.state, {
+    required this.package,
+    this.name = 'Chrome',
+  });
+
+  static ChromeAutofill? from(Map<String, dynamic>? chrome) => chrome == null
+      ? null
+      : ChromeAutofill(
+          ChromeSwitch.values.asNameMap()[chrome['state']] ??
+              ChromeSwitch.unknown,
+          package: chrome['package'] as String? ?? '',
+          name: chrome['name'] as String? ?? 'Chrome',
+        );
+
+  final ChromeSwitch state;
+  final String package;
+
+  /// "Chrome", or "Chrome Beta".
+  final String name;
 }
 
 /// A row of the card.
-enum SetupRow { autofill, passkeys }
+enum SetupRow { autofill, chrome, passkeys }
 
 /// Android 14: the first that takes passkeys from a provider other than
 /// Google's.
 const passkeysSinceApi = 34;
 
 /// The card's rows, each with whether it's on: autofill where Android has
-/// it, and passkeys on Android 14 and later where Credential Manager is. An
-/// iPhone has the one: AutoFill.
+/// it, Chrome while it needs its own switch, and passkeys on Android 14 and
+/// later where Credential Manager is. An iPhone has the one: AutoFill.
 List<(SetupRow, bool)> setupRows(AutofillStatus status) => [
   if (status.autofillSupported) (SetupRow.autofill, status.autofillOn),
+  if (status.autofillOn && status.chrome != null) (SetupRow.chrome, false),
   if (!status.ios &&
       status.apiLevel >= passkeysSinceApi &&
       status.passkeysAvailable)
@@ -87,7 +143,8 @@ bool offersAutofill(AutofillStatus? status, {required bool putOff}) =>
     !status.autofillOn &&
     !putOff;
 
-/// Android's answer, or iOS's; null on a computer.
+/// Android's answer, or iOS's; null on a computer. Not Chrome's, which can
+/// take a while: the card asks for that itself.
 Future<AutofillStatus?> readAutofillStatus() async {
   final phone = await Core.autofillStatus();
   return phone == null ? null : AutofillStatus.from(phone);
@@ -136,11 +193,16 @@ Future<String?> offerAutofill(BuildContext context) async {
   }
   if (after.ios) return 'AutoFill is on.';
   final passkeys = setupRows(after).contains((SetupRow.passkeys, true));
-  return passkeys ? 'Autofill and passkeys are on.' : 'Autofill is on.';
+  final on = passkeys ? 'Autofill and passkeys are on' : 'Autofill is on';
+  final chrome = after.chrome;
+  return chrome == null || chrome.state == ChromeSwitch.unknown
+      ? '$on.'
+      : '$on, but not in ${chrome.name} yet.';
 }
 
-/// The card: a row for autofill and, on Android 14 and later, one for
-/// passkeys, each On with a check or a "Turn on" button. In the step after
+/// The card: a row for autofill, one for Chrome while it needs its own
+/// switch and, on Android 14 and later, one for passkeys, each On with a
+/// check or a "Turn on" button. In the step after
 /// unlocking, and in Settings under [heading]. Nothing where Android has
 /// neither.
 class AutofillCard extends StatefulWidget {
@@ -168,6 +230,10 @@ class _AutofillCardState extends State<AutofillCard> {
   bool asked = false;
   Timer? again;
 
+  /// Which refresh is the latest: Chrome can take a while to answer, and an
+  /// earlier one's answer doesn't undo a later one's.
+  int asking = 0;
+
   /// Back from Android's prompt or settings (or anywhere else): asked again.
   late final AppLifecycleListener lifecycle = AppLifecycleListener(
     onResume: () {
@@ -194,12 +260,20 @@ class _AutofillCardState extends State<AutofillCard> {
   }
 
   Future<void> refresh() async {
-    final next = await readAutofillStatus();
-    if (!mounted || next == null) return;
+    final turn = ++asking;
+    var next = await readAutofillStatus();
+    if (!mounted || next == null || turn != asking) return;
     // Just turned on in iOS's Settings: iOS takes the logins to suggest now,
     // rather than at the next sync.
     if (next.ios && next.autofillOn && status?.autofillOn != true) {
       Core.suggest();
+    }
+    if (!next.ios && next.autofillOn) {
+      // Android's answer shows now, and Chrome's once it has said.
+      final shown = next.withChrome(status?.chrome);
+      setState(() => status = shown);
+      next = next.withChrome(ChromeAutofill.from(await Core.chromeAutofill()));
+      if (!mounted || turn != asking) return;
     }
     setState(() => status = next);
     widget.onStatus?.call(next);
@@ -210,15 +284,21 @@ class _AutofillCardState extends State<AutofillCard> {
     asked = true;
     final opened = switch (row) {
       SetupRow.autofill => await Core.turnOnAutofill() != null,
+      SetupRow.chrome => await Core.openChromeSettings(
+        status?.chrome?.package ?? '',
+      ),
       SetupRow.passkeys => await Core.openPasskeySettings(),
     };
     if (!mounted || opened) return;
+    final chrome = status?.chrome?.name ?? 'Chrome';
     setState(() {
       note = switch (row) {
         SetupRow.autofill when status?.ios == true =>
           "iOS didn't open its AutoFill settings. In Settings, open General, then AutoFill & Passwords, and turn on PassBundle.",
         SetupRow.autofill =>
           "Android didn't open its autofill settings. In Settings, search for Autofill service and choose PassBundle.",
+        SetupRow.chrome =>
+          '$chrome didn\'t open its settings. In $chrome, open Settings, then Autofill and passwords, then Autofill settings (in older versions, Settings, then Autofill services), and choose "Autofill using another service".',
         SetupRow.passkeys =>
           "Android didn't open its passkey settings. In Settings, search for Passwords and turn on PassBundle.",
       };
@@ -226,6 +306,8 @@ class _AutofillCardState extends State<AutofillCard> {
   }
 
   Widget tile(SetupRow row, bool on) {
+    final chrome = status?.chrome;
+    final chromeName = chrome?.name ?? 'Chrome';
     final (title, subtitle) = switch (row) {
       SetupRow.autofill when status?.ios == true => (
         'Use PassBundle for AutoFill',
@@ -234,6 +316,17 @@ class _AutofillCardState extends State<AutofillCard> {
       SetupRow.autofill => (
         'Use PassBundle for autofill',
         'Fill logins in apps and browsers',
+      ),
+      SetupRow.chrome => (
+        'Use PassBundle in $chromeName',
+        switch (chrome?.state) {
+          ChromeSwitch.old =>
+            'This version of $chromeName fills only what Google has saved. Update $chromeName, then come back here.',
+          ChromeSwitch.off =>
+            '$chromeName has its own switch, and it\'s off. Choose "Autofill using another service", then restart $chromeName.',
+          _ =>
+            '$chromeName has its own switch. If "Autofill using another service" isn\'t chosen there, choose it, then restart $chromeName.',
+        },
       ),
       SetupRow.passkeys => (
         'Use PassBundle for passkeys',
@@ -264,10 +357,16 @@ class _AutofillCardState extends State<AutofillCard> {
                 ],
               ),
             )
+          : row == SetupRow.chrome && chrome?.state == ChromeSwitch.old
+          ? null
           : FilledButton(
               key: ValueKey('turn-on-${row.name}'),
               onPressed: () => turnOn(row),
-              child: const Text('Turn on'),
+              child: Text(
+                chrome?.state == ChromeSwitch.unknown && row == SetupRow.chrome
+                    ? 'Open'
+                    : 'Turn on',
+              ),
             ),
     );
   }

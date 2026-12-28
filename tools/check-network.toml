@@ -203,6 +203,14 @@ why = "Tests: a stand-in for the server, on this computer."
 uses = ["ureq"]
 why = "Tests against a real server on this computer: what another device, a Send's recipient, or the browser asks it, and the stand-in for Entra."
 
+["core/tests/slow_server.rs"]
+uses = ["std::net::TcpListener", "std::net::TcpStream"]
+why = "Tests of a slow connection: a stand-in for the server, on this computer, that can leave a request unanswered."
+
+["core/tests/waiting_sign_in.rs"]
+uses = ["tiny_http"]
+why = "Tests: a stand-in for the server, on this computer."
+
 ["core/tests/support/attachment.rs"]
 uses = ["ureq"]
 why = "Tests: uploads a file to the test's server as the other apps do."
@@ -247,11 +255,19 @@ why = "A test: reads the vectors' files."
 uses = ["NSDictionary(contentsOf:)"]
 why = "A test: reads an app's Info.plist."
 
+["app/test/access_lost_test.dart"]
+uses = ["HttpServer"]
+why = "Tests: a stand-in for the server, on this computer."
+
 ["app/test/archive_test.dart"]
 uses = ["HttpServer"]
 why = "Tests: a stand-in for the server, on this computer."
 
 ["app/test/attachments_test.dart"]
+uses = ["HttpServer"]
+why = "Tests: a stand-in for the server, on this computer."
+
+["app/test/autolock_test.dart"]
 uses = ["HttpServer"]
 why = "Tests: a stand-in for the server, on this computer."
 
@@ -267,9 +283,17 @@ why = "Tests: a stand-in for the server, on this computer."
 uses = ["HttpServer"]
 why = "Tests: a stand-in for the server, on this computer."
 
+["app/test/getting_back_in_test.dart"]
+uses = ["HttpServer"]
+why = "Tests: a stand-in for the server, on this computer."
+
 ["app/test/master_password_test.dart"]
 uses = ["HttpServer"]
 why = "Tests: stand-ins for the server and for Pwned Passwords, on this computer."
+
+["app/test/must_change_password_test.dart"]
+uses = ["HttpServer"]
+why = "Tests: a stand-in for the server, on this computer."
 
 ["app/test/new_accounts_test.dart"]
 uses = ["HttpServer"]
@@ -283,7 +307,23 @@ why = "Tests: a stand-in for the server, on this computer."
 uses = ["HttpServer"]
 why = "Tests: a stand-in for the server, on this computer."
 
+["app/test/recovery_notices_test.dart"]
+uses = ["HttpServer"]
+why = "Tests: stand-ins for two accounts' servers, on this computer."
+
+["app/test/recovery_test.dart"]
+uses = ["HttpServer"]
+why = "Tests: a stand-in for the server, on this computer."
+
+["app/test/remember_check_test.dart"]
+uses = ["HttpServer"]
+why = "Tests: a stand-in for the server, on this computer."
+
 ["app/test/rough_edges_test.dart"]
+uses = ["HttpServer"]
+why = "Tests: a stand-in for the server, on this computer."
+
+["app/test/saving_over_test.dart"]
 uses = ["HttpServer"]
 why = "Tests: a stand-in for the server, on this computer."
 
@@ -299,7 +339,23 @@ why = "Tests: a stand-in for the server, on this computer."
 uses = ["HttpServer"]
 why = "Tests: a stand-in for the server, on this computer."
 
+["app/test/sign_in_history_test.dart"]
+uses = ["HttpServer"]
+why = "Tests: a stand-in for the server, on this computer."
+
+["app/test/sign_up_recovery_test.dart"]
+uses = ["HttpServer"]
+why = "Tests: a stand-in for the server, on this computer."
+
+["app/test/signing_in_again_test.dart"]
+uses = ["HttpServer"]
+why = "Tests: a stand-in for the server, on this computer."
+
 ["app/test/transfer_test.dart"]
+uses = ["HttpServer"]
+why = "Tests: a stand-in for the server, on this computer."
+
+["app/test/two_step_lines_test.dart"]
 uses = ["HttpServer"]
 why = "Tests: a stand-in for the server, on this computer."
 
@@ -308,5 +364,9 @@ uses = ["HttpServer"]
 why = "Tests: a stand-in for the server, on this computer."
 
 ["app/test/two_step_server_test.dart"]
+uses = ["HttpServer"]
+why = "Tests: a stand-in for the server, on this computer."
+
+["app/test/unlocked_reset_test.dart"]
 uses = ["HttpServer"]
 why = "Tests: a stand-in for the server, on this computer."

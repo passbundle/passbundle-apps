@@ -51,6 +51,12 @@ object PasskeySaving {
         val newLogin: Boolean = true,
         /** Where one can't, why, in the core's words (`noNewLogin`). */
         val noNewLogin: String? = null,
+        /**
+         * The shared folder a new login goes in there, by name, where an
+         * organization keeps items out of Personal (`newLoginFolder`); null
+         * for Personal.
+         */
+        val folder: String? = null,
     )
 
     /** What PasskeyActivity asks first. */
@@ -112,6 +118,13 @@ object PasskeySaving {
         return takers to takers.singleOrNull()?.label?.takeIf { accounts.size > 1 }
     }
 
+    /**
+     * The shared folder "New login" goes in, when one account here takes a
+     * new login; with more, null: each says its own when it's picked
+     * ([accountRow]).
+     */
+    fun newLoginFolder(accounts: List<Account>): String? = newLoginIn(accounts).first.singleOrNull()?.folder
+
     const val NEW_LOGIN = "New login"
 
     /**
@@ -124,9 +137,25 @@ object PasskeySaving {
         return if (under.isEmpty()) login.name else "${login.name}\n${under.joinToString(" · ")}"
     }
 
-    /** The list's rows: each login, then a new login where one can be made ([newLogin]). */
-    fun rows(logins: List<Login>, newLogin: Boolean = true): List<String> =
-        logins.map { row(it) } + listOfNotNull(NEW_LOGIN.takeIf { newLogin })
+    /**
+     * The list's rows: each login, then a new login where one can be made
+     * ([newLogin]), saying the shared folder it goes in ([folder]).
+     */
+    fun rows(logins: List<Login>, newLogin: Boolean = true, folder: String? = null): List<String> =
+        logins.map { row(it) } + listOfNotNull(under(NEW_LOGIN, folder).takeIf { newLogin })
+
+    /** An account's row in "Save the passkey in which account?": its name, and the shared folder a new login goes in there. */
+    fun accountRow(account: Account): String = under(account.label, account.folder)
+
+    /**
+     * What's said of a shared folder a new login goes in, wherever one can
+     * be picked: nobody chose it (the core did), and others can use what's
+     * in it.
+     */
+    private fun shared(folder: String) = "in the shared folder $folder, where others can use it"
+
+    private fun under(row: String, folder: String?): String =
+        if (folder == null) row else "$row\n${shared(folder).replaceFirstChar { it.uppercase() }}"
 
     /**
      * The site, as every question about a new passkey names it: its ID
@@ -136,9 +165,15 @@ object PasskeySaving {
     fun site(rpId: String, site: String, userName: String): String =
         "For $rpId${if (site == rpId || site.isEmpty()) "" else " (says it's $site)"}${if (userName.isEmpty()) "" else ", as $userName"}"
 
-    /** "Save a passkey in PassBundle?" for a new login, in the account named when there's more than one. */
-    fun newLogin(rpId: String, site: String, userName: String, accountLabel: String?): String =
-        "${site(rpId, site, userName)}, in a new login${if (accountLabel == null) "" else " in $accountLabel"}."
+    /**
+     * "Save a passkey in PassBundle?" for a new login, in the account named
+     * when there's more than one, and in the shared folder it goes in where
+     * that's not Personal.
+     */
+    fun newLogin(rpId: String, site: String, userName: String, accountLabel: String?, folder: String? = null): String {
+        val places = listOfNotNull(accountLabel?.let { "in $it" }, folder?.let { shared(it) })
+        return "${site(rpId, site, userName)}, in a new login${if (places.isEmpty()) "" else places.joinToString(", ", " ")}."
+    }
 
     /**
      * "Save a passkey in PassBundle?" over the list of logins it can go in;

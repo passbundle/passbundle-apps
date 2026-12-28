@@ -456,6 +456,172 @@ class RolesTest {
         assertFalse(Roles.has(Roles.words("cvv2"), "cvv"))
     }
 
+    // Android 13 and later add "passwordAuto" to the hints of every field in
+    // an app that's typed as a password, a numeric PIN's too, beside the
+    // app's own (TextView.getAutofillHints). It says how a field is typed,
+    // never what it's for, so each screen here goes the same with it and
+    // without it.
+
+    private val pin = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+
+    /** The screen as Android 12 describes it, and as Android 13 does. */
+    private fun onBoth(vararg fields: Roles.Field<String>): List<List<Roles.Field<String>>> =
+        listOf(fields.toList(), fields.map { if (Roles.hidesText(it)) it.copy(hints = it.hints + "passwordAuto") else it })
+
+    @Test fun `an app's hidden field is the password, whether it says so or says nothing`() {
+        for (field in listOf(
+            app("p", "password", inputType = password),
+            app("p", "password", inputType = pin),
+            app("p", inputType = password),
+            app("p", hint = "Password", inputType = password),
+            app("p", hint = "PIN", inputType = password),
+        )) {
+            for (fields in onBoth(app("u", hint = "Email"), field)) {
+                val found = Roles.screen(fields)
+                assertEquals(fields.toString(), "u", found.username)
+                assertEquals(fields.toString(), "p", found.password)
+                assertNull(fields.toString(), found.code)
+                assertFalse(fields.toString(), found.showsPassword)
+            }
+        }
+    }
+
+    @Test fun `a hidden number that says nothing is the password where Android says it's hidden`() {
+        val (before, since) = onBoth(app("customer", hint = "Customer number"), app("p", inputType = pin))
+        assertNull(Roles.screen(before).password)
+        assertEquals("customer", Roles.screen(since).username)
+        assertEquals("p", Roles.screen(since).password)
+        assertEquals("p", Roles.screen(onBoth(app("p", hint = "PIN", inputType = pin)).last()).password)
+    }
+
+    @Test fun `an app's hidden one-time code is a code, by its hint and by its name`() {
+        for (type in listOf(password, pin)) {
+            val fields =
+                listOf("smsOTPCode", "2faAppOTPCode", "emailOTPCode").map { app("c", it, inputType = type) } +
+                    app("c", idEntry = "otp_code", inputType = type) +
+                    app("c", hint = "Verification code", inputType = type) +
+                    app("c", hint = "One-time password", inputType = type)
+            for (field in fields) {
+                for (screen in onBoth(field)) {
+                    val found = Roles.screen(screen)
+                    assertEquals(screen.toString(), listOf(Role.CODE), found.found.map { it.role })
+                }
+                // Beside the password, each is its own.
+                for (screen in onBoth(app("u", "username"), app("p", hint = "Password", inputType = password), field)) {
+                    val found = Roles.screen(screen)
+                    assertEquals(screen.toString(), listOf("u", "p", "c"), listOf(found.username, found.password, found.code))
+                }
+            }
+        }
+        for (screen in onBoth(app("c", hint = "Enter the code we sent you", inputType = password))) {
+            assertEquals(listOf(Role.CODE), Roles.screen(screen).found.map { it.role })
+        }
+    }
+
+    @Test fun `an app's hidden card security code is never the password, by its hint and by its name`() {
+        for (type in listOf(password, pin)) {
+            for (screen in onBoth(
+                app("number", "creditCardNumber"),
+                app("exp", "creditCardExpirationDate"),
+                app("cvc", "creditCardSecurityCode", inputType = type),
+            )) {
+                assertEquals(
+                    screen.toString(),
+                    listOf(Role.CARD_NUMBER, Role.CARD_EXPIRY, Role.CARD_CODE),
+                    Roles.screen(screen).found.map { it.role },
+                )
+            }
+            for (name in listOf("CVV", "CVC", "Security code")) {
+                for (screen in onBoth(app("number", hint = "Card number"), app("exp", hint = "MM/YY"), app("cvc", hint = name, inputType = type))) {
+                    val found = Roles.screen(screen)
+                    // Unmarked, nothing fills it (above).
+                    assertEquals(screen.toString(), listOf(Role.CARD_NUMBER, Role.CARD_EXPIRY), found.found.map { it.role })
+                }
+            }
+        }
+    }
+
+    @Test fun `a new password and its repeat box`() {
+        for ((first, repeat) in listOf(
+            app("new", "newPassword", inputType = password) to app("again", "newPassword", inputType = password),
+            app("new", hint = "New password", inputType = password) to app("again", hint = "Repeat password", inputType = password),
+            app("new", inputType = password) to app("again", inputType = password),
+        )) {
+            for (screen in onBoth(app("u", "username"), first, repeat)) {
+                assertEquals(
+                    screen.toString(),
+                    listOf("u" to Role.USERNAME, "new" to Role.PASSWORD),
+                    Roles.screen(screen).found.map { it.id to it.role },
+                )
+            }
+        }
+    }
+
+    @Test fun `a box for one digit of a code takes no password, no username, and no whole code`() {
+        for (type in listOf(password, pin, InputType.TYPE_CLASS_NUMBER, text)) {
+            val boxes = (1..6).map { app("box$it", inputType = type).copy(maxLength = 1) }
+            for (screen in onBoth(*boxes.toTypedArray())) {
+                assertEquals(screen.toString(), emptyList<Role>(), Roles.screen(screen).found.map { it.role })
+            }
+            // Called a code, by their names or by their hints; the email above them stays the username.
+            for (called in listOf(
+                boxes.mapIndexed { i, box -> box.copy(idEntry = "otp_${i + 1}") },
+                boxes.map { it.copy(hints = listOf("smsOTPCode")) },
+            )) {
+                for (screen in onBoth(app("email", hint = "Email"), *called.toTypedArray())) {
+                    val found = Roles.screen(screen)
+                    assertEquals(screen.toString(), listOf("email", null, null), listOf(found.username, found.password, found.code))
+                }
+                // A box beside them for the whole code still gets it.
+                for (screen in onBoth(*called.toTypedArray(), app("whole", hint = "Verification code", inputType = type).copy(maxLength = 6))) {
+                    assertEquals(screen.toString(), "whole", Roles.screen(screen).code)
+                }
+            }
+        }
+        // Not even called one.
+        for (screen in onBoth(app("box", "password", inputType = password).copy(maxLength = 1))) assertNull(Roles.screen(screen).password)
+        // On a page too, by its own word for the length.
+        val box = page("box", type = "password")
+        assertNull(screen(box.copy(html = box.html + ("maxlength" to "1"))).password)
+    }
+
+    @Test fun `only a field of one or two characters is too short for a username, a password, or a code`() {
+        for ((length, taken) in listOf(1 to false, 2 to false, 3 to true, 4 to true, 8 to true, 64 to true, null to true)) {
+            for (screen in onBoth(app("u", "username").copy(maxLength = length), app("p", inputType = password).copy(maxLength = length))) {
+                val found = Roles.screen(screen)
+                assertEquals("$length: $screen", if (taken) listOf("u", "p") else listOf(null, null), listOf(found.username, found.password))
+            }
+            assertEquals("$length", if (taken) "p" else null, screen(page("p", type = "password", maxLength = length)).password)
+            for (code in listOf(
+                app("c", "smsOTPCode", inputType = pin),
+                app("c", hint = "Verification code", inputType = pin),
+                page("c", "one-time-code"),
+                page("c", label = "Verification code"),
+            )) {
+                for (screen in onBoth(code.copy(maxLength = length))) {
+                    assertEquals("$length: $screen", if (taken) "c" else null, Roles.screen(screen).code)
+                }
+            }
+        }
+        // The field before the password that says nothing: the nearest that could be a username.
+        val fields = arrayOf(app("member", hint = "Member number"), app("letter", hint = "Suffix").copy(maxLength = 2), app("p", inputType = password))
+        for (screen in onBoth(*fields)) assertEquals("member", Roles.screen(screen).username)
+    }
+
+    @Test fun `only Android's own word gives way, however it's written, never another with password in it`() {
+        for (hint in listOf("passwordAuto", "passwordauto", "PASSWORDAUTO")) {
+            assertEquals(hint, "c", screen(app("c", hint, "smsOTPCode", inputType = password)).code)
+            assertEquals(hint, "c", screen(app("c", hint, hint = "Verification code", inputType = pin)).code)
+            assertEquals(hint, "p", screen(app("p", hint, inputType = pin)).password)
+        }
+        for (hint in listOf("password", "PASSWORD", "newPassword", "currentPassword", "current-password", "passwordAutomatic", "my_passwordAuto")) {
+            for (screen in onBoth(app("p", hint, hint = "Verification code", inputType = password))) {
+                val found = Roles.screen(screen)
+                assertEquals(hint, listOf("p", null), listOf(found.password, found.code))
+            }
+        }
+    }
+
     @Test fun `a number of 4 to 8 digits with no username is a code, not a password to save`() {
         assertTrue(Roles.looksLikeACode(null, "123456"))
         assertTrue(Roles.looksLikeACode("", "1234"))

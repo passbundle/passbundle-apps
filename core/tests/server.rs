@@ -2716,6 +2716,202 @@ fn an_items_versions_compare_restore_and_clear() {
     assert!(app.history(&id).unwrap().versions.is_empty());
 }
 
+/// One account's app on two devices, with an item of an organization's in the
+/// first of its two shared folders: what a change made on the second device
+/// meets in an editor open on the first since before it (docs/core.md,
+/// "Saving").
+struct TwoDevices {
+    here: App,
+    there: App,
+    item: String,
+    folders: [String; 2],
+}
+
+impl TwoDevices {
+    fn new(server: &Server) -> TwoDevices {
+        let url = std::env::var("PB_TEST_SERVER").unwrap();
+        let email = new_email("meanwhile");
+        sign_up(server, &email);
+        let mut session = sign_in(server, &email);
+        let (org_id, org_key) = new_organization(server, &mut session, &email);
+        let vault = open(server, &mut session);
+        let it = vault.collections.keys().next().unwrap().clone();
+        let folder = json!({
+            "name": org_key.encrypt_str("Projects").to_string(),
+            "groups": [],
+            "users": [],
+        });
+        let path = format!("/api/organizations/{org_id}/collections");
+        let made = server.raw(&mut session, "POST", &path, Some(folder));
+        let projects = made.unwrap()["id"].as_str().unwrap().to_owned();
+        let mut here = signed_in_app(&url, &email);
+        here.sync().unwrap();
+        let draft = ItemDraft {
+            name: "Router".into(),
+            password: secret("not-a-real-password-1"),
+            organization_id: Some(org_id),
+            ..ItemDraft::default()
+        };
+        let item = here
+            .save(None, &draft, std::slice::from_ref(&it))
+            .unwrap()
+            .id;
+        let mut there = signed_in_app(&url, &email);
+        there.sync().unwrap();
+        TwoDevices {
+            here,
+            there,
+            item,
+            folders: [it, projects],
+        }
+    }
+
+    /// The item's editor, opened now in this app and renamed in it.
+    fn edited(&self, app: &App, name: &str) -> ItemDraft {
+        let mut draft = ItemDraft::of(app.vault().unwrap().item(&self.item).unwrap());
+        draft.name = name.into();
+        draft
+    }
+
+    /// A sync here that nobody pressed Sync for: another app's website is
+    /// given a passkey, whose new login is saved.
+    fn a_passkey_is_made_here(&mut self, site: &str) {
+        self.here
+            .passkey_create(&passbundle_core::app::NewPasskey {
+                rp_id: site,
+                rp_name: None,
+                user_handle: b"someone",
+                user_name: Some("someone"),
+                user_display_name: None,
+                user_verified: true,
+                discoverable: true,
+                login: None,
+                exclude: &[],
+                app: None,
+            })
+            .unwrap();
+    }
+
+    /// The item as the server has it, seen from the other device.
+    fn now(&mut self) -> &passbundle_core::vault::Item {
+        self.there.sync().unwrap();
+        self.there.vault().unwrap().item(&self.item).unwrap()
+    }
+}
+
+/// By the time Save is pressed, the vault here has the other device's new
+/// password: saving what the editor still shows would undo it.
+#[test]
+fn a_password_changed_elsewhere_while_the_editor_was_open_isnt_undone_by_saving() {
+    let Some(server) = server() else { return };
+    let mut two = TwoDevices::new(&server);
+    let id = two.item.clone();
+    let it = [two.folders[0].clone()];
+
+    // Nothing changed meanwhile: saved.
+    let editor = two.edited(&two.here, "Router, hall");
+    two.a_passkey_is_made_here("one.example.test");
+    two.here.save(Some(&id), &editor, &it).unwrap();
+    assert_eq!(two.now().name, "Router, hall");
+
+    let editor = two.edited(&two.here, "Router, stairs");
+    let mut theirs = two.edited(&two.there, "Router, hall");
+    theirs.password = secret("not-a-real-password-2");
+    two.there.save(Some(&id), &theirs, &it).unwrap();
+    two.a_passkey_is_made_here("two.example.test");
+    let saved = two.here.save(Some(&id), &editor, &it);
+    assert_eq!(
+        two.now().password.as_deref().unwrap().as_str(),
+        "not-a-real-password-2",
+        "the new password was undone by a save that answered {saved:?}"
+    );
+    assert!(matches!(&saved, Err(Error::Refused(_))), "{saved:?}");
+
+    // Opened again, it saves on top of the change.
+    let editor = two.edited(&two.here, "Router, stairs");
+    two.here.save(Some(&id), &editor, &it).unwrap();
+    let now = two.now();
+    assert_eq!(now.name, "Router, stairs");
+    assert_eq!(
+        now.password.as_deref().unwrap().as_str(),
+        "not-a-real-password-2"
+    );
+}
+
+/// What this app did to the item itself since the editor opened is no reason
+/// to refuse the editor's save: an earlier save of the same editor, with a
+/// move or without, a file added, a star, and one of the person's own folders.
+#[test]
+fn an_editor_saves_after_what_the_app_did_itself_while_it_was_open() {
+    let Some(server) = server() else { return };
+    let mut two = TwoDevices::new(&server);
+    let id = two.item.clone();
+    let [it, projects] = two.folders.clone().map(|folder| [folder]);
+
+    // Saved twice, then moved and saved again.
+    let mut editor = two.edited(&two.here, "Router, hall");
+    two.here.save(Some(&id), &editor, &it).unwrap();
+    editor.name = "Router, stairs".into();
+    two.here.save(Some(&id), &editor, &it).unwrap();
+    assert_eq!(two.now().name, "Router, stairs");
+    let mut editor = two.edited(&two.here, "Router, cellar");
+    two.here.save(Some(&id), &editor, &projects).unwrap();
+    editor.name = "Router, roof".into();
+    two.here.save(Some(&id), &editor, &projects).unwrap();
+    let now = two.now();
+    assert_eq!(now.name, "Router, roof");
+    assert_eq!(now.collection_ids, projects);
+
+    // A file added, and a star.
+    let editor = two.edited(&two.here, "Router, attic");
+    let (file, _) = file_to_attach("plan.txt", 2_000);
+    two.here.attach(&id, &file, "").unwrap();
+    two.here.set_favorite(&id, true).unwrap();
+    two.here.save(Some(&id), &editor, &projects).unwrap();
+    let now = two.now();
+    assert_eq!(now.name, "Router, attic");
+    assert_eq!(now.attachments.len(), 1);
+
+    // One of the person's own, put in a folder.
+    let own = item_for_files(&mut two.here, "Own");
+    let folder = two.here.create_folder("Home").unwrap();
+    two.item = own.clone();
+    let editor = two.edited(&two.here, "Own, renamed");
+    let into = passbundle_core::app::Bulk::Folder(Some(folder.clone()));
+    let put = two.here.bulk(std::slice::from_ref(&own), &into, None);
+    assert_eq!(put.unwrap().done, std::slice::from_ref(&own));
+    two.here.save(Some(&own), &editor, &[]).unwrap();
+    let now = two.now();
+    assert_eq!(now.name, "Own, renamed");
+}
+
+/// Moved to another shared folder on the other device, which leaves the
+/// item's date as it was: saving the editor, which shows the folder it was
+/// in, would move it back, to the people who no longer have it.
+#[test]
+fn an_item_moved_elsewhere_while_the_editor_was_open_isnt_moved_back_by_saving() {
+    let Some(server) = server() else { return };
+    let mut two = TwoDevices::new(&server);
+    let id = two.item.clone();
+    let [it, projects] = two.folders.clone();
+
+    let editor = two.edited(&two.here, "Router, hall");
+    let away = passbundle_core::app::Bulk::SharedFolder {
+        to: projects.clone(),
+        from: Some(it.clone()),
+    };
+    let moved = two.there.bulk(std::slice::from_ref(&id), &away, None);
+    assert_eq!(moved.unwrap().done, std::slice::from_ref(&id));
+    two.a_passkey_is_made_here("one.example.test");
+    let saved = two.here.save(Some(&id), &editor, std::slice::from_ref(&it));
+    assert_eq!(
+        two.now().collection_ids,
+        [projects],
+        "it was moved back by a save that answered {saved:?}"
+    );
+    assert!(matches!(&saved, Err(Error::Refused(_))), "{saved:?}");
+}
+
 /// A device the account knows asking to sign in with a device (docs/core.md,
 /// "Approving a sign-in"), as the web vault and the extension ask: a new
 /// hybrid key pair and an access code (DESIGN.md in the meta repo,
@@ -4118,6 +4314,145 @@ fn an_organizations_item_takes_files_from_those_who_may_edit_it() {
     assert_eq!(left[0].id, second.id);
 }
 
+/// Access that goes (src/app/access.rs; DESIGN.md in the meta repo, "When
+/// access goes"), with a real server's answers: every session ended, which
+/// takes what the organization shared off the device until the next sign-in,
+/// and leaves the person's own items; then the person removed from the
+/// organization, which takes its items at the next sync, and is said once.
+/// And the organization's master password policy, enforced at sign-in, said
+/// as the sync has it.
+#[test]
+fn what_an_organization_shared_leaves_the_device_with_the_session_or_the_access() {
+    let Some(server) = server() else { return };
+    let url = std::env::var("PB_TEST_SERVER").unwrap();
+    let (owner, member) = (new_email("owner"), new_email("leaver"));
+    sign_up(&server, &owner);
+    sign_up(&server, &member);
+    let mut session = sign_in(&server, &owner);
+    let (org_id, org_key) = new_organization(&server, &mut session, &owner);
+    let vault = open(&server, &mut session);
+    let it = vault.collections.keys().next().unwrap().clone();
+    join(
+        &server,
+        &mut session,
+        &org_id,
+        &org_key,
+        &member,
+        json!([{ "id": it, "readOnly": false, "hidePasswords": false, "manage": false }]),
+    );
+    let draft = ItemDraft {
+        name: "Office Wi-Fi".into(),
+        organization_id: Some(org_id.clone()),
+        ..ItemDraft::default()
+    };
+    let shared = server
+        .save_item(
+            &mut session,
+            None,
+            vault.encrypt_item(&draft, None).unwrap(),
+            std::slice::from_ref(&it),
+        )
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut app = signed_in_app(&url, &member);
+    let own = item_for_files(&mut app, "Library");
+    let has = |app: &App| {
+        let vault = app.vault().unwrap();
+        (vault.item(&own).is_some(), vault.item(&shared).is_some())
+    };
+    assert_eq!(has(&app), (true, true));
+
+    // Every session ended, from another device.
+    server
+        .raw(
+            &mut sign_in(&server, &member),
+            "POST",
+            "/api/accounts/security-stamp",
+            Some(json!({ "masterPasswordHash": master_hash(&member) })),
+        )
+        .unwrap();
+    assert_eq!(app.sync(), Err(Error::SignedOut));
+    assert_eq!(has(&app), (true, false));
+    assert!(app.shared_gone());
+    // Opened again without the server, it's still so.
+    app.lock();
+    app.unlock(PASSWORD).unwrap();
+    assert_eq!(has(&app), (true, false));
+    // Signing in again brings it back, and says nothing was taken away.
+    app.lock();
+    assert_eq!(app.sign_in(&url, &member, PASSWORD).unwrap(), Step::Done);
+    assert_eq!(has(&app), (true, true));
+    assert_eq!(app.access_lost(), (vec![], None));
+
+    // The organization asks more of a master password: the next unlock says.
+    server
+        .raw(
+            &mut session,
+            "PUT",
+            &format!("/api/organizations/{org_id}/policies/1"),
+            Some(json!({ "policy": {
+                "enabled": true,
+                "data": { "minLength": 60, "enforceOnLogin": true },
+            } })),
+        )
+        .unwrap();
+    app.lock();
+    app.unlock(PASSWORD).unwrap();
+    app.sync().unwrap();
+    let line = app.recovery_flags().unwrap()["policyLine"].clone();
+    let line = line.as_str().unwrap();
+    assert!(
+        line.contains("Contoso") && line.contains("60 characters"),
+        "{line}"
+    );
+
+    // Removed from the organization.
+    let members = server
+        .raw(
+            &mut session,
+            "GET",
+            &format!("/api/organizations/{org_id}/users"),
+            None,
+        )
+        .unwrap();
+    let left = members["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["email"] == member.as_str())
+        .unwrap();
+    server
+        .raw(
+            &mut session,
+            "DELETE",
+            &format!(
+                "/api/organizations/{org_id}/users/{}",
+                left["id"].as_str().unwrap()
+            ),
+            None,
+        )
+        .unwrap();
+    app.sync().unwrap();
+    assert_eq!(has(&app), (true, false));
+    assert_eq!(
+        app.recovery_flags().unwrap()["policyLine"],
+        json!(null),
+        "its policy went with it"
+    );
+    let (lines, two_step) = app.access_lost();
+    assert_eq!(
+        lines,
+        ["You no longer have access to Contoso, so its items are gone from this device."]
+    );
+    // They have no two-step login, which may be why.
+    assert!(two_step.unwrap().contains("If Contoso requires it now"));
+    app.access_lost_said().unwrap();
+    app.sync().unwrap();
+    assert_eq!(app.access_lost(), (vec![], None));
+}
+
 /// A server with 64 KB of room for an account's files
 /// (PB_TEST_SERVER_LITTLE_ROOM: USER_ATTACHMENT_LIMIT=64 with
 /// tools/test-server.sh) refuses what doesn't fit, and the app says so in
@@ -5472,6 +5807,85 @@ fn an_import_whose_answers_are_lost_is_saved_once() {
     assert!(proxy.lost_all());
     assert_eq!(saved.added, 3);
     assert_eq!(names(&app, true), ["Bank", "Bank", "Forum"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A note over the server's limit: the server takes none of that request,
+/// and the person reads which item it was (tests/import_refused.rs has the
+/// words, on a stand-in). Into Personal and into a shared folder, and with a
+/// part that came in before it.
+#[test]
+fn an_import_the_server_refuses_names_the_item() {
+    use passbundle_core::app::Destination;
+    use passbundle_core::import::Format;
+
+    let Some(server) = server() else { return };
+    let email = new_email("refused");
+    sign_up(&server, &email);
+    let mut app = signed_in_app(&std::env::var("PB_TEST_SERVER").unwrap(), &email);
+    let mut session = sign_in(&server, &email);
+    let (org, _) = new_organization(&server, &mut session, &email);
+    app.sync().unwrap();
+    let (it, ..) = app
+        .import_shared_folders()
+        .into_iter()
+        .find(|(_, name, o, _)| name == "IT" && *o == org)
+        .unwrap();
+    let dir =
+        std::env::temp_dir().join(format!("pb-core-refused-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("export.json");
+    // Notes by number, one of them this long.
+    let read = |app: &mut App, count: usize, at: usize, long: usize| {
+        let item = |n| {
+            let note = "n".repeat(if n == at { long } else { 20 });
+            json!({ "type": 2, "name": format!("Note {n}"), "notes": note, "secureNote": { "type": 0 } })
+        };
+        let items: Vec<_> = (1..=count).map(item).collect();
+        let export = json!({ "encrypted": false, "folders": [], "items": items });
+        std::fs::write(&file, export.to_string()).unwrap();
+        app.read_import(Format::Json, &file, None).unwrap();
+    };
+    let refused = |app: &mut App, to: &Destination| {
+        let error = app.save_import(to).unwrap_err();
+        let (words, _) = app.import_refusal(&error).unwrap();
+        words.lines().map(str::to_owned).collect::<Vec<_>>()
+    };
+    let there = |app: &App| app.vault().unwrap().items.len();
+
+    for to in [Destination::Personal, Destination::SharedFolder(it)] {
+        let before = there(&app);
+        read(&mut app, 3, 2, 8_000);
+        let words = refused(&mut app, &to);
+        assert_eq!(
+            words[..2],
+            [
+                "None of the items are saved, because your server refused:",
+                "\"Note 2\": its note is longer than your server takes.",
+            ]
+        );
+        assert!(words[2].starts_with("Shorten the note to 7,000 characters in "));
+        assert_eq!(there(&app), before);
+        // Shortened to that, the server takes it.
+        read(&mut app, 3, 2, 7_000);
+        assert_eq!(app.save_import(&to).unwrap().added, 3);
+        assert_eq!(there(&app), before + 3);
+    }
+
+    // 600: the first 250 are in, and trying again adds none of them twice.
+    let before = there(&app);
+    read(&mut app, 600, 301, 8_000);
+    for _ in 0..2 {
+        let words = refused(&mut app, &Destination::Personal);
+        assert_eq!(
+            words[..2],
+            [
+                "250 of 600 items are saved, and the rest aren't, because your server refused:",
+                "\"Note 301\": its note is longer than your server takes.",
+            ]
+        );
+        assert_eq!(there(&app), before + 250);
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -7,7 +7,9 @@
 # minimize, go full screen, and close, it can't be made smaller than 400 by
 # 560, it opens again where and how big it was left, and it's kept out of
 # screenshots and screen sharing unless they're allowed (as Settings allows
-# them; here with the test builds' PB_ALLOW_SCREENSHOTS=1). Needs a build with
+# them; here with the test builds' PB_ALLOW_SCREENSHOTS=1). Closed, or quit
+# from its menu, it leaves no password copied from it on the clipboard (only
+# where PB_TEST_CLIPBOARD is set: it uses the real one). Needs a build with
 # test hooks (tools/measure.sh says how), opened on the sample vault so the
 # vault shows, and the Accessibility permission CI's runners have.
 #
@@ -195,3 +197,26 @@ quit
 echo "The window opens again where and how big it was left."
 [ "$SHARING" != 0 ] || { echo "With screenshots allowed, the window's sharing state is still 0." >&2; exit 1; }
 echo "With screenshots allowed, they can take the window (sharing state $SHARING)."
+
+# Closed, and quit, while a password copied from it is on the clipboard. Uses
+# the real clipboard, so never on someone's own computer.
+[ -n "${PB_TEST_CLIPBOARD:-}" ] || exit 0
+for way in close quit; do
+  PB_MEASURE_COPY=not-a-real-password-13 launch
+  there=$(pbpaste)
+  [ "$there" = not-a-real-password-13 ] || { echo "The clipboard has '$there', not what the app copied." >&2; exit 1; }
+  if [ "$way" = close ]; then
+    "$helper" press "$pid" close
+  else
+    osascript -e 'tell application "System Events" to keystroke "q" using command down'
+  fi
+  for _ in $(seq 1 20); do
+    kill -0 "$pid" 2> /dev/null || break
+    sleep 0.5
+  done
+  if kill -0 "$pid" 2> /dev/null; then echo "It didn't end ($way)." >&2; exit 1; fi
+  pid=""
+  there=$(pbpaste)
+  [ -z "$there" ] || { echo "It left '$there' on the clipboard ($way)." >&2; exit 1; }
+done
+echo "Closed, and quit, it left no copied password on the clipboard."

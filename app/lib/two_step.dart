@@ -6,7 +6,13 @@
 // strongest one offered, lists the others, and says what happened. A
 // security key that asks for its PIN (on Linux, the Mac, and Android; Windows
 // asks for it itself) gets a field for it ("A security key's PIN" in the meta
-// repo's DESIGN.md).
+// repo's DESIGN.md). The same screen is the recovery code's second step
+// (getting_back.dart; DESIGN.md, "Using it", step 3, and "A second step that
+// counts here"), with only an authenticator app's code and a security key or
+// passkey, nothing remembered, no two-step recovery code, and "I lost my
+// second step too" where the server allows it; after a password sign-in on a
+// server that sends email, it offers "I lost my second step" ("A lost second
+// step (D47.4)", lost_second_step.dart).
 import 'dart:async';
 import 'dart:io';
 
@@ -74,6 +80,11 @@ class TwoStepCalls {
   /// [onCode] hears it while on.
   void yubikeyNfc(bool on, void Function(String code)? onCode) =>
       YubikeyNfc.listen(on, onCode);
+
+  /// "I lost my second step too", on the recovery code's second step
+  /// ([TwoStepScreen.recovery]): the request goes on without one, to the
+  /// email's code.
+  Future<Answer> lostSecondStepToo() => Core.recoveryLostSecondStep();
 }
 
 /// Duo's Universal Prompt in the browser, and its way back: on the Mac and
@@ -189,6 +200,10 @@ class TwoStepScreen extends StatefulWidget {
     this.onNewDevice,
     this.onMasterPassword,
     this.calls = const TwoStepCalls(),
+    this.recovery = false,
+    this.onStage,
+    this.onLostSecondStep,
+    this.start,
   });
 
   /// The core's answer asking for the second step: `providers`, `email`,
@@ -206,6 +221,27 @@ class TwoStepScreen extends StatefulWidget {
   final ValueChanged<Map<String, dynamic>>? onMasterPassword;
   final TwoStepCalls calls;
 
+  /// The recovery code's second step (getting_back.dart): the offer is the
+  /// core's `secondStep` stage, and only its methods are offered (an
+  /// authenticator app's code, a security key or passkey), with nothing to
+  /// remember the device by, no two-step recovery code, and "I lost my
+  /// second step too" where the stage's `lostSecondStep` allows it. [calls]
+  /// are the recovery's.
+  final bool recovery;
+
+  /// Where the recovery's second step got to: the core's next stage (the
+  /// email's code, or the wait).
+  final ValueChanged<Map<String, dynamic>>? onStage;
+
+  /// "I lost my second step", after a password sign-in on a server that
+  /// sends email: its page (lost_second_step.dart). Null where it isn't
+  /// offered.
+  final VoidCallback? onLostSecondStep;
+
+  /// The method shown first, in place of the strongest one offered: the
+  /// two-step recovery code, from the lost second step's page.
+  final Method? start;
+
   @override
   State<TwoStepScreen> createState() => _TwoStepScreenState();
 }
@@ -218,7 +254,7 @@ class _TwoStepScreenState extends State<TwoStepScreen> {
   /// Flatpak can't reach them, say), or the words for a device that can't yet.
   late final String keyNotHere =
       widget.offer['securityKeyWhyNot'] as String? ?? notHere;
-  late Method method = firstMethod(widget.offer);
+  late Method method = widget.start ?? firstMethod(widget.offer);
   final code = TextEditingController();
 
   /// A security key's PIN, once a key asks for it: cleared as each try
@@ -279,9 +315,14 @@ class _TwoStepScreenState extends State<TwoStepScreen> {
     if (next == Method.yubikey) _listenForYubikey();
   }
 
-  /// Where a method's answer got to: signed in, or why not.
+  /// Where a method's answer got to: signed in (or, for a recovery, its
+  /// next stage), or why not.
   Future<void> _after(Answer answer) async {
     if (!mounted) return;
+    if (widget.recovery && answer.ok) {
+      widget.onStage?.call(answer.body);
+      return;
+    }
     if (answer.ok && answer.body['step'] == 'newDevice') {
       widget.onNewDevice?.call(answer.body);
       return;
@@ -347,6 +388,17 @@ class _TwoStepScreenState extends State<TwoStepScreen> {
     );
     if (!answer.ok) code.clear();
     await _after(answer);
+  }
+
+  /// "I lost my second step too": the recovery goes on to the email's code
+  /// without a second step, or the server says why not here.
+  Future<void> _lostToo() async {
+    if (working) return;
+    setState(() {
+      working = true;
+      error = null;
+    });
+    await _after(await whileBusy(widget.calls.lostSecondStepToo));
   }
 
   Future<void> _sendEmail() async {
@@ -586,10 +638,11 @@ class _TwoStepScreenState extends State<TwoStepScreen> {
   @override
   Widget build(BuildContext context) {
     final others = [
-      for (final m in [...offered, Method.recoveryCode])
+      for (final m in [...offered, if (!widget.recovery) Method.recoveryCode])
         if (m != method) m,
     ];
     final canRemember =
+        !widget.recovery &&
         method != Method.recoveryCode &&
         (method != Method.securityKey || keyHere != null);
     return Centered(
@@ -613,10 +666,14 @@ class _TwoStepScreenState extends State<TwoStepScreen> {
           TextButton(onPressed: _cancel, child: const Text('Cancel')),
         ],
         const SizedBox(height: 8),
-        TextButton(
-          onPressed: working ? null : () => setState(() => choosing = !choosing),
-          child: const Text('Use another way'),
-        ),
+        // A recovery offered one method only has no other to choose.
+        if (!widget.recovery || others.isNotEmpty)
+          TextButton(
+            onPressed: working
+                ? null
+                : () => setState(() => choosing = !choosing),
+            child: const Text('Use another way'),
+          ),
         if (choosing && !working)
           for (final m in others)
             OutlinedButton(
@@ -628,6 +685,19 @@ class _TwoStepScreenState extends State<TwoStepScreen> {
                     : m.label,
               ),
             ),
+        // The ways past a second step that's lost, under the others.
+        if (widget.recovery && widget.offer['lostSecondStep'] == true)
+          TextButton(
+            key: const ValueKey('lost-second-step-too'),
+            onPressed: working ? null : _lostToo,
+            child: const Text('I lost my second step too'),
+          ),
+        if (widget.onLostSecondStep case final lost?)
+          TextButton(
+            key: const ValueKey('lost-second-step'),
+            onPressed: working ? null : lost,
+            child: const Text('I lost my second step'),
+          ),
         const SizedBox(height: 8),
         TextButton(
           onPressed: working ? null : widget.onStartOver,

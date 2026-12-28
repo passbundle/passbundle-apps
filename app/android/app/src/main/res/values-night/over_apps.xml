@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Dark mode's half of values/over_apps.xml. -->
+<resources>
+    <color name="accent">#6FD4B4</color>
+
+    <style name="PhoneDialog" parent="@android:style/Theme.DeviceDefault.Dialog.Alert" />
+</resources>

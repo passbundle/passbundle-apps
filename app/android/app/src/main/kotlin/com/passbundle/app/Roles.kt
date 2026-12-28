@@ -73,6 +73,8 @@ enum class Kind(val id: String) {
  *   more identity fields. A marked card field is enough by itself.
  * - words that fit two of an identity's parts ("City, state", "Phone or
  *   email") fit none.
+ * A field that takes only a character or two (a code split into boxes) is
+ * never a username, a password, or a one-time code: none would fit.
  * Logins are found as before cards and identities were: a field that's both
  * a login's and an identity's (an email) is offered to each.
  */
@@ -180,14 +182,14 @@ object Roles {
             }
             // Marked as a password, a one-time code, or a card's or an identity's part (other than an email or a phone).
             if (seen.passwordMarked) {
-                if (password == null) {
+                if (password == null && !seen.tiny) {
                     password = field.id
                     textBeforePassword = lastText
                 }
                 continue
             }
             if (seen.markRole == Role.CODE) {
-                if (code == null) code = field.id
+                if (code == null && !seen.tiny) code = field.id
                 continue
             }
             val cardMark = seen.cardMark
@@ -204,15 +206,15 @@ object Roles {
             identityMark?.let { identities += Found(field.id, it) }
             when {
                 // A field the page calls a one-time code, even one masked like a password.
-                seen.codeWords -> if (code == null) code = field.id
+                seen.codeWords -> if (code == null && !seen.tiny) code = field.id
                 // A masked card security code is neither a password nor a one-time code.
                 seen.typedPassword && seen.cardWords == Role.CARD_CODE -> cardCodeWords++
-                seen.typedPassword -> if (password == null) {
+                seen.typedPassword -> if (password == null && !seen.tiny) {
                     password = field.id
                     textBeforePassword = lastText
                 }
                 seen.isUsername -> {
-                    if (username == null) username = field.id
+                    if (username == null && !seen.tiny) username = field.id
                     if (!seen.marked) {
                         seen.identityWords?.takeIf { it == Role.EMAIL || it == Role.PHONE }?.let { identities += Found(field.id, it) }
                     }
@@ -224,7 +226,7 @@ object Roles {
                         card != null -> cards += Found(field.id, card, seen.format(card)) to false
                         !seen.marked -> seen.identityWords?.let { identities += Found(field.id, it) }
                     }
-                    if (card != Role.CARD_CODE) lastText = field.id
+                    if (card != Role.CARD_CODE && !seen.tiny) lastText = field.id
                 }
             }
         }
@@ -248,14 +250,14 @@ object Roles {
 
     /** What one field says about itself. */
     private class Seen<T>(val field: Field<T>) {
-        private val hints = field.hints.map { it.lowercase() }
+        private val hints = field.hints.map { it.lowercase() }.filter { it != HIDDEN }
         private val html = field.html.mapValues { it.value.lowercase() }
 
         /** The autofill names it's marked with: the app's hints, and the page's autocomplete words. */
         private val marks: List<String> =
             (field.hints + listOfNotNull(field.html["autocomplete"]))
                 .flatMap { it.lowercase().trim().split(SPACES) }
-                .filter { it.isNotEmpty() && it !in MARK_PREFIXES && !it.startsWith("section-") }
+                .filter { it.isNotEmpty() && it !in MARK_PREFIXES && it != HIDDEN && !it.startsWith("section-") }
 
         val passwordMarked = hints.any { "password" in it } || marks.any { "password" in it }
 
@@ -271,7 +273,10 @@ object Roles {
         private val textClass = (field.inputType and InputType.TYPE_MASK_CLASS) == InputType.TYPE_CLASS_TEXT
         private val variation = field.inputType and InputType.TYPE_MASK_VARIATION
 
-        val typedPassword = html["type"] == "password" || (textClass && variation in PASSWORD_VARIATIONS)
+        /** Typed as a password is: what's in it is hidden, or Android says so (`HIDDEN`). It may still be a code or a card's. */
+        val typedPassword =
+            html["type"] == "password" || (textClass && variation in PASSWORD_VARIATIONS) ||
+                field.hints.any { it.lowercase() == HIDDEN }
 
         // As logins were found before cards and identities: by parts of the field's own names.
         private val loginWords = listOfNotNull(field.idEntry, field.hint, html["name"], html["id"]).joinToString(" ").lowercase()
@@ -310,8 +315,14 @@ object Roles {
                 (says(MASKED_CODE_WORDS) || (says(SHORT_BOX_CODE_WORDS) && shortBox))
         }
 
+        /** The most characters it takes, when it says. */
+        private val length = field.maxLength ?: html["maxlength"]?.trim()?.toIntOrNull()
+
         /** It says it takes 8 characters or fewer. */
-        private val shortBox = (field.maxLength ?: html["maxlength"]?.trim()?.toIntOrNull())?.let { it in 1..8 } ?: false
+        private val shortBox = length?.let { it in 1..8 } ?: false
+
+        /** It says it takes only a character or two, as one box of a code does: no username, password, or code fits. */
+        val tiny = length?.let { it in 1..2 } ?: false
 
         /** The card part its words say, if any. */
         val cardWords: Role? by lazy(LazyThreadSafetyMode.NONE) { if (says(NOT_CARDS)) null else cardRole() }
@@ -379,6 +390,14 @@ object Roles {
             .lowercase()
             .split(NOT_WORDS)
             .filter { it.isNotEmpty() }
+
+    /**
+     * The hint Android itself adds to every field in an app that's typed as a
+     * password, a numeric PIN's too (13 and later, TextView.getAutofillHints),
+     * beside the app's own hints. It says how the field is typed, not what
+     * it's for: a one-time code or a card's security code gets it as well.
+     */
+    private const val HIDDEN = "passwordauto"
 
     private val SPACES = Regex("\\s+")
     private val CAMEL = Regex("(\\p{Ll})(\\p{Lu})")

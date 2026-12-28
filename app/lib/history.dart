@@ -7,6 +7,7 @@
 // passwords sees when and by whom only, as the server sends it.
 import 'package:flutter/material.dart';
 
+import 'access_lost.dart';
 import 'core.dart';
 import 'theme.dart';
 import 'widgets.dart';
@@ -25,7 +26,11 @@ Future<bool> openHistory(
   required String name,
   required bool asDialog,
 }) async {
-  final view = HistoryView(core: core, id: id, name: name, asDialog: asDialog);
+  final view = ShowsItem<bool>(
+    core: core,
+    id: id,
+    child: HistoryView(core: core, id: id, name: name, asDialog: asDialog),
+  );
   final restored = asDialog
       ? await showDialog<bool>(
           context: context,

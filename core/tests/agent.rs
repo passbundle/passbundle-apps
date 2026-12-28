@@ -329,10 +329,27 @@ fn the_agent_hangs_up_on_a_program_not_installed_with_it() {
 
 #[test]
 fn refuses_a_program_pretending_to_be_the_agent() {
-    if std::env::var_os("PB_TEST_AGENT").is_none() {
+    let Some(agent) = std::env::var_os("PB_TEST_AGENT").map(PathBuf::from) else {
         eprintln!("PB_TEST_AGENT isn't set; skipping the agent tests.");
         return;
+    };
+    // On a thread of its own, so a wait that never ends fails this in a
+    // minute, not the whole run once its time is up.
+    let checking = std::thread::spawn(move || a_pretender_is_refused(&agent));
+    let limit = Instant::now() + Duration::from_secs(60);
+    while !checking.is_finished() {
+        assert!(
+            Instant::now() < limit,
+            "after 60 seconds, the pretender's listener still waits for a caller, or the app for the pretender"
+        );
+        std::thread::sleep(Duration::from_millis(20));
     }
+    if let Err(why) = checking.join() {
+        std::panic::resume_unwind(why);
+    }
+}
+
+fn a_pretender_is_refused(agent: &Path) {
     let base = if cfg!(unix) {
         PathBuf::from("/tmp")
     } else {
@@ -347,16 +364,21 @@ fn refuses_a_program_pretending_to_be_the_agent() {
     // This test program makes the socket first, as another program could while the agent isn't running.
     let listener = passbundle_ipc::Listener::bind(&address).unwrap();
     let accepting = std::thread::spawn(move || listener.accept().map(|_| ()));
-    let agent = std::env::var_os("PB_TEST_AGENT")
-        .map(PathBuf::from)
-        .unwrap();
-    let refused = Agent::connect(&address, &agent, "ana-user-id").err();
+    let refused = Agent::connect(&address, agent, "ana-user-id").err();
     assert!(matches!(refused, Some(Error::Refused(_))), "{refused:?}");
+    // On Windows, a caller that hung up before the listener waited is nobody
+    // to it, and it waits for the next: call until it has heard one. The
+    // agent loses nothing by that: that caller wanted nothing more, and the
+    // next one's pipe is made before the agent waits again.
+    while !accepting.is_finished() {
+        assert!(Agent::connect(&address, agent, "ana-user-id").is_err());
+        std::thread::sleep(Duration::from_millis(20));
+    }
     let _ = accepting.join();
     let _ = std::fs::remove_dir_all(&home);
     // And with nothing listening at all, there's no agent.
     assert_eq!(
-        Agent::connect(Path::new(&address), &agent, "ana-user-id").err(),
+        Agent::connect(&address, agent, "ana-user-id").err(),
         Some(Error::NoAgent)
     );
 }

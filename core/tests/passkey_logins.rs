@@ -475,6 +475,8 @@ fn where_an_organization_keeps_items_out_of_personal_a_new_login_goes_in_a_share
     let handle = [4u8; 16];
     let sample = keeping_items_out(&url, true, true);
     let mut app = sample.unlocked();
+    // The phones say which before it's saved: others can use it there.
+    assert_eq!(app.new_passkey_login_folder().as_deref(), Some("IT"));
     let made = app
         .passkey_create(&new_passkey("new.example.test", &handle, None, &[]))
         .unwrap();
@@ -556,7 +558,9 @@ fn a_new_login_goes_in_a_shared_folder_that_shows_passwords_before_one_that_hide
         .map(|(_, name, ..)| name)
         .collect();
     assert_eq!(order, ["Accounting", "IT"]);
-    // IT, where a later passkey for the account can take this one's place.
+    // IT, where a later passkey for the account can take this one's place:
+    // the folder it's said to go in, before it's saved, not the first by name.
+    assert_eq!(app.new_passkey_login_folder().as_deref(), Some("IT"));
     app.passkey_create(&new_passkey("new.example.test", &handle, None, &[]))
         .unwrap();
     let created = sent(&asked, "POST /api/ciphers/create");
@@ -566,6 +570,10 @@ fn a_new_login_goes_in_a_shared_folder_that_shows_passwords_before_one_that_hide
     // does: the passkey signs in from there, though it hides passwords.
     let sample = with_folders(folder_grid(false, true));
     let mut app = sample.unlocked();
+    assert_eq!(
+        app.new_passkey_login_folder().as_deref(),
+        Some("Accounting")
+    );
     let made = app
         .passkey_create(&new_passkey("new.example.test", &handle, None, &[]))
         .unwrap();
@@ -691,12 +699,14 @@ fn the_phones_hear_whether_a_new_login_can_take_a_passkey_before_they_offer_one(
         Ok(Some((ORG.to_owned(), IT.to_owned())))
     );
     assert_eq!(app.no_new_passkey_login(), None);
+    assert_eq!(app.new_passkey_login_folder().as_deref(), Some("IT"));
 
     // Without one, a new login isn't offered: the phones say why, naming
     // Contoso. Asked for anyway, nothing is made or sent.
     let without = bound_as(&url, 2, false, |_| {});
     let mut app = without.unlocked();
     assert_eq!(app.no_new_passkey_login().as_deref(), Some(NOWHERE));
+    assert_eq!(app.new_passkey_login_folder(), None);
     // Nor is their own Example Mail, for example.test, offered.
     assert!(offered(&app, &site("new.example.test", &handle)).is_empty());
     assert_eq!(
@@ -718,10 +728,12 @@ fn the_phones_hear_whether_a_new_login_can_take_a_passkey_before_they_offer_one(
         let app = sample.unlocked();
         assert_eq!(app.new_passkey_login(), Ok(None), "role {role}");
         assert_eq!(app.no_new_passkey_login(), None, "role {role}");
+        assert_eq!(app.new_passkey_login_folder(), None, "role {role}");
     }
     let free = Sample::new(&url, &[], |_| {});
     let app = free.unlocked();
     assert_eq!(app.no_new_passkey_login(), None);
+    assert_eq!(app.new_passkey_login_folder(), None);
     assert_eq!(
         offered(&app, &site("new.example.test", &handle)),
         ids(&[(MAIL, false)])

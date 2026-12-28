@@ -1,5 +1,17 @@
 # Project-level configuration.
 cmake_minimum_required(VERSION 3.14)
+
+# The C++ runtime is linked into the app: a computer nobody has installed
+# Microsoft's Visual C++ runtime on doesn't have its libraries, and without
+# them Windows doesn't start PassBundle. CMAKE_MSVC_RUNTIME_LIBRARY needs
+# policy CMP0091 before the project, and the second line gives it to Flutter's
+# own folder too, whose CMakeLists.txt asks for CMake 3.14's policies again.
+# flutter_windows.dll has a runtime of its own linked in, and the app talks to
+# it only through its C functions.
+cmake_policy(SET CMP0091 NEW)
+set(CMAKE_POLICY_DEFAULT_CMP0091 NEW)
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
 project(passbundle LANGUAGES CXX)
 
 # The name of the executable created for the application. Change this to change

@@ -40,6 +40,9 @@ pub(crate) struct Sending {
     /// next try starts with a sync: the server may have done more since the
     /// last one.
     pub(crate) requests: usize,
+    /// The items of the last request, by their place in the import, until
+    /// the server takes it.
+    pub(crate) batch: Vec<usize>,
     /// Where items were sent, when no sync has shown since which arrived.
     pub(crate) unsure: Option<Destination>,
 }

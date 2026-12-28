@@ -312,10 +312,25 @@ void main() {
     await tester.tap(find.text('Sign in'));
     await pumpUntil(tester, find.text('Logins'));
     // The offer to unlock with the fingerprint next time, once the sync
-    // after signing in is done.
+    // after signing in is done, and then what's waiting to get into the
+    // account was asked (recovery_notices.dart), which takes real time.
     await idle(tester);
-    if (find.text('Not now').evaluate().isNotEmpty) {
-      await tester.tap(find.text('Not now'));
+    final offer = find.text('Unlock with fingerprint next time?');
+    for (var i = 0; i < 100 && offer.evaluate().isEmpty; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 50)),
+      );
+      await tester.pump();
+    }
+    if (offer.evaluate().isNotEmpty) {
+      // Once it's slid in.
+      await idle(tester);
+      await tester.tap(
+        find.descendant(
+          of: find.byType(BottomSheet),
+          matching: find.text('Not now'),
+        ),
+      );
       await idle(tester);
     }
     await tester.tap(

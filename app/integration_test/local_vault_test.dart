@@ -79,6 +79,11 @@ Future<void> tapWhenStill(WidgetTester tester, Finder finder) async {
   await tester.pump(const Duration(milliseconds: 100));
 }
 
+/// The PIN these tests set. Its file is searched for it, and the file holds a
+/// random vault id and random base64, which held "2580" by chance once: "#"
+/// and "!" are in neither.
+const _pin = '2580#pin!';
+
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
@@ -590,11 +595,11 @@ void main() {
       // A PIN, set with the master password as bytes (typed decomposed;
       // the vault was made composed), and never in its file.
       expect((await Core.pinStatus())['status'], 'off');
-      expect((await Core.setPin('not it at all', '2580')).ok, isFalse);
-      expect((await Core.setPin(decomposed, '2580')).ok, isTrue);
+      expect((await Core.setPin('not it at all', _pin)).ok, isFalse);
+      expect((await Core.setPin(decomposed, _pin)).ok, isTrue);
       expect((await Core.pinStatus())['status'], 'on');
       final pinFile = File('${dir.path}/local/$id/pin.json');
-      expect(pinFile.readAsStringSync(), isNot(contains('2580')));
+      expect(pinFile.readAsStringSync(), isNot(contains(_pin)));
 
       // Locked: the PIN's field. A wrong one counts; the right one opens.
       final pinField = find.byKey(const ValueKey('local-unlock-pin'));
@@ -609,7 +614,7 @@ void main() {
       await pumpUntil(tester, pinField);
       await tryPin('0000');
       await pumpUntil(tester, find.text("That PIN isn't right. 4 tries left."));
-      await tryPin('2580');
+      await tryPin(_pin);
       await pumpUntil(tester, find.byType(VaultScreen));
 
       // Biometrics, on Android: offered after the master password, turned
