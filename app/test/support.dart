@@ -48,14 +48,16 @@ String openEmpty({bool lockOnSleep = false, bool firstStart = false}) {
 /// items in `asking` ask for the master password again, as the web vault
 /// sets it; `changed` items (by id) and shared folders have those of the
 /// server's plain fields (`edit`, `viewPassword`, `permissions`, a shared
-/// folder's `keykeeper` grid) set as given; and the profile has the fields
-/// in `profile` set as given (`premium`, say).
+/// folder's `keykeeper` grid) set as given; the profile has the fields in
+/// `profile` set as given (`premium`, say); and `folders` are shared folders
+/// it has besides the sample's one, each with that one's other fields.
 String openSample({
   bool lockOnSleep = false,
   List<Map<String, dynamic>>? policies,
   Set<String> asking = const {},
   Map<String, Map<String, dynamic>> changed = const {},
   Map<String, dynamic> profile = const {},
+  List<Map<String, dynamic>> folders = const [],
 }) {
   final dir = Directory.systemTemp.createTempSync('pb-app-test-').path;
   for (final name in ['settings.json', 'sync.json']) {
@@ -64,7 +66,8 @@ String openSample({
   if (policies != null ||
       asking.isNotEmpty ||
       changed.isNotEmpty ||
-      profile.isNotEmpty) {
+      profile.isNotEmpty ||
+      folders.isNotEmpty) {
     final sync = File('$dir/sync.json');
     final json = jsonDecode(sync.readAsStringSync()) as Map<String, dynamic>;
     (json['profile'] as Map<String, dynamic>).addAll(profile);
@@ -73,8 +76,12 @@ String openSample({
       if (asking.contains(cipher['id'])) cipher['reprompt'] = 1;
       cipher.addAll(changed[cipher['id']] ?? const {});
     }
-    for (final collection
-        in (json['collections'] as List).cast<Map<String, dynamic>>()) {
+    final collections = (json['collections'] as List)
+        .cast<Map<String, dynamic>>();
+    collections.addAll([
+      for (final folder in folders) {...collections.first, ...folder},
+    ]);
+    for (final collection in collections) {
       collection.addAll(changed[collection['id']] ?? const {});
     }
     sync.writeAsStringSync(

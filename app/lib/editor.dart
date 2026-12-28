@@ -530,10 +530,17 @@ class _ItemEditorState extends State<ItemEditor> {
   }
 
   /// The shared folder the picker shows an organization's item in: the
-  /// first of its folders the person has.
-  String? get shown =>
-      held.where((c) => widget.places.collection(c) != null).firstOrNull ??
-      held.firstOrNull;
+  /// first of its folders the person may move it out of, or that they have.
+  String? get shown {
+    final theirs = held.where((c) => widget.places.collection(c) != null);
+    return theirs.where(mayLeave).firstOrNull ??
+        theirs.firstOrNull ??
+        held.firstOrNull;
+  }
+
+  /// Whether the person may move items out of a shared folder.
+  bool mayLeave(String folder) =>
+      (widget.places.collection(folder)?['grid'] as Map?)?['share'] == true;
 
   /// The picker can't change anything: an organization's item the person
   /// may not move between its shared folders, as the server has it (edit
@@ -544,8 +551,7 @@ class _ItemEditorState extends State<ItemEditor> {
     if (permissions['edit'] != true || permissions['share'] != true) {
       return true;
     }
-    final from = shown == null ? null : widget.places.collection(shown!);
-    return (from?['grid'] as Map?)?['share'] != true;
+    return shown == null || !mayLeave(shown!);
   }
 
   /// The Folder picker's choices, grouped by owner: (value, label, glyph,
@@ -596,13 +602,18 @@ class _ItemEditorState extends State<ItemEditor> {
     return options;
   }
 
-  /// The other shared folders an organization's item is in, which the
-  /// picker leaves as they are.
+  /// The other shared folders an organization's item stays in, whichever is
+  /// picked.
   List<String> get alsoIn => [
     for (final c in held)
-      if (c != collectionId)
-        widget.places.collection(c)?['name'] as String? ?? 'a shared folder',
+      if (c != shown && c != collectionId) folderName(c),
   ];
+
+  String folderName(String id) =>
+      widget.places.collection(id)?['name'] as String? ?? 'a shared folder';
+
+  /// Another shared folder is picked than the one it's shown in.
+  bool get leaves => held.isNotEmpty && collectionId != shown;
 
   /// The shared folders it's to be in: the one picked in place of the one
   /// it showed, and the rest as they are.
@@ -1189,9 +1200,10 @@ class _ItemEditorState extends State<ItemEditor> {
                   setState(() => pickPlace(v));
                 },
         ),
-        if (alsoIn.isNotEmpty || placeLocked || keptOut)
+        if (alsoIn.isNotEmpty || leaves || placeLocked || keptOut)
           _Footnote(
             [
+              if (leaves) 'Save takes it out of ${folderName(shown!)}.',
               if (alsoIn.isNotEmpty) 'Also in ${alsoIn.join(', ')}.',
               if (placeLocked) 'Your organization doesn\'t let you move it to another shared folder.',
               if (keptOut)
