@@ -1584,6 +1584,19 @@ fn message_of(body: &Value) -> Option<String> {
     None
 }
 
+/// The items a refusal names ("Ciphers[3].Notes" in `validationErrors`), whose
+/// message says nothing by itself: "The model state is invalid."
+fn not_taken(refusal: &Value) -> Option<Error> {
+    let errors = refusal["validationErrors"].as_object()?;
+    let place = |at: &str| at.strip_prefix("Ciphers[")?.split(']').next()?.parse().ok();
+    let mut items: Vec<(usize, String)> = errors
+        .iter()
+        .filter_map(|(at, why)| Some((place(at)?, why[0].as_str()?.to_owned())))
+        .collect();
+    items.sort();
+    (!items.is_empty()).then_some(Error::NotTaken(items))
+}
+
 /// Whether a server takes new accounts, as its public settings say
 /// (`/api/config`, `settings.disableUserRegistration`): `Some(false)` when
 /// it says it takes none. A server that takes them only from some addresses
@@ -1832,7 +1845,9 @@ impl Server {
             200..=299 => Ok(body),
             401 => Err(Error::SignedOut),
             429 => Err(Error::TooManyTries),
-            _ => Err(message_of(&body).map_or(Error::Status(status), Error::Server)),
+            _ => Err(not_taken(&body)
+                .or_else(|| message_of(&body).map(Error::Server))
+                .unwrap_or(Error::Status(status))),
         }
     }
 

@@ -134,6 +134,10 @@ pub enum Error {
     Redirected(String),
     /// The server answered with an error, in its words.
     Server(String),
+    /// The server refused a request of many items because of these, by their
+    /// place in it, with its reason for each. Never an item's name
+    /// (app/transfer.rs, `import_refusal`).
+    NotTaken(Vec<(usize, String)>),
     /// A recovery refusal, already a complete sentence.
     Recovery(String),
     /// A recovery request made with a session the server has ended.
@@ -437,6 +441,7 @@ impl fmt::Display for Error {
             Error::Recovery(words) => f.write_str(words),
             Error::RecoverySessionEnded => f.write_str("Your session has ended, so nothing was saved. Sign in again."),
             Error::Server(message) => write!(f, "Your server said: {}", sentence(message)),
+            Error::NotTaken(items) => write!(f, "Your server said: {}", sentence(items.first().map_or("", |(_, why)| why))),
             Error::Status(code) => status(f, *code),
             Error::TooManyTries => write!(f, "Too many tries. Wait a minute, then try again."),
             Error::BadAddress(BadAddress::Empty) => write!(f, "Enter your server's address, like vault.example.com."),

@@ -5810,6 +5810,85 @@ fn an_import_whose_answers_are_lost_is_saved_once() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A note over the server's limit: the server takes none of that request,
+/// and the person reads which item it was (tests/import_refused.rs has the
+/// words, on a stand-in). Into Personal and into a shared folder, and with a
+/// part that came in before it.
+#[test]
+fn an_import_the_server_refuses_names_the_item() {
+    use passbundle_core::app::Destination;
+    use passbundle_core::import::Format;
+
+    let Some(server) = server() else { return };
+    let email = new_email("refused");
+    sign_up(&server, &email);
+    let mut app = signed_in_app(&std::env::var("PB_TEST_SERVER").unwrap(), &email);
+    let mut session = sign_in(&server, &email);
+    let (org, _) = new_organization(&server, &mut session, &email);
+    app.sync().unwrap();
+    let (it, ..) = app
+        .import_shared_folders()
+        .into_iter()
+        .find(|(_, name, o, _)| name == "IT" && *o == org)
+        .unwrap();
+    let dir =
+        std::env::temp_dir().join(format!("pb-core-refused-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("export.json");
+    // Notes by number, one of them this long.
+    let read = |app: &mut App, count: usize, at: usize, long: usize| {
+        let item = |n| {
+            let note = "n".repeat(if n == at { long } else { 20 });
+            json!({ "type": 2, "name": format!("Note {n}"), "notes": note, "secureNote": { "type": 0 } })
+        };
+        let items: Vec<_> = (1..=count).map(item).collect();
+        let export = json!({ "encrypted": false, "folders": [], "items": items });
+        std::fs::write(&file, export.to_string()).unwrap();
+        app.read_import(Format::Json, &file, None).unwrap();
+    };
+    let refused = |app: &mut App, to: &Destination| {
+        let error = app.save_import(to).unwrap_err();
+        let (words, _) = app.import_refusal(&error).unwrap();
+        words.lines().map(str::to_owned).collect::<Vec<_>>()
+    };
+    let there = |app: &App| app.vault().unwrap().items.len();
+
+    for to in [Destination::Personal, Destination::SharedFolder(it)] {
+        let before = there(&app);
+        read(&mut app, 3, 2, 8_000);
+        let words = refused(&mut app, &to);
+        assert_eq!(
+            words[..2],
+            [
+                "None of the items are saved, because your server refused:",
+                "\"Note 2\": its note is longer than your server takes.",
+            ]
+        );
+        assert!(words[2].starts_with("Shorten the note to 7,000 characters in "));
+        assert_eq!(there(&app), before);
+        // Shortened to that, the server takes it.
+        read(&mut app, 3, 2, 7_000);
+        assert_eq!(app.save_import(&to).unwrap().added, 3);
+        assert_eq!(there(&app), before + 3);
+    }
+
+    // 600: the first 250 are in, and trying again adds none of them twice.
+    let before = there(&app);
+    read(&mut app, 600, 301, 8_000);
+    for _ in 0..2 {
+        let words = refused(&mut app, &Destination::Personal);
+        assert_eq!(
+            words[..2],
+            [
+                "250 of 600 items are saved, and the rest aren't, because your server refused:",
+                "\"Note 301\": its note is longer than your server takes.",
+            ]
+        );
+        assert_eq!(there(&app), before + 250);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // ---------------------------------------------------------------------------
 // Single sign-on (core/src/sso.rs; DESIGN.md in the meta repo, "In the
 // desktop and phone apps"), against the API tests' stand-in for Entra.

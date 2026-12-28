@@ -6217,7 +6217,8 @@ pub unsafe extern "C" fn pb_import_read(
 /// `to` "personal", or "folder:" and a shared folder's id. Then syncs.
 /// `{ok, added, synced}`; or the words to show, with how many the server
 /// has (`saved`) and how many are left (`left`), which saving again sends,
-/// or whether only a sync can say which those are (`unsure`).
+/// or whether only a sync can say which those are (`unsure`), or whether the
+/// words say all of it, with the items the server refused (`named`).
 ///
 /// # Safety
 /// Every pointer is null or a NUL-terminated UTF-8 string, valid for the call.
@@ -6234,7 +6235,12 @@ pub unsafe extern "C" fn pb_import_save(account: *const c_char, to: *const c_cha
             Ok(saved) => json!({ "ok": true, "added": saved.added, "synced": saved.synced }),
             Err(e) => {
                 let unsure = matches!(e, Error::ImportUnsure { .. });
+                let refusal = app.import_refusal(&e);
                 let mut answer = failed(e);
+                if let Some((words, named)) = refusal {
+                    answer["error"] = json!(words);
+                    answer["named"] = json!(named);
+                }
                 let pending = app.pending_import();
                 answer["saved"] = json!(pending.map_or(0, |p| p.saved));
                 answer["left"] = json!(pending.map_or(0, |p| p.items.len() - p.saved));

@@ -573,7 +573,7 @@ class _ImportDialogState extends State<ImportDialog> {
       setState(() {
         // The core gave the import up, and says to choose the file again.
         stage = left == 0 ? _Stage.choosing : _Stage.summary;
-        error = saved == 0
+        error = saved == 0 || answer.body['named'] == true
             ? answer.error
             : '${_items(saved)} came in before this: ${answer.error}$rest';
         summary = {...summary, 'items': left};

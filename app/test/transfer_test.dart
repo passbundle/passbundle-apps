@@ -93,6 +93,22 @@ class StandIn {
         json(200, {'id': id, 'name': body['name'], 'object': 'folder'});
       case '/api/ciphers/import':
         final made = (body as Map<String, dynamic>)['ciphers'] as List;
+        // None of a request with a note over the limit, as the server.
+        final long = {
+          for (final (at, c) in made.cast<Map<String, dynamic>>().indexed)
+            if ((c['notes'] as String? ?? '').length > 10000)
+              'Ciphers[$at].Notes': [
+                'The field Notes exceeds the maximum encrypted value length of 10000 characters.',
+              ],
+        };
+        if (long.isNotEmpty) {
+          json(400, {
+            'message': 'The model state is invalid.',
+            'validationErrors': long,
+            'object': 'error',
+          });
+          break;
+        }
         for (final c in made.cast<Map<String, dynamic>>()) {
           ciphers.add({
             ...c,
@@ -488,6 +504,50 @@ void main() {
       expect(find.byKey(const ValueKey('import-to-personal')), findsNothing);
       expect(find.text('Contoso › IT'), findsOneWidget);
       expect(find.text('Contoso keeps items out of Personal.'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'an import the server refuses says which item it was, how many are saved, and what to do',
+    (tester) async {
+      await signIn(tester);
+      Dialogs(tester).picks.add(
+        fileToPick(
+          'export.json',
+          jsonEncode({
+            'encrypted': false,
+            'folders': [],
+            'items': [
+              for (var n = 1; n <= 252; n++)
+                {
+                  'type': 2,
+                  'name': n == 252 ? 'Router setup' : 'Note $n',
+                  'notes': 'n' * (n == 252 ? 8000 : 20),
+                  'secureNote': {'type': 0},
+                },
+            ],
+          }),
+        ),
+      );
+      await tester.tap(await menuEntry(tester, 'Import'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('import-choose-file')));
+      final go = find.byKey(const ValueKey('import-go'));
+      await pumpUntil(tester, go);
+      await tester.tap(go);
+      final said = find.byKey(const ValueKey('import-error'));
+      await pumpUntil(tester, said);
+      expect(
+        tester.widget<Text>(said).data,
+        '250 of 252 items are saved, and the rest aren\'t, because your server refused:\n'
+        '"Router setup": its note is longer than your server takes.\n'
+        'Shorten the note to 7,000 characters in the app the file is from, or in the file, and import the new file. '
+        'It brings in everything it has, so first delete the items that are saved, or take them out of the file. '
+        'Otherwise you can have them twice. Trying this file again saves nothing twice, but stops here again.',
+      );
+      // The two that are left can be sent again.
+      expect(find.textContaining('2 items come in: '), findsOneWidget);
+      expect(go, findsOneWidget);
     },
   );
 

@@ -151,7 +151,7 @@ impl StandIn {
     }
 
     /// `start`, asking `answer` first, as `stand_in_answering` says.
-    fn start_answering(
+    pub fn start_answering(
         refuse: Vec<(&'static str, &'static str)>,
         archived: &[&str],
         answer: impl Fn(&str, &str) -> Option<(u16, Value)> + Send + 'static,
@@ -274,6 +274,18 @@ fn serve(
         } else if let Some(rest) = path.strip_prefix("/api/ciphers/") {
             let (id, action) = rest.split_once('/').unwrap_or((rest, ""));
             match (method.as_str(), action) {
+                ("POST", _) if id.starts_with("import") && !long_notes(&body).is_empty() => {
+                    let _ = request.respond(json(
+                        400,
+                        json!({
+                            "message": "The model state is invalid.",
+                            "validationErrors": long_notes(&body),
+                            "object": "error",
+                        })
+                        .to_string(),
+                    ));
+                    continue;
+                }
                 ("POST", _) if id.starts_with("import") => {
                     // Its folders first, as the server does: one whose
                     // id isn't there (or has none) is made.
@@ -362,6 +374,19 @@ fn serve(
             None => json(200, answer.to_string()),
         });
     }
+}
+
+/// What the server says about an import's items whose notes are over its
+/// limit, encrypted: it takes none of the request then
+/// (`Cipher::validate_cipher_data`).
+fn long_notes(import: &Value) -> serde_json::Map<String, Value> {
+    let long = |c: &Value| c["notes"].as_str().is_some_and(|n| n.len() > 10_000);
+    let ciphers = import["ciphers"].as_array().into_iter().flatten();
+    ciphers
+        .enumerate()
+        .filter(|(_, c)| long(c))
+        .map(|(at, _)| (format!("Ciphers[{at}].Notes"), json!(["The field Notes exceeds the maximum encrypted value length of 10000 characters."])))
+        .collect()
 }
 
 pub fn sent(asked: &Asked, start: &str) -> Vec<Value> {

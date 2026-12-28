@@ -80,6 +80,9 @@ const FORBIDDEN: Error =
     Error::Refused("an organization you're in doesn't let you export your own items");
 pub(crate) const CONFIRM_FIRST: Error =
     Error::Refused("type your master password first, then export");
+/// The most items a refused import names (`App::import_refusal`).
+const NAMED: usize = 10;
+
 const NOTHING_READ: Error = Error::Refused("choose a file to import first");
 const TOO_LARGE: Error = Error::Refused("that file is larger than PassBundle imports (100 MB)");
 const UNREADABLE: Error = Error::Refused(
@@ -279,6 +282,69 @@ impl App {
         }
     }
 
+    /// What the person reads when the server refused part of the import
+    /// waiting here: the items it named, by their names in the file, how many
+    /// are saved, and what to do; and whether it named any it could be about.
+    /// None for any other error. The names are for the screen only, so no
+    /// `Error` has them.
+    pub fn import_refusal(&self, error: &Error) -> Option<(String, bool)> {
+        let pending = self.pending_import.as_ref()?;
+        let (batch, all) = (&pending.sending.batch, pending.items.len());
+        let (first, last) = (batch.first()? + 1, batch.last()? + 1);
+        let refused: Option<Vec<(usize, &str)>> = match error {
+            Error::NotTaken(items) => items
+                .iter()
+                .map(|(at, why)| Some((*batch.get(*at)?, why.as_str())))
+                .collect(),
+            Error::Server(_) | Error::Status(400..=407 | 409..=499) => None,
+            _ => return None,
+        };
+        let Some(refused) = refused else {
+            let words = format!("{error} It didn't say which item, if it's about one. This part of the import was items {first} to {last} of {all}.");
+            return Some((words, false));
+        };
+        let long = |why: &str| why.starts_with("The field Notes exceeds the maximum");
+        let mut lines: Vec<String> = refused
+            .iter()
+            .take(NAMED)
+            .map(|(at, why)| {
+                let words: Vec<&str> = pending.items[*at].name.split_whitespace().collect();
+                // Upstream's importers name one without a name "--".
+                let name = match words[..] {
+                    [] | ["--"] => format!("Item {} of the import, which has no name", at + 1),
+                    _ => format!("\"{}\"", words.join(" ")),
+                };
+                match long(why) {
+                    true => format!("{name}: its note is longer than your server takes."),
+                    false => format!("{name}: your server said \"{why}\""),
+                }
+            })
+            .collect();
+        if refused.len() > NAMED {
+            lines.push(format!("And {} more.", refused.len() - NAMED));
+        }
+        // What fits of each once encrypted, in thousands of characters: fewer
+        // of an alphabet whose letters take two bytes or more.
+        let fits = |(at, why): &(usize, &str)| {
+            let limit: usize = why.split(' ').find_map(|w| w.parse().ok())?;
+            let note = pending.items[*at].notes.as_ref()?;
+            let bytes = limit.saturating_sub(100) / 4 * 3;
+            Some(bytes * note.chars().count() / note.len().max(1) / 1000)
+        };
+        let most = refused.iter().filter_map(fits).min().unwrap_or(0);
+        let fix = match refused.iter().all(|(_, why)| long(why)) && most > 0 {
+            true if refused.len() > 1 => format!("Shorten each note to {most},000 characters"),
+            true => format!("Shorten the note to {most},000 characters"),
+            false => "Change that".to_owned(),
+        };
+        let (saved, twice) = match pending.saved {
+            0 => ("None of the items are saved".to_owned(), ""),
+            n => (format!("{n} of {all} items are saved, and the rest aren't"), " It brings in everything it has, so first delete the items that are saved, or take them out of the file. Otherwise you can have them twice. Trying this file again saves nothing twice, but stops here again."),
+        };
+        let words = format!("{saved}, because your server refused:\n{}\n{fix} in the app the file is from, or in the file, and import the new file.{twice}", lines.join("\n"));
+        Some((words, true))
+    }
+
     /// Every item of the import is saved: it's done, and forgotten.
     fn import_saved(&mut self, synced: bool) -> ImportSaved {
         let added = self.pending_import.take().map_or(0, |p| p.saved);
@@ -325,6 +391,7 @@ impl App {
         ) else {
             return Err(Error::SignedOut);
         };
+        pending.sending.batch.clear();
         match to {
             Destination::Personal => {
                 let left = pending.sending.prepare(vault, &pending.items, None)?;
@@ -395,6 +462,7 @@ impl App {
                         .collect();
                     pending.sending.requests += 1;
                     pending.sending.unsure = Some(to.clone());
+                    pending.sending.batch = batch.to_vec();
                     server.import_items(session, &ciphers, &folders, &folder_of)?;
                     pending.took(batch);
                 }
@@ -414,6 +482,7 @@ impl App {
                     let ciphers = pending.sending.batch(Some(org), batch)?;
                     pending.sending.requests += 1;
                     pending.sending.unsure = Some(to.clone());
+                    pending.sending.batch = batch.to_vec();
                     server.import_organization_items(
                         session,
                         org,
@@ -441,5 +510,6 @@ impl Parsed {
         }
         self.saved = self.sending.arrived();
         self.sending.unsure = None;
+        self.sending.batch.clear();
     }
 }
