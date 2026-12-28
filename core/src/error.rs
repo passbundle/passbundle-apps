@@ -106,6 +106,11 @@ pub enum Error {
     WrongCode,
     /// The server asked for KDF settings outside the bounds in docs/core.md.
     WeakKdf(&'static str),
+    /// The server's answer is larger than the app takes: the `vault`
+    /// (server.rs, `MAX_VAULT`), or anything else (`MAX_ANSWER`). The server
+    /// was reached and may have done what it was asked, so it's not
+    /// `offline`.
+    TooBig { vault: bool },
     /// An encrypted value the core won't open, or something it won't do,
     /// and why.
     Refused(&'static str),
@@ -402,6 +407,8 @@ impl fmt::Display for Error {
                 f,
                 "This account's security settings are weaker than PassBundle allows ({why}). Change them in the web vault, under Settings, Security, Keys."
             ),
+            Error::TooBig { vault: true } => write!(f, "Your vault is too big for this app to load. It still opens in the web vault."),
+            Error::TooBig { vault: false } => write!(f, "Your server's answer is too big for this app to load. Try this in the web vault."),
             Error::Refused(why) => refusal(f, why),
             Error::NewerApp => write!(f, "This was made by a newer PassBundle app. Update this one."),
             Error::Damaged(why) => match *why {

@@ -1017,12 +1017,12 @@ impl Took {
     /// device refused it, or found no server to send it to), or the server
     /// refused it. A connection that dropped, no answer in time, a server or
     /// a gateway in trouble (5xx, or a 408), and an answer that can't be read
-    /// say nothing: the server may have it.
+    /// or is too big say nothing: the server may have it.
     pub fn of(error: &Error) -> Took {
         use crate::error::Unreached;
         match error {
             Error::Status(status) if *status >= 500 || *status == 408 => Took::Unsure,
-            Error::Malformed(_) | Error::Redirected(_) => Took::Unsure,
+            Error::Malformed(_) | Error::Redirected(_) | Error::TooBig { .. } => Took::Unsure,
             Error::Network { why, .. } => match why {
                 Unreached::NotFound | Unreached::Certificate => Took::No,
                 Unreached::NoAnswer | Unreached::TimedOut => Took::Unsure,
@@ -1076,15 +1076,15 @@ pub const STRICT_NO_CODE: &str = "This account is set to Strict, so it has no re
 /// What a refusal after a new sheet was shown means for the sheets (the
 /// web build's review, RW-R1; the apps' review, RA-R1 and RA-R2):
 /// `unknown` when no answer came from the server itself (nothing came back,
-/// an answer that can't be read, or a gateway's 5xx or a 408, which can
-/// come after the server saved it), so the person keeps both; `codeGone`
+/// an answer that can't be read or is too big, or a gateway's 5xx or a 408,
+/// which can come after the server saved it), so the person keeps both; `codeGone`
 /// when Strict is on now, which deleted the old code too, so neither sheet
 /// works; else `notSaved`, the server's own refusal before anything was
 /// saved, so the old one still works.
 pub fn sheet_failure(error: &Error) -> &'static str {
     match error {
         Error::Status(status) if *status >= 500 || *status == 408 => "unknown",
-        Error::Malformed(_) => "unknown",
+        Error::Malformed(_) | Error::TooBig { .. } => "unknown",
         e if e.offline() => "unknown",
         Error::Recovery(words)
             if words == crate::getting_back::STRICT || words == STRICT_NO_CODE =>

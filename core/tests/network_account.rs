@@ -968,3 +968,53 @@ fn a_files_transfer_has_a_limit_on_every_step() {
     // The server writes the file before it answers.
     at_most(&limits, Wait::Answer, Duration::from_secs(5 * 60));
 }
+
+/// A large vault has a minute to come once it starts, whatever the steps
+/// before it took, and each of those still has its limit: a server that
+/// never answers holds a sync no longer than it did.
+#[test]
+fn a_sync_has_a_limit_on_every_step() {
+    let v = core_vectors();
+    let password = v["account"]["password"].as_str().unwrap();
+    let network = Recorder::start(Mode::Record);
+    // A vault large enough to come in pieces, each read under its limit.
+    let mut vault = v["sync"].clone();
+    vault["more"] = "more".repeat(1 << 20).into();
+    let (url, _) = stand_in::stand_in_answering(vec![], &[], move |method, path| {
+        match path.starts_with("/api/sync") {
+            true => Some((200, vault.clone())),
+            false => answers(method, path),
+        }
+    });
+    // By name, so there's a lookup.
+    let url = url.replace("127.0.0.1", "localhost");
+    let server = Server::new(&url, Device::this_one("d")).unwrap();
+    let mut session = signed_in(&server, password);
+    // A new one, with no connection open yet.
+    let server = Server::new(&url, Device::this_one("d")).unwrap();
+    network.take_limits();
+
+    server.sync(&mut session).unwrap();
+    let limits = network.take_limits();
+    for (wait, most) in [
+        (Wait::Lookup, 30),
+        (Wait::Connect, 10),
+        (Wait::Request, 30),
+        (Wait::Answer, 30),
+        (Wait::AnswerBody, 60),
+    ] {
+        let most = Duration::from_secs(most);
+        let of = limits.iter().filter(|l| l.wait == wait);
+        let longest = of.map(|l| l.left.unwrap()).max();
+        assert!(
+            longest.is_some_and(|left| left <= most && left > most - Duration::from_secs(5)),
+            "{wait:?}: {limits:?}"
+        );
+    }
+    assert!(
+        limits
+            .iter()
+            .all(|l| l.left.is_some() && l.wait != Wait::Whole),
+        "{limits:?}"
+    );
+}

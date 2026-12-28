@@ -497,9 +497,44 @@ impl SsoSignedIn {
     }
 }
 
+/// The whole vault, without the list of websites that count as one.
+const SYNC_PATH: &str = "/api/sync?excludeDomains=true";
+
+/// The largest answer to anything but the vault and a file: the largest of
+/// those is an item's history, at most about 8 MB (DESIGN.md in the meta
+/// repo).
+const MAX_ANSWER: u64 = 10 * 1024 * 1024;
+
+/// The largest vault, as the server sends it (`SYNC_PATH`): about 35,000
+/// items. A phone sets it, since reading a vault takes many times its size
+/// in memory for a moment: with one of 63 MB, the whole app took up to 1.3 GB
+/// on an Android emulator with 3 GB, and 430 MB with one of 11 MB (measured
+/// in December 2026).
+const MAX_VAULT: u64 = 64 * 1024 * 1024;
+
+/// How long the vault may take to come once it starts: 20 MB at about
+/// 3 Mbit/s, or the largest at 9. A connection that stops partway holds the
+/// app for this long, so it's no longer than that.
+const VAULT_TIME: Duration = Duration::from_secs(60);
+
 /// The largest attachment file upstream's servers take: 500 MB before
 /// encryption, so a little more as stored (the server allows 501 MiB).
 const MAX_ATTACHMENT: u64 = 501 * 1024 * 1024 + 1;
+
+/// The vault's own time limits: 30 seconds for each step until it starts to
+/// come, as a whole call gets (connecting keeps its own 10), and `VAULT_TIME`
+/// from there.
+fn vault_times<B>(request: net::RequestBuilder<B>) -> net::RequestBuilder<B> {
+    let step = Some(Duration::from_secs(30));
+    request
+        .config()
+        .timeout_global(None)
+        .timeout_resolve(step)
+        .timeout_send_request(step)
+        .timeout_recv_response(step)
+        .timeout_recv_body(Some(VAULT_TIME))
+        .build()
+}
 
 /// How long an attachment's download may take once it starts: 500 MB at
 /// about 2.5 Mbit/s.
@@ -1723,11 +1758,20 @@ impl Server {
         &self,
         response: std::result::Result<http::Response<net::Body>, net::Error>,
     ) -> Result<(u16, Value)> {
+        self.answer_of(false, response)
+    }
+
+    /// `answer`, to a request for the `vault` or for anything else.
+    fn answer_of(
+        &self,
+        vault: bool,
+        response: std::result::Result<http::Response<net::Body>, net::Error>,
+    ) -> Result<(u16, Value)> {
         let response = response.map_err(|e| self.unreached(&e))?;
         if response.status().is_redirection() {
             return Err(Error::Redirected(crate::error::host_of(&self.base)));
         }
-        self.read(response)
+        self.read(response, vault)
     }
 
     /// `answer`, for the first thing asked of an address (`check`,
@@ -1752,16 +1796,27 @@ impl Server {
                 None => self.not_a_server(),
             });
         }
-        self.read(response)
+        self.read(response, false).map_err(|e| match e {
+            Error::TooBig { .. } => self.not_a_server(),
+            e => e,
+        })
     }
 
-    fn read(&self, mut response: http::Response<net::Body>) -> Result<(u16, Value)> {
+    /// The answer itself, no larger than `MAX_VAULT` for the `vault` and
+    /// `MAX_ANSWER` for anything else.
+    fn read(&self, mut response: http::Response<net::Body>, vault: bool) -> Result<(u16, Value)> {
         let status = response.status().as_u16();
         let mut text = Zeroizing::new(
             response
                 .body_mut()
+                .with_config()
+                .limit(if vault { MAX_VAULT } else { MAX_ANSWER })
+                .lossy_utf8(true)
                 .read_to_string()
-                .map_err(|e| Error::unreached(&self.base, &e))?,
+                .map_err(|e| match e {
+                    net::Error::BodyExceedsLimit(_) => Error::TooBig { vault },
+                    e => Error::unreached(&self.base, &e),
+                })?,
         );
         let body = if text.trim().is_empty() {
             Value::Null
@@ -2665,7 +2720,12 @@ impl Server {
         self.extras_go()?;
         let auth = Zeroizing::new(format!("Bearer {access}"));
         let url = self.url(path);
+        let vault = path == SYNC_PATH;
         let response = match (method, body) {
+            ("GET", _) if vault => self
+                .limited(vault_times(self.agent.get(&url)))
+                .header("Authorization", auth.as_str())
+                .call(),
             ("GET", _) => self
                 .limited(self.agent.get(&url))
                 .header("Authorization", auth.as_str())
@@ -2701,7 +2761,7 @@ impl Server {
                 .send(b),
             _ => unreachable!("only the methods above are used"),
         };
-        self.answer(response)
+        self.answer_of(vault, response)
     }
 
     /// The organizations whose owners and admins see how many of the
@@ -2905,7 +2965,7 @@ impl Server {
         if session.expires_at <= now() + 60 {
             self.refresh_within(session, within)?;
         }
-        let body = self.call(session, "GET", "/api/sync?excludeDomains=true", None)?;
+        let body = self.call(session, "GET", SYNC_PATH, None)?;
         let text = body.to_string();
         Ok((Sync::from_json(&text)?, text))
     }
@@ -3787,9 +3847,9 @@ impl Server {
                 Self::checked(status, body)
             }
         })
-        // Sent, but no answer: it may be there.
+        // Sent, but no answer, or none that can be read: it may be there.
         .map_err(|e| match e {
-            Error::Network { .. } => Error::AccountMade {
+            Error::Network { .. } | Error::TooBig { .. } => Error::AccountMade {
                 sure: false,
                 why: Box::new(e),
             },

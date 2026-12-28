@@ -783,6 +783,7 @@ fn what_never_left_this_device_didnt_change_the_master_password() {
         (Error::SignedOut, Took::No),
         (unreached(Unreached::NoAnswer), Took::Unsure),
         (unreached(Unreached::TimedOut), Took::Unsure),
+        (Error::TooBig { vault: false }, Took::Unsure),
     ] {
         assert_eq!(Took::of(&error), took, "{error:?}");
     }
@@ -1183,6 +1184,10 @@ fn a_gateway_timeout_after_a_new_code_cannot_say_it_was_not_saved() {
                 "{status}: {error:?}"
             );
         }
+        assert_eq!(
+            personal::sheet_failure(&Error::TooBig { vault: false }),
+            "unknown"
+        );
         app.recovery_new_code(password).unwrap();
         let strict = "This account is set to Strict, so this way back is off.";
         state.lock().unwrap().refusal = Some((400, json!({ "message": strict })));
